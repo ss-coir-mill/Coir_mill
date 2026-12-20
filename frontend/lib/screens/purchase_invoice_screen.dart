@@ -759,7 +759,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
     _transporterCtrl.text = (inv['transporter'] ?? '').toString();
 
     final savedGrand = (inv['grand_total'] as num?)?.toDouble();
-    if (FormatService.purchaseTotalRoundOff == 'editable' && savedGrand != null) {
+    if (FormatService.isPurchaseTotalEditable && savedGrand != null) {
       _manualGrandTotal = savedGrand;
       _manualGrandTotalCtrl.text = savedGrand.toStringAsFixed(savedGrand == savedGrand.roundToDouble() ? 0 : 2);
     }
@@ -978,7 +978,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
       itemIgst: itemIgst,
       freightGstRate: maxItemGstRate,
       isInterState: isInter,
-      manualGrandTotal: FormatService.purchaseTotalRoundOff == 'editable' ? _manualGrandTotal : null,
+      manualGrandTotal: FormatService.isPurchaseTotalEditable ? _manualGrandTotal : null,
     );
   }
 
@@ -2432,7 +2432,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                               ),
                             ],
                           ),
-                          if (FormatService.purchaseTotalRoundOff == 'editable') ...[
+                          if (FormatService.isPurchaseTotalEditable) ...[
                             const SizedBox(height: 8),
                             TextFormField(
                               key: const Key('pinv_grand_total_editable'),
@@ -2443,7 +2443,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                 prefixText: '${FormatService.currencySymbol} ',
                                 border: const OutlineInputBorder(),
                                 isDense: true,
-                                helperText: 'Leave blank for auto (${FormatService.currencySymbol}${(summary['raw_total'] ?? summary['grand_total'] ?? 0).toStringAsFixed(2)})',
+                                helperText: 'Leave blank for auto (${FormatService.currencySymbol}${CalculationService.applyRoundOff((summary['raw_total'] ?? summary['grand_total'] ?? 0).toDouble(), FormatService.purchaseTotalRoundOffRule).toStringAsFixed(2)} • raw: ${FormatService.currencySymbol}${(summary['raw_total'] ?? summary['grand_total'] ?? 0).toStringAsFixed(2)})',
                               ),
                               onChanged: (v) {
                                 setState(() {

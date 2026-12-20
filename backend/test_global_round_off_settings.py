@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 from datetime import datetime
@@ -16,7 +17,13 @@ import models
 import permission_registry
 from main import app
 from rbac import invalidate_permissions_cache
-from services.rounding_service import apply_round_off, get_company_round_off_settings
+from services.rounding_service import (
+    apply_round_off,
+    get_company_round_off_rules,
+    get_company_round_off_settings,
+    is_round_off_editable,
+    normalize_round_off_rule,
+)
 from tenant_db_manager import get_registry_db, get_tenant_db
 
 SCRATCH_DB = Path(__file__).parent / ".pytest_global_round_off.db"
@@ -72,11 +79,11 @@ def ro_env():
             is_global_admin=True,
             is_active=True,
         )
-        org_user = models.User(
+        pref_only_user = models.User(
             id=9902,
-            username="ro_manager",
+            username="ro_pref_only_admin",
             hashed_password=auth.get_password_hash("Pass@123"),
-            role="Admin",
+            role="Manager",
             organization_id=9701,
             company_id=9801,
             is_global_admin=False,
@@ -92,7 +99,7 @@ def ro_env():
             is_global_admin=False,
             is_active=True,
         )
-        db.add_all([sys_user, org_user, basic_hr])
+        db.add_all([sys_user, pref_only_user, basic_hr])
         db.flush()
 
         hr_role = models.Role(
@@ -103,22 +110,36 @@ def ro_env():
             is_active=True,
             status="Active",
         )
-        db.add(hr_role)
+        pref_only_role = models.Role(
+            name="Pref Only Manager",
+            code="RO_PREF_ONLY",
+            scope="company",
+            organization_id=9701,
+            is_active=True,
+            status="Active",
+        )
+        db.add_all([hr_role, pref_only_role])
         db.flush()
-        for code in ("hr.employees.view", "hr.employees.create", "hr.employees.edit", "hr.payroll.view", "hr.payroll.calculate"):
+        for code in ("hr.employees.view", "hr.employees.create", "hr.employees.edit", "hr.payroll.view", "hr.payroll.calculate", "hr.payroll.disburse"):
             p = db.query(models.Permission).filter(models.Permission.permission_code == code).first()
             if p:
                 db.add(models.RolePermission(role_id=hr_role.id, permission_id=p.id))
+        for code in ("settings.preferences.view", "settings.preferences.manage"):
+            p = db.query(models.Permission).filter(models.Permission.permission_code == code).first()
+            if p:
+                db.add(models.RolePermission(role_id=pref_only_role.id, permission_id=p.id))
+
+        db.add(models.UserRole(user_id=9902, role_id=pref_only_role.id, company_id=9801, is_active=True))
         db.add(models.UserRole(user_id=9903, role_id=hr_role.id, company_id=9801, is_active=True))
         db.commit()
     finally:
         db.close()
 
     sys_headers = {"Authorization": f"Bearer {auth.create_access_token({'sub': 'ro_superadmin', 'user_id': 9901, 'role': 'SuperAdmin'})}", "X-Company-ID": "9801"}
-    mgr_headers = {"Authorization": f"Bearer {auth.create_access_token({'sub': 'ro_manager', 'user_id': 9902, 'role': 'Admin'})}", "X-Company-ID": "9801"}
+    pref_headers = {"Authorization": f"Bearer {auth.create_access_token({'sub': 'ro_pref_only_admin', 'user_id': 9902, 'role': 'Manager'})}", "X-Company-ID": "9801"}
     clerk_headers = {"Authorization": f"Bearer {auth.create_access_token({'sub': 'ro_hr_clerk', 'user_id': 9903, 'role': 'User'})}", "X-Company-ID": "9801"}
 
-    yield {"sys": sys_headers, "mgr": mgr_headers, "clerk": clerk_headers}
+    yield {"sys": sys_headers, "pref_only": pref_headers, "clerk": clerk_headers}
 
     app.dependency_overrides.clear()
     if prev_tenant is not None:
@@ -132,32 +153,52 @@ def ro_env():
         SCRATCH_DB.unlink()
 
 
-def test_apply_round_off_all_eight_modes():
-    assert apply_round_off(123.74, "none") == 123.74
-    assert apply_round_off(123.74, "editable") == 123.74
-    assert apply_round_off(12.49, "normal") == 12.0
-    assert apply_round_off(12.50, "normal") == 13.0
-    assert apply_round_off(12.01, "ceiling") == 13.0
-    assert apply_round_off(12.99, "floor") == 12.0
-    assert apply_round_off(-12.01, "floor") == -13.0
-    assert apply_round_off(12.49, "nearest_5") == 10.0
-    assert apply_round_off(12.50, "nearest_5") == 15.0
-    assert apply_round_off(14.99, "nearest_10") == 10.0
-    assert apply_round_off(15.00, "nearest_10") == 20.0
-    # Deterministic two-step: clean -> nearest ₹5 -> nearest ₹10 (₹5 midpoint -> ₹10)
-    assert apply_round_off(12.49, "nearest_5_then_10") == 10.0
-    assert apply_round_off(12.50, "nearest_5_then_10") == 20.0
-    assert apply_round_off(17.49, "nearest_5_then_10") == 20.0
+def test_apply_round_off_three_part_matrix():
+    # Modes without rounding
+    assert apply_round_off(123.74, {"mode": "none", "precision": "10", "method": "up"}) == 123.74
+    assert apply_round_off(123.74, {"mode": "editable", "precision": "10", "method": "up"}) == 123.74
+    assert not is_round_off_editable({"mode": "none", "precision": "1", "method": "normal"})
+    assert not is_round_off_editable({"mode": "round_off", "precision": "1", "method": "normal"})
+    assert is_round_off_editable({"mode": "editable", "precision": "10", "method": "up"})
+    assert is_round_off_editable({"mode": "round_off_editable", "precision": "10", "method": "up"})
+
+    # Precision 1s
+    assert apply_round_off(12.49, {"mode": "round_off", "precision": "1", "method": "normal"}) == 12.0
+    assert apply_round_off(12.50, {"mode": "round_off", "precision": "1", "method": "normal"}) == 13.0
+    assert apply_round_off(12.01, {"mode": "round_off", "precision": "1", "method": "up"}) == 13.0
+    assert apply_round_off(12.99, {"mode": "round_off", "precision": "1", "method": "down"}) == 12.0
+    assert apply_round_off(-12.01, {"mode": "round_off", "precision": "1", "method": "down"}) == -13.0
+
+    # Precision 5s
+    assert apply_round_off(12.49, {"mode": "round_off", "precision": "5", "method": "normal"}) == 10.0
+    assert apply_round_off(12.50, {"mode": "round_off", "precision": "5", "method": "normal"}) == 15.0
+    assert apply_round_off(10.01, {"mode": "round_off", "precision": "5", "method": "up"}) == 15.0
+    assert apply_round_off(14.99, {"mode": "round_off", "precision": "5", "method": "down"}) == 10.0
+
+    # Precision 10s
+    assert apply_round_off(14.99, {"mode": "round_off", "precision": "10", "method": "normal"}) == 10.0
+    assert apply_round_off(15.00, {"mode": "round_off", "precision": "10", "method": "normal"}) == 20.0
+    assert apply_round_off(12341.0, {"mode": "round_off_editable", "precision": "10", "method": "up"}) == 12350.0
+    assert apply_round_off(12349.0, {"mode": "round_off", "precision": "10", "method": "down"}) == 12340.0
+
+    # Precision Both 5s & 10s: single-pass without sequential double rounding!
+    # 12.50 stays 15.0 (NOT double-rounded 12.50 -> 15 -> 20)
+    assert apply_round_off(12.49, {"mode": "round_off", "precision": "5_10", "method": "normal"}) == 10.0
+    assert apply_round_off(12.50, {"mode": "round_off", "precision": "5_10", "method": "normal"}) == 15.0
+    assert apply_round_off(17.49, {"mode": "round_off", "precision": "5_10", "method": "normal"}) == 15.0
+    assert apply_round_off(17.50, {"mode": "round_off", "precision": "5_10", "method": "normal"}) == 20.0
+    assert apply_round_off(12.01, {"mode": "round_off_editable", "precision": "5_10", "method": "up"}) == 15.0
+    assert apply_round_off(14.99, {"mode": "round_off", "precision": "5_10", "method": "down"}) == 10.0
 
 
-def test_global_round_off_config_and_hr_payroll_application_and_historical_preservation(ro_env):
+def test_global_round_off_config_hr_payroll_audit_and_historical_preservation(ro_env):
     sys_h = ro_env["sys"]
     clerk_h = ro_env["clerk"]
 
-    # 1. Configure Global Round-Off Settings via SuperAdmin:
-    #    - Conversion Rate: nearest_5 (e.g. 995 / 8 = 124.375 -> 125.0)
-    #    - Permission Deduction: nearest_5_then_10 (e.g. 2 hrs * 125 = 250 -> 250, or 1 hr * 125? test 122.5 -> 125 -> 130)
-    #    - Final Net Salary: nearest_10
+    # 1. Configure 3-part Global Round-Off Settings via SuperAdmin:
+    #    - Conversion Rate: round_off_editable, precision=5, method=up (995 / 8 = 124.375 -> 125.0)
+    #    - Permission Deduction: round_off, precision=10, method=up (125 -> 130.0)
+    #    - Final Net Salary: round_off_editable, precision=5_10, method=up (995 - 130 = 865 -> 865.0)
     res_g = client.put(
         "/global-format-settings",
         json={
@@ -165,32 +206,35 @@ def test_global_round_off_config_and_hr_payroll_application_and_historical_prese
             "currency_symbol": "₹",
             "currency_code": "INR",
             "preferences": {
-                "round_off_conversion_rate": "nearest_5",
-                "round_off_permission_deduction": "nearest_10",
-                "round_off_final_net_salary": "nearest_10",
-                "round_off_purchase_total": "nearest_5_then_10",
-                "round_off_sales_total": "ceiling",
+                "round_off_rules": {
+                    "round_off_conversion_rate": {"mode": "round_off_editable", "precision": "5", "method": "up"},
+                    "round_off_permission_deduction": {"mode": "round_off", "precision": "10", "method": "up"},
+                    "round_off_final_net_salary": {"mode": "round_off_editable", "precision": "10", "method": "up"},
+                    "round_off_purchase_total": {"mode": "round_off", "precision": "5_10", "method": "normal"},
+                    "round_off_sales_total": {"mode": "round_off", "precision": "1", "method": "up"},
+                },
             },
         },
         headers=sys_h,
     )
     assert res_g.status_code == 200, res_g.text
-    prefs = res_g.json()["preferences"]
-    assert prefs["round_off_conversion_rate"] == "nearest_5"
-    assert prefs["round_off_permission_deduction"] == "nearest_10"
-    assert prefs["round_off_final_net_salary"] == "nearest_10"
-    assert prefs["round_off_purchase_total"] == "nearest_5_then_10"
-    assert prefs["round_off_sales_total"] == "ceiling"
+    rules = res_g.json()["preferences"]["round_off_rules"]
+    assert rules["round_off_conversion_rate"] == {"mode": "round_off_editable", "precision": "5", "method": "up"}
+    assert rules["round_off_permission_deduction"] == {"mode": "round_off", "precision": "10", "method": "up"}
+    assert rules["round_off_final_net_salary"] == {"mode": "round_off_editable", "precision": "10", "method": "up"}
+    assert rules["round_off_purchase_total"] == {"mode": "round_off", "precision": "5_10", "method": "normal"}
+    assert rules["round_off_sales_total"] == {"mode": "round_off", "precision": "1", "method": "up"}
 
     db = _RoSessionLocal()
     try:
-        resolved = get_company_round_off_settings(db, 9801)
-        assert resolved["round_off_conversion_rate"] == "nearest_5"
-        assert resolved["round_off_sales_total"] == "ceiling"
+        resolved = get_company_round_off_rules(db, 9801)
+        assert resolved["round_off_conversion_rate"]["mode"] == "round_off_editable"
+        assert resolved["round_off_purchase_total"] == {"mode": "round_off", "precision": "5_10", "method": "normal"}
+        assert get_company_round_off_settings(db, 9801)["round_off_sales_total"]["method"] == "up"
     finally:
         db.close()
 
-    # 2. HR Conversion Rate Preview follows Global Setting (995 / 8 = 124.375 -> nearest_5 = 125.0)
+    # 2. HR Conversion Rate Preview uses (round_off_editable, 5, up): 995 / 8 = 124.375 -> 125.0
     conv_res = client.get(
         "/hr/conversion-rate/preview?wage_type=Daily&wage_rate=995&daily_working_hours=8",
         headers=clerk_h,
@@ -198,10 +242,9 @@ def test_global_round_off_config_and_hr_payroll_application_and_historical_prese
     assert conv_res.status_code == 200, conv_res.text
     assert conv_res.json()["conversion_rate"] == 125.0
 
-    # 3. Create Employee + Attendance with Permission Hours and calculate Payroll:
-    #    Daily 995/day, 8 hrs, conv_rate = 125/hr.
-    #    Worked 1 day (Present, 8 hrs) with 1 hr permission -> raw_perm = 125 -> nearest_10(125) = 130.0
-    #    Pre-deduction earned = 995.0 -> net before net rounding = 995 - 130 = 865.0 -> nearest_10(865) = 870.0
+    # 3. Calculate Payroll:
+    #    1 hr perm * 125 = 125 -> perm_ded (10, up) = 130.0
+    #    995 - 130 = 865.0 -> final_net (round_off_editable, 10, up) = 870.0
     emp_res = client.post(
         "/hr/employees",
         json={"name": "Round Off Worker", "wage_type": "Daily", "wage_rate": 995.0, "daily_working_hours": 8.0},
@@ -238,8 +281,20 @@ def test_global_round_off_config_and_hr_payroll_application_and_historical_prese
     assert pr["permission_deduction"] == 130.0
     assert pr["net_salary"] == 870.0
 
-    # 4. Changing Global Round-Off Settings later MUST NOT corrupt already-saved historical payroll record!
-    #    Also test Editable Conversion Rate allowing HR Clerk without override_conversion_rate!
+    # Manual override on Final Net Salary in round_off_editable preserves original calculated amount for audit
+    pay_res = client.post(
+        f"/hr/payroll/{pr['id']}/payment",
+        json={"advance_deduction": 0.0, "paid_amount": 0.0, "net_salary": 850.0, "remarks": "Manual negotiation"},
+        headers=clerk_h,
+    )
+    assert pay_res.status_code == 200, pay_res.text
+    updated_bd = json.loads(pay_res.json()["calculation_breakdown"])
+    assert updated_bd["original_calculated_net_salary"] == 870.0
+    assert updated_bd["raw_net_salary"] == 865.0
+    assert updated_bd["final_net_salary"] == 850.0
+    assert updated_bd["manual_net_salary_override"] is True
+
+    # 4. Changing Global Round-Off Settings later MUST NOT corrupt historical payroll, and round_off_editable still allows manual conversion rate!
     res_g2 = client.put(
         "/global-format-settings",
         json={
@@ -247,23 +302,24 @@ def test_global_round_off_config_and_hr_payroll_application_and_historical_prese
             "currency_symbol": "₹",
             "currency_code": "INR",
             "preferences": {
-                "round_off_conversion_rate": "editable",
-                "round_off_permission_deduction": "floor",
-                "round_off_final_net_salary": "floor",
+                "round_off_rules": {
+                    "round_off_conversion_rate": {"mode": "round_off_editable", "precision": "5", "method": "down"},
+                    "round_off_permission_deduction": {"mode": "round_off", "precision": "1", "method": "down"},
+                    "round_off_final_net_salary": {"mode": "round_off", "precision": "1", "method": "down"},
+                },
             },
         },
         headers=sys_h,
     )
     assert res_g2.status_code == 200, res_g2.text
 
-    # Historical saved payroll retains net_salary == 870.0 & permission_deduction == 130.0
     hist_res = client.get("/hr/payroll", headers=sys_h)
     assert hist_res.status_code == 200
     saved_row = next(r for r in hist_res.json() if r["id"] == pr["id"])
-    assert saved_row["net_salary"] == 870.0
+    assert saved_row["net_salary"] == 850.0
     assert saved_row["permission_deduction"] == 130.0
 
-    # When Conversion Rate is set to 'editable', HR clerk can directly specify custom non-zero rate
+    # Round Off + Editable conversion rate allows clerk manual override while storing auto rate
     emp2_res = client.post(
         "/hr/employees",
         json={
@@ -278,3 +334,75 @@ def test_global_round_off_config_and_hr_payroll_application_and_historical_prese
     )
     assert emp2_res.status_code in (200, 201), emp2_res.text
     assert emp2_res.json()["permission_rate"] == 111.5
+
+
+def test_round_off_rbac_and_permission_isolation(ro_env):
+    pref_h = ro_env["pref_only"]
+    clerk_h = ro_env["clerk"]
+    sys_h = ro_env["sys"]
+
+    # Unauthorized user (HR Clerk) was NOT auto-granted settings.round_off.manage or settings.preferences.manage
+    res_clerk = client.get("/auth/me", headers=clerk_h)
+    if res_clerk.status_code == 200:
+        me = res_clerk.json()
+        perms = set(me.get("permissions") or [])
+        assert "settings.round_off.manage" not in perms
+        assert "settings.global_preferences.manage" not in perms
+
+    # Clear global enforcement temporarily to verify org-level round_off.manage gate for pref_only user
+    res_clear = client.put(
+        "/global-format-settings",
+        json={"reset_to_default": True},
+        headers=sys_h,
+    )
+    assert res_clear.status_code == 200
+
+    # Even if user has settings.preferences.manage, they should be denied changing round_off_rules without settings.round_off.manage when global is not enforced
+    db = _RoSessionLocal()
+    try:
+        # Mark global_enforced False on app_configurations so org check executes
+        g_rows = db.query(models.AppConfiguration).filter(
+            models.AppConfiguration.category == "__GLOBAL_FORMAT_SETTINGS__"
+        ).all()
+        for r in g_rows:
+            r.status = "Inactive"
+        db.commit()
+    finally:
+        db.close()
+
+    res_org_deny = client.put(
+        "/organisations/9701/format-settings",
+        json={
+            "date_format": "dd/MM/yyyy",
+            "currency_symbol": "₹",
+            "currency_code": "INR",
+            "preferences": {
+                "round_off_rules": {
+                    "round_off_sales_total": {"mode": "round_off", "precision": "10", "method": "up"},
+                },
+            },
+        },
+        headers=pref_h,
+    )
+    assert res_org_deny.status_code == 403, res_org_deny.text
+
+    # Job Work Types & Round-Off Settings permissions exist cleanly in registry
+    db = _RoSessionLocal()
+    try:
+        codes = {p.permission_code for p in db.query(models.Permission).all()}
+        for expected in (
+            "settings.round_off.view",
+            "settings.round_off.manage",
+            "lookup.job_type.view",
+            "lookup.job_type.create",
+            "lookup.job_type.edit",
+            "lookup.job_type.status",
+            "lookup.job_type.delete",
+            "ledger.periods.view",
+            "ledger.periods.manage",
+            "ledger.periods.close",
+            "ledger.periods.reopen",
+        ):
+            assert expected in codes, f"Missing permission: {expected}"
+    finally:
+        db.close()

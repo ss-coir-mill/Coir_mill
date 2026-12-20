@@ -123,26 +123,67 @@ class FormatService extends ChangeNotifier {
   static const List<String> supportedSizes = ['Small', 'Medium', 'Large'];
   static const List<String> supportedThemeModes = ['Light Mode', 'Dark Mode', 'System Default'];
 
+  static const List<Map<String, String>> supportedRoundOffBehaviors = [
+    {'value': 'none', 'label': 'None – No rounding'},
+    {'value': 'round_off', 'label': 'Round Off – Automatically round'},
+    {'value': 'editable', 'label': 'Editable – Manual editing only'},
+    {'value': 'round_off_editable', 'label': 'Round Off + Editable – Round, then allow edit'},
+  ];
+
+  static const List<Map<String, String>> supportedRoundOffPrecisions = [
+    {'value': '1', 'label': '1s – Nearest ₹1'},
+    {'value': '5', 'label': '5s – Nearest ₹5'},
+    {'value': '10', 'label': '10s – Nearest ₹10'},
+    {'value': '5_10', 'label': 'Both 5s & 10s'},
+  ];
+
+  static const List<Map<String, String>> supportedRoundOffMethods = [
+    {'value': 'up', 'label': 'Always Round Up'},
+    {'value': 'down', 'label': 'Always Round Down'},
+    {'value': 'normal', 'label': 'Normal Round Off'},
+  ];
+
   static const List<Map<String, String>> supportedRoundOffModes = [
     {'value': 'none', 'label': 'None (Exact 2 Decimals)'},
+    {'value': 'round_off', 'label': 'Round Off'},
+    {'value': 'editable', 'label': 'Editable (Manual Adjustment)'},
+    {'value': 'round_off_editable', 'label': 'Round Off + Editable'},
     {'value': 'nearest_5', 'label': 'Nearest ₹5'},
     {'value': 'nearest_10', 'label': 'Nearest ₹10'},
-    {'value': 'nearest_5_then_10', 'label': 'Nearest ₹5 and then ₹10'},
+    {'value': 'nearest_5_then_10', 'label': 'Both 5s & 10s'},
     {'value': 'ceiling', 'label': 'Ceiling (Round Up to ₹1)'},
     {'value': 'floor', 'label': 'Floor (Round Down to ₹1)'},
     {'value': 'normal', 'label': 'Normal Rounding (Nearest ₹1)'},
-    {'value': 'editable', 'label': 'Editable (Manual Adjustment)'},
   ];
   static const Set<String> allowedRoundOffModes = {
     'none',
+    'round_off',
+    'editable',
+    'round_off_editable',
     'nearest_5',
     'nearest_10',
     'nearest_5_then_10',
+    '5_10_normal',
+    '5_10_up',
+    '5_10_down',
+    '1_up',
+    '1_down',
+    '5_up',
+    '5_down',
+    '10_up',
+    '10_down',
     'ceiling',
     'floor',
     'normal',
-    'editable',
   };
+
+  static Map<String, Map<String, String>> defaultRoundOffRules() => {
+        'round_off_conversion_rate': {'mode': 'round_off', 'precision': '1', 'method': 'normal'},
+        'round_off_permission_deduction': {'mode': 'none', 'precision': '5_10', 'method': 'down'},
+        'round_off_final_net_salary': {'mode': 'editable', 'precision': '10', 'method': 'up'},
+        'round_off_purchase_total': {'mode': 'round_off', 'precision': '1', 'method': 'normal'},
+        'round_off_sales_total': {'mode': 'round_off', 'precision': '1', 'method': 'normal'},
+      };
 
   static Map<String, dynamic> defaultPreferencesMap() => {
         'date_format': 'dd/MM/yyyy',
@@ -193,6 +234,7 @@ class FormatService extends ChangeNotifier {
         'round_off_final_net_salary': 'editable',
         'round_off_purchase_total': 'normal',
         'round_off_sales_total': 'normal',
+        'round_off_rules': defaultRoundOffRules(),
       };
 
   int? _activeOrgId;
@@ -263,7 +305,116 @@ class FormatService extends ChangeNotifier {
   bool get reducedMotion => _toBool(_prefs['reduced_motion'], false);
   bool get largerTextMode => _toBool(_prefs['larger_text_mode'], false);
 
-  // Global Round-Off getters
+  // Global Round-Off getters (3-part structured rule + backward-compatible token)
+  static Map<String, String> normalizeRoundOffRule(dynamic raw, {String? key, Map<String, String>? fallback}) {
+    final defaults = defaultRoundOffRules();
+    final Map<String, String> base = Map<String, String>.from(
+      fallback ?? defaults[key] ?? {'mode': 'none', 'precision': '1', 'method': 'normal'},
+    );
+    if (raw is Map) {
+      final m = (raw['mode'] ?? base['mode'] ?? 'none').toString().trim().toLowerCase();
+      final pRaw = (raw['precision'] ?? base['precision'] ?? '1').toString().trim().toLowerCase();
+      final p = const {'1s': '1', '5s': '5', '10s': '10', 'both_5_10': '5_10', '5s_10s': '5_10'}[pRaw] ?? pRaw;
+      final metRaw = (raw['method'] ?? base['method'] ?? 'normal').toString().trim().toLowerCase();
+      final met = const {'ceiling': 'up', 'ceil': 'up', 'floor': 'down'}[metRaw] ?? metRaw;
+      return {
+        'mode': const {'none', 'round_off', 'editable', 'round_off_editable'}.contains(m) ? m : base['mode']!,
+        'precision': const {'1', '5', '10', '5_10'}.contains(p) ? p : base['precision']!,
+        'method': const {'up', 'down', 'normal'}.contains(met) ? met : base['method']!,
+      };
+    }
+    final s = (raw ?? '').toString().trim().toLowerCase();
+    if (s.isEmpty) return base;
+    if (s.startsWith('{')) {
+      try {
+        final dec = jsonDecode(s);
+        if (dec is Map) return normalizeRoundOffRule(dec, key: key, fallback: base);
+      } catch (_) {}
+    }
+    const map = <String, Map<String, String>>{
+      'round_off': {},
+      'round_off_editable': {},
+      'normal': {'mode': 'round_off', 'precision': '1', 'method': 'normal'},
+      'ceiling': {'mode': 'round_off', 'precision': '1', 'method': 'up'},
+      'floor': {'mode': 'round_off', 'precision': '1', 'method': 'down'},
+      'nearest_5': {'mode': 'round_off', 'precision': '5', 'method': 'normal'},
+      'nearest_10': {'mode': 'round_off', 'precision': '10', 'method': 'normal'},
+      'nearest_5_then_10': {'mode': 'round_off', 'precision': '5_10', 'method': 'normal'},
+      '5_10_normal': {'mode': 'round_off', 'precision': '5_10', 'method': 'normal'},
+      '5_10_up': {'mode': 'round_off', 'precision': '5_10', 'method': 'up'},
+      '5_10_down': {'mode': 'round_off', 'precision': '5_10', 'method': 'down'},
+      '1_up': {'mode': 'round_off', 'precision': '1', 'method': 'up'},
+      '1_down': {'mode': 'round_off', 'precision': '1', 'method': 'down'},
+      '5_up': {'mode': 'round_off', 'precision': '5', 'method': 'up'},
+      '5_down': {'mode': 'round_off', 'precision': '5', 'method': 'down'},
+      '10_up': {'mode': 'round_off', 'precision': '10', 'method': 'up'},
+      '10_down': {'mode': 'round_off', 'precision': '10', 'method': 'down'},
+    };
+    if (s == 'none') return {'mode': 'none', 'precision': base['precision']!, 'method': base['method']!};
+    if (s == 'editable') return {'mode': 'editable', 'precision': base['precision']!, 'method': base['method']!};
+    if (s == 'round_off') return {'mode': 'round_off', 'precision': base['precision']!, 'method': base['method']!};
+    if (s == 'round_off_editable') return {'mode': 'round_off_editable', 'precision': base['precision']!, 'method': base['method']!};
+    if (map.containsKey(s) && map[s]!.isNotEmpty) return Map<String, String>.from(map[s]!);
+    return base;
+  }
+
+  static String ruleToLegacyMode(Map<String, String> rule) {
+    final mode = rule['mode'] ?? 'none';
+    final prec = rule['precision'] ?? '1';
+    final meth = rule['method'] ?? 'normal';
+    if (mode == 'none' || mode == 'editable' || mode == 'round_off_editable') return mode;
+    if (prec == '1') {
+      if (meth == 'up') return 'ceiling';
+      if (meth == 'down') return 'floor';
+      return 'normal';
+    }
+    if (prec == '5') {
+      if (meth == 'up') return '5_up';
+      if (meth == 'down') return '5_down';
+      return 'nearest_5';
+    }
+    if (prec == '10') {
+      if (meth == 'up') return '10_up';
+      if (meth == 'down') return '10_down';
+      return 'nearest_10';
+    }
+    if (meth == 'up') return '5_10_up';
+    if (meth == 'down') return '5_10_down';
+    return '5_10_normal';
+  }
+
+  static bool isRoundOffEditableRule(dynamic raw, {String? key}) {
+    final rule = normalizeRoundOffRule(raw, key: key);
+    final m = rule['mode'];
+    return m == 'editable' || m == 'round_off_editable';
+  }
+
+  static bool isRoundOffEnabledRule(dynamic raw, {String? key}) {
+    final rule = normalizeRoundOffRule(raw, key: key);
+    final m = rule['mode'];
+    return m == 'round_off' || m == 'round_off_editable';
+  }
+
+  Map<String, String> roundOffRule(String key) {
+    final rawRules = _prefs['round_off_rules'];
+    if (rawRules is Map && rawRules[key] is Map) {
+      return normalizeRoundOffRule(rawRules[key], key: key);
+    }
+    return normalizeRoundOffRule(_prefs[key], key: key);
+  }
+
+  Map<String, String> get roundOffConversionRateRule => roundOffRule('round_off_conversion_rate');
+  Map<String, String> get roundOffPermissionDeductionRule => roundOffRule('round_off_permission_deduction');
+  Map<String, String> get roundOffFinalNetSalaryRule => roundOffRule('round_off_final_net_salary');
+  Map<String, String> get roundOffPurchaseTotalRule => roundOffRule('round_off_purchase_total');
+  Map<String, String> get roundOffSalesTotalRule => roundOffRule('round_off_sales_total');
+
+  static Map<String, String> get conversionRateRoundOffRule => instance.roundOffConversionRateRule;
+  static Map<String, String> get permissionDeductionRoundOffRule => instance.roundOffPermissionDeductionRule;
+  static Map<String, String> get finalNetSalaryRoundOffRule => instance.roundOffFinalNetSalaryRule;
+  static Map<String, String> get purchaseTotalRoundOffRule => instance.roundOffPurchaseTotalRule;
+  static Map<String, String> get salesTotalRoundOffRule => instance.roundOffSalesTotalRule;
+
   String get roundOffConversionRate => _normRoundOff(_prefs['round_off_conversion_rate'], 'normal');
   String get roundOffPermissionDeduction => _normRoundOff(_prefs['round_off_permission_deduction'], 'none');
   String get roundOffFinalNetSalary => _normRoundOff(_prefs['round_off_final_net_salary'], 'editable');
@@ -276,7 +427,14 @@ class FormatService extends ChangeNotifier {
   static String get purchaseTotalRoundOff => instance.roundOffPurchaseTotal;
   static String get salesTotalRoundOff => instance.roundOffSalesTotal;
 
+  static bool get isConversionRateEditable => isRoundOffEditableRule(conversionRateRoundOffRule);
+  static bool get isPermissionDeductionEditable => isRoundOffEditableRule(permissionDeductionRoundOffRule);
+  static bool get isFinalNetSalaryEditable => isRoundOffEditableRule(finalNetSalaryRoundOffRule);
+  static bool get isPurchaseTotalEditable => isRoundOffEditableRule(purchaseTotalRoundOffRule);
+  static bool get isSalesTotalEditable => isRoundOffEditableRule(salesTotalRoundOffRule);
+
   static String _normRoundOff(dynamic raw, String fallback) {
+    if (raw is Map) return ruleToLegacyMode(normalizeRoundOffRule(raw));
     final s = (raw ?? '').toString().trim().toLowerCase();
     if (allowedRoundOffModes.contains(s)) return s;
     return fallback;
@@ -379,11 +537,33 @@ class FormatService extends ChangeNotifier {
     out['tooltip_enabled'] = _toBool(out['tooltip_enabled'], true);
     out['reduced_motion'] = _toBool(out['reduced_motion'], false);
     out['larger_text_mode'] = _toBool(out['larger_text_mode'], false);
-    out['round_off_conversion_rate'] = _normRoundOff(out['round_off_conversion_rate'], 'normal');
-    out['round_off_permission_deduction'] = _normRoundOff(out['round_off_permission_deduction'], 'none');
-    out['round_off_final_net_salary'] = _normRoundOff(out['round_off_final_net_salary'], 'editable');
-    out['round_off_purchase_total'] = _normRoundOff(out['round_off_purchase_total'], 'normal');
-    out['round_off_sales_total'] = _normRoundOff(out['round_off_sales_total'], 'normal');
+    final rawRules = (raw != null && raw['round_off_rules'] is Map)
+        ? Map<String, dynamic>.from(raw['round_off_rules'] as Map)
+        : <String, dynamic>{};
+    final normalizedRules = <String, Map<String, String>>{};
+    final ruleDefaults = defaultRoundOffRules();
+    for (final rk in ruleDefaults.keys) {
+      Map<String, String> rule;
+      final bool hasFlat = raw != null && raw.containsKey(rk) && raw[rk] != null;
+      final String flatStr = hasFlat ? raw[rk].toString().trim().toLowerCase() : '';
+      final String defFlat = ruleToLegacyMode(ruleDefaults[rk]!);
+      if (rawRules[rk] is Map) {
+        final fromMap = normalizeRoundOffRule(rawRules[rk], key: rk, fallback: ruleDefaults[rk]);
+        final String mapFlat = ruleToLegacyMode(fromMap);
+        if (hasFlat && flatStr != defFlat && mapFlat == defFlat) {
+          rule = normalizeRoundOffRule(raw[rk], key: rk, fallback: ruleDefaults[rk]);
+        } else {
+          rule = fromMap;
+        }
+      } else if (hasFlat) {
+        rule = normalizeRoundOffRule(raw[rk], key: rk, fallback: ruleDefaults[rk]);
+      } else {
+        rule = Map<String, String>.from(ruleDefaults[rk]!);
+      }
+      normalizedRules[rk] = rule;
+      out[rk] = ruleToLegacyMode(rule);
+    }
+    out['round_off_rules'] = normalizedRules;
     return out;
   }
 

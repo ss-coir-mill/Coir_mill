@@ -61,6 +61,12 @@ class _FakeRolePermApiService extends ApiService {
     {'id': 17, 'permission_code': 'lookup.general_income_category.create', 'name': 'Add Income Category', 'module': 'settings', 'scope': 'company'},
     {'id': 18, 'permission_code': 'settings.roles.view', 'name': 'View Roles & Permission Matrix', 'module': 'settings', 'scope': 'company'},
     {'id': 19, 'permission_code': 'settings.roles.manage', 'name': 'Manage Roles & Permission Toggles', 'module': 'settings', 'scope': 'company'},
+    {'id': 20, 'permission_code': 'settings.round_off.view', 'name': 'View Round-Off Settings', 'module': 'settings', 'scope': 'company'},
+    {'id': 21, 'permission_code': 'settings.round_off.manage', 'name': 'Configure Round-Off Settings', 'module': 'settings', 'scope': 'company'},
+    {'id': 22, 'permission_code': 'lookup.job_type.view', 'name': 'View Job Work Types', 'module': 'settings', 'scope': 'company'},
+    {'id': 23, 'permission_code': 'lookup.job_type.create', 'name': 'Add Job Work Type', 'module': 'settings', 'scope': 'company'},
+    {'id': 24, 'permission_code': 'ledger.periods.view', 'name': 'View Financial Periods', 'module': 'ledger', 'scope': 'company'},
+    {'id': 25, 'permission_code': 'inventory.adjustments.create', 'name': 'Adjust Stock & Reconcile', 'module': 'inventory', 'scope': 'company'},
   ];
 
   @override
@@ -129,9 +135,10 @@ void main() {
     }
 
     // 1. Daily Ledger module leaves
-    expect(find.text('Transfer Between Payment Accounts'), findsOneWidget);
+    expect(find.text('Transfer Between Same Company Payment Accounts'), findsOneWidget);
     expect(find.text('Transaction Between Companies (Same Organization)'), findsOneWidget);
     expect(find.text('Download / Export Daily Ledger & Reports'), findsOneWidget);
+    expect(find.text('View Financial Periods, Opening/Closing & As-Of Balances'), findsOneWidget);
 
     // 2. Settings & Config -> Finance -> Payment Accounts -> Set Default Payment Account
     expect(find.text('Set Default Payment Account'), findsOneWidget);
@@ -140,6 +147,13 @@ void main() {
     expect(find.text('General Transactions'), findsOneWidget);
     expect(find.text('View General Expense Categories'), findsOneWidget);
     expect(find.text('View General Income Categories'), findsOneWidget);
+
+    // 4. Settings & Config -> System -> Format & Appearance -> Round-Off Settings & HR & Payroll -> Job Work Types
+    expect(find.text('Round-Off Settings'), findsOneWidget);
+    expect(find.text('Configure Round-Off Mode, Precision & Method'), findsOneWidget);
+    expect(find.text('Job Work Types'), findsOneWidget);
+    expect(find.text('View Job Work Types'), findsOneWidget);
+    expect(find.text('Adjust Stock & Reconcile (Opening & Current Stock)'), findsOneWidget);
   });
 
   testWidgets('Organization Level User sees Transaction Between Companies in both Role Permission Tree and Add Transaction modules', (tester) async {

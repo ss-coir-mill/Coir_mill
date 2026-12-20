@@ -371,7 +371,9 @@ class _EmployeesTabState extends State<EmployeesTab> {
 
     if (!mounted) return;
     final cp = Provider.of<CompanyProvider>(context, listen: false);
-    final bool canOverrideRate = cp.isSuperAdmin || cp.hasPermission('hr.employees', 'override_conversion_rate');
+    final bool canOverrideRate = cp.isSuperAdmin ||
+        cp.hasPermission('hr.employees', 'override_conversion_rate') ||
+        FormatService.isConversionRateEditable;
 
     void recomputeAddAutoRate(StateSetter setDialogState) {
       final wr = double.tryParse(wageRateCtrl.text.trim()) ?? 0.0;
@@ -1387,7 +1389,8 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         (cp.isSuperAdmin ||
             cp.isCompanyAdmin ||
             cp.hasPermission('hr', 'manage') ||
-            cp.hasPermission('hr.employees', 'override_conversion_rate'));
+            cp.hasPermission('hr.employees', 'override_conversion_rate') ||
+            FormatService.isConversionRateEditable);
 
     final dhText = _dailyHoursCtrl.text.trim();
     final dailyHours = dhText.isEmpty ? 0.0 : double.tryParse(dhText);
@@ -2028,7 +2031,8 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                       (cp.isSuperAdmin ||
                        cp.isCompanyAdmin ||
                        cp.hasPermission('hr', 'manage') ||
-                       cp.hasPermission('hr.employees', 'override_conversion_rate'));
+                       cp.hasPermission('hr.employees', 'override_conversion_rate') ||
+                       FormatService.isConversionRateEditable);
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -2163,7 +2167,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                                     })
                                 : null,
                           ),
-                          helperText: FormatService.conversionRateRoundOff == 'editable'
+                          helperText: FormatService.isConversionRateEditable
                               ? 'Auto = ${FormatService.currencySymbol}${_autoCalculatedRate.toStringAsFixed(2)}/hr (Editable mode active)'
                               : (canOverrideConv
                                   ? 'Auto = ${FormatService.currencySymbol}${_autoCalculatedRate.toStringAsFixed(2)}/hr (${_permissionRateMode == 'manual' ? 'Manual override active' : '0 or custom allowed'})'
@@ -3488,7 +3492,7 @@ class _EmployeePayrollDetailScreenState
                       }
                       return CalculationService.applyRoundOff(
                         unrounded,
-                        FormatService.finalNetSalaryRoundOff,
+                        FormatService.finalNetSalaryRoundOffRule,
                       );
                     })().toStringAsFixed(0)}',
                     style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 16, color: PdfColors.green800),
@@ -3542,7 +3546,7 @@ class _EmployeePayrollDetailScreenState
     final rawPermDed = (widget.payroll['permission_deduction'] as num?)?.toDouble() ?? 0.0;
     final permDeduction = widget.payroll['status'] == 'Paid'
         ? rawPermDed
-        : CalculationService.applyRoundOff(rawPermDed, FormatService.permissionDeductionRoundOff);
+        : CalculationService.applyRoundOff(rawPermDed, FormatService.permissionDeductionRoundOffRule);
     final roundOff = (widget.payroll['round_off'] as num?)?.toDouble() ?? 0.0;
     final paidAmount =
         (widget.payroll['paid_amount'] as num?)?.toDouble() ?? 0.0;
@@ -3583,7 +3587,7 @@ class _EmployeePayrollDetailScreenState
     final savedNet = (widget.payroll['net_salary'] as num?)?.toDouble();
     final autoRoundedNet = CalculationService.applyRoundOff(
       unroundedNet,
-      FormatService.finalNetSalaryRoundOff,
+      FormatService.finalNetSalaryRoundOffRule,
     );
     final roundedNet = (savedNet != null && (savedNet - unroundedNet).abs() >= 0.01)
         ? savedNet

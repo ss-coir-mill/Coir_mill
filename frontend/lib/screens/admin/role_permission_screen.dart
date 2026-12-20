@@ -2462,12 +2462,32 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   }
 
   void _onToggleNode(PermissionTreeNode node, bool enable) {
+    final availableIds = _allPermissions.map<int>((p) => p['id'] as int).toSet();
+    bool isDelegable(int id) => _isSuperUser || availableIds.contains(id);
+
     setState(() {
       if (!enable) {
         if (node.children.isEmpty) {
-          // Leaf node: Remove ONLY this leaf node's permission ID
+          // Leaf node: Remove this leaf node's permission ID
           if (node.permissionId != null) {
             _selectedPermissionIds.remove(node.permissionId!);
+          }
+          // Parent .view permission controls child action permissions within the same branch
+          final code = (node.permissionCode ?? '').toLowerCase();
+          if (code.endsWith('.view') && node.parent != null) {
+            for (final sibling in node.parent!.children) {
+              final sCode = (sibling.permissionCode ?? '').toLowerCase();
+              if (sibling.key == node.key) continue;
+              if (sibling.children.isEmpty) {
+                if (sibling.permissionId != null && !sCode.endsWith('.view')) {
+                  _selectedPermissionIds.remove(sibling.permissionId!);
+                }
+              } else {
+                for (final id in sibling.allDescendantPermissionIds) {
+                  _selectedPermissionIds.remove(id);
+                }
+              }
+            }
           }
         } else {
           // Branch node: remove all descendant permission IDs
@@ -2476,14 +2496,30 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
         }
       } else {
         if (node.children.isEmpty) {
-          // Leaf node: Add ONLY this leaf node's permission ID
-          if (node.permissionId != null) {
+          // Leaf node: Add this leaf node's permission ID (if delegable)
+          if (node.permissionId != null && isDelegable(node.permissionId!)) {
             _selectedPermissionIds.add(node.permissionId!);
           }
+          // Enabling a non-view child permission ensures parent .view leaves in ancestor branches are active
+          final code = (node.permissionCode ?? '').toLowerCase();
+          if (!code.endsWith('.view')) {
+            PermissionTreeNode? ancestor = node.parent;
+            while (ancestor != null) {
+              for (final sibling in ancestor.children) {
+                final sCode = (sibling.permissionCode ?? '').toLowerCase();
+                if (sibling.children.isEmpty && sCode.endsWith('.view') && sibling.permissionId != null && isDelegable(sibling.permissionId!)) {
+                  _selectedPermissionIds.add(sibling.permissionId!);
+                }
+              }
+              ancestor = ancestor.parent;
+            }
+          }
         } else {
-          // Branch node: add its descendant permission IDs
+          // Branch node: add its delegable descendant permission IDs
           for (final id in node.allDescendantPermissionIds) {
-            _selectedPermissionIds.add(id);
+            if (isDelegable(id)) {
+              _selectedPermissionIds.add(id);
+            }
           }
         }
 
@@ -3490,6 +3526,14 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                 children: [
                   leaf('settings.preferences.view', customTitle: 'View Data, Currency, Font, Colour & Theme Settings'),
                   leaf('settings.preferences.manage', customTitle: 'Edit Data & Currency Format, Font, Colour, Layout & Dark/Light Mode'),
+                  branch(
+                    'set_round_off_settings_branch',
+                    'Round-Off Settings',
+                    children: [
+                      leaf('settings.round_off.view', customTitle: 'View Round-Off Settings (Conversion Rate, Payroll, Purchases, Sales)'),
+                      leaf('settings.round_off.manage', customTitle: 'Configure Round-Off Mode, Precision & Method', sensitive: true),
+                    ],
+                  ),
                   leaf('settings.global_preferences.manage', customTitle: 'Enforce Global Format & Appearance (System SuperAdmin Only)', sensitive: true),
                 ],
               ),
@@ -3584,16 +3628,6 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                   leaf('inventory.items.create', customTitle: 'Add Product'),
                   leaf('inventory.items.manage', customTitle: 'Add / Edit Products, Auto Convert & Units'),
                   leaf('inventory.items.delete', customTitle: 'Delete Product', sensitive: true),
-                ],
-              ),
-              branch(
-                'set_job_types_branch',
-                'Job Types',
-                children: [
-                  leaf('lookup.job_type.view', customTitle: 'View Job Types'),
-                  leaf('lookup.job_type.create', customTitle: 'Add Job Type'),
-                  leaf('lookup.job_type.edit', customTitle: 'Edit Job Type'),
-                  leaf('lookup.job_type.delete', customTitle: 'Delete Job Type', sensitive: true),
                 ],
               ),
               branch(
@@ -3733,6 +3767,17 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                   leaf('lookup.wage_type.edit', customTitle: 'Edit Wage Type'),
                   leaf('lookup.wage_type.status', customTitle: 'Active and Deactive Wage Type'),
                   leaf('lookup.wage_type.delete', customTitle: 'Delete Wage Type', sensitive: true),
+                ],
+              ),
+              branch(
+                'set_job_types_branch',
+                'Job Work Types',
+                children: [
+                  leaf('lookup.job_type.view', customTitle: 'View Job Work Types'),
+                  leaf('lookup.job_type.create', customTitle: 'Add Job Work Type'),
+                  leaf('lookup.job_type.edit', customTitle: 'Edit Job Work Type'),
+                  leaf('lookup.job_type.status', customTitle: 'Active and Deactive Job Work Type'),
+                  leaf('lookup.job_type.delete', customTitle: 'Delete Job Work Type', sensitive: true),
                 ],
               ),
             ],

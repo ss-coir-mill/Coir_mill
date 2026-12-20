@@ -714,7 +714,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       final dAmt = (inv['discount'] as num?)?.toDouble() ?? 0.0;
       _discountCtrl.text = dAmt > 0 ? dAmt.toStringAsFixed(2) : '';
       final grandTotVal = (inv['grand_total'] as num?)?.toDouble() ?? 0.0;
-      if (FormatService.salesTotalRoundOff == 'editable' && grandTotVal > 0) {
+      if (FormatService.isSalesTotalEditable && grandTotVal > 0) {
         _manualGrandTotal = grandTotVal;
         _manualGrandTotalCtrl.text = grandTotVal.toStringAsFixed(grandTotVal == grandTotVal.roundToDouble() ? 0 : 2);
       }
@@ -1296,7 +1296,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       itemIgst: igst,
       freightGstRate: _gstRate,
       isInterState: isInter,
-      manualGrandTotal: FormatService.salesTotalRoundOff == 'editable' ? _manualGrandTotal : null,
+      manualGrandTotal: FormatService.isSalesTotalEditable ? _manualGrandTotal : null,
     );
   }
 
@@ -2551,7 +2551,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                         ),
                       ],
                     ),
-                    if (FormatService.salesTotalRoundOff == 'editable') ...[
+                    if (FormatService.isSalesTotalEditable) ...[
                       const SizedBox(height: 8),
                       TextFormField(
                         key: const Key('ginv_grand_total_editable'),
@@ -2562,7 +2562,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                           prefixText: '${FormatService.currencySymbol} ',
                           border: const OutlineInputBorder(),
                           isDense: true,
-                          helperText: 'Leave blank for auto (${FormatService.currencySymbol}${(gstResult['raw_total'] ?? gstResult['grand_total']!).toStringAsFixed(2)})',
+                          helperText: 'Leave blank for auto (${FormatService.currencySymbol}${CalculationService.applyRoundOff((gstResult['raw_total'] ?? gstResult['grand_total']!).toDouble(), FormatService.salesTotalRoundOffRule).toStringAsFixed(2)} • raw: ${FormatService.currencySymbol}${(gstResult['raw_total'] ?? gstResult['grand_total']!).toStringAsFixed(2)})',
                         ),
                         onChanged: (v) {
                           setState(() {

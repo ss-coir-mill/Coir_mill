@@ -793,6 +793,8 @@ def update_gst_invoice_detail(
             after_state={
                 "invoice_no": gi.invoice_no,
                 "grand_total": gi.grand_total,
+                "round_off": gi.round_off,
+                "original_calculated_total": round(float(gi.grand_total or 0.0) - float(gi.round_off or 0.0), 2),
                 "paid_amount": gi.paid_amount,
                 "discount": gi.discount,
                 "balance_amount": gi.balance_amount,

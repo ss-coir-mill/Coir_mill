@@ -32,7 +32,7 @@ from services.hr_calculation_service import (
     resolve_employee_daily_hours,
     resolve_payroll_payment_settlement,
 )
-from services.rounding_service import get_company_round_off_settings
+from services.rounding_service import get_company_round_off_settings, is_round_off_editable
 
 router = APIRouter(prefix="/hr", tags=["hr"])
 
@@ -318,7 +318,7 @@ def create_employee(
         submitted_pr=float(emp.permission_rate) if (pr_provided and emp.permission_rate is not None) else None,
         current_mode="auto",
         current_pr=auto_rate,
-        allow_editable_mode=(round_cfg["round_off_conversion_rate"] == "editable"),
+        allow_editable_mode=is_round_off_editable(round_cfg["round_off_conversion_rate"]),
     )
     payload["permission_rate_mode"] = mode_val
     payload["permission_rate"] = pr_val
@@ -1014,7 +1014,7 @@ def update_employee(
         submitted_pr=submitted_pr,
         current_mode=old_mode,
         current_pr=old_pr,
-        allow_editable_mode=(round_cfg["round_off_conversion_rate"] == "editable"),
+        allow_editable_mode=is_round_off_editable(round_cfg["round_off_conversion_rate"]),
     )
 
     for key, value in update_data.items():
@@ -2323,12 +2323,19 @@ def record_payroll_payment(
 
     # Avoid double-counting permission_deduction / daily_salary_adjustments when already inside attendance_salary
     is_final_att_sal = False
+    bd = {}
     if p.calculation_breakdown:
         try:
             bd = json.loads(p.calculation_breakdown)
+            if not isinstance(bd, dict):
+                bd = {}
             is_final_att_sal = bool(bd.get("attendance_salary_is_final_payable"))
         except Exception:
+            bd = {}
             is_final_att_sal = False
+
+    bd.setdefault("original_calculated_permission_deduction", bd.get("auto_permission_deduction", float(p.permission_deduction or 0.0)))
+    bd.setdefault("original_calculated_net_salary", bd.get("auto_net_salary", float(p.net_salary or 0.0)))
 
     gross = float(p.gross_salary or 0.0)
     if getattr(req, "permission_deduction", None) is not None:
@@ -2346,6 +2353,16 @@ def record_payroll_payment(
         net_salary_override=getattr(req, "net_salary", None),
         final_net_round_mode=round_cfg_pay["round_off_final_net_salary"],
     )
+
+    if bd:
+        bd["manual_permission_deduction_override"] = abs(perm_ded - float(bd.get("original_calculated_permission_deduction") or 0.0)) > 0.01
+        bd["manual_net_salary_override"] = getattr(req, "net_salary", None) is not None
+        bd["final_permission_deduction"] = perm_ded
+        bd["final_net_salary"] = net_sal
+        try:
+            p.calculation_breakdown = json.dumps(bd)
+        except Exception:
+            pass
 
     p.advance_deduction = round(adv_ded, 2)
     p.deductions = total_deductions
@@ -2515,6 +2532,9 @@ def record_payroll_payment(
         organisation_id=getattr(current_user, "organization_id", None),
         after_state={
             "advance_deduction": p.advance_deduction,
+            "permission_deduction": p.permission_deduction,
+            "original_calculated_permission_deduction": bd.get("original_calculated_permission_deduction"),
+            "original_calculated_net_salary": bd.get("original_calculated_net_salary"),
             "net_salary": p.net_salary,
             "paid_amount": p.paid_amount,
             "balance": p.balance,

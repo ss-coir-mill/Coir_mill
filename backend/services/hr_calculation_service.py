@@ -13,7 +13,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 import models
 from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
-from services.rounding_service import apply_round_off, ROUND_OFF_DEFAULTS
+from services.rounding_service import apply_round_off, ROUND_OFF_RULE_DEFAULTS, normalize_round_off_rule
 
 
 WEEKDAY_NAME_TO_INDEX: Dict[str, int] = {
@@ -217,7 +217,7 @@ def resolve_payroll_payment_settlement(
     adv_ded: float,
     paid_amt: float,
     net_salary_override: Optional[float] = None,
-    final_net_round_mode: Optional[str] = None,
+    final_net_round_mode: Optional[Any] = None,
 ) -> Tuple[float, float, float, str]:
     """
     Computes net salary, total deductions, balance, and status for payroll settlement.
@@ -268,7 +268,7 @@ def compute_auto_conversion_rate(
     working_days_per_week: float = 6.0,
     reference_date: Optional[dt.date] = None,
     off_weekdays: Optional[Set[int]] = None,
-    round_off_mode: str = "normal",
+    round_off_mode: Any = "normal",
 ) -> Tuple[float, Dict[str, Any]]:
     """
     Computes standard hourly Conversion Rate (Permission Rate):
@@ -325,7 +325,7 @@ def compute_auto_conversion_rate(
         "calendar_days_in_period": period_days,
         "reference_month": f"{ref.year:04d}-{ref.month:02d}",
         "auto_conversion_rate": conv_rounded,
-        "round_off_mode": round_off_mode,
+        "round_off_mode": normalize_round_off_rule(round_off_mode, key="round_off_conversion_rate"),
     }
 
 
@@ -674,16 +674,16 @@ def calculate_employee_period_payroll(
     advance_deduction_rows: Sequence[models.WageRecord] = (),
     payment_rows: Sequence[models.WageRecord] = (),
     rejected_attendance_ids: Iterable[int] = (),
-    round_settings: Optional[Dict[str, str]] = None,
+    round_settings: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Calculates transparent, date-range-exact payroll for a single employee over [from_date .. to_date]:
       - Respects actual calendar months (28/29/30/31) & weekly off schedules across single or cross-month spans
       - Excludes already-closed (already payrolled) attendance rows to prevent double counting
       - Tracks daily adjustments, permission deductions (monthly rate per month or manual override), and holiday pay
-      - Applies configured Global / Organisation Round-Off modes without modifying historical closed records
+      - Applies configured Global / Organisation 3-part Round-Off rules without modifying historical closed records
     """
-    cfg = {**ROUND_OFF_DEFAULTS, **(round_settings or {})}
+    cfg = {k: normalize_round_off_rule(v, key=k) for k, v in {**ROUND_OFF_RULE_DEFAULTS, **(round_settings or {})}.items()}
     conv_round_mode = cfg["round_off_conversion_rate"]
     perm_round_mode = cfg["round_off_permission_deduction"]
     net_round_mode = cfg["round_off_final_net_salary"]
@@ -980,10 +980,13 @@ def calculate_employee_period_payroll(
         "other_deductions": other_deductions,
         "advance_recovery": round(advance_deduction, 2),
         "permission_hours": round(total_perm_hours, 2),
+        "raw_permission_deduction": raw_perm_ded_total,
+        "auto_permission_deduction": perm_ded_rounded,
         "permission_deduction": perm_ded_rounded,
         "daily_salary_adjustments": adj_rounded,
         "gross_salary": gross_salary,
         "raw_net_salary": raw_net_salary,
+        "auto_net_salary": net_salary,
         "round_off": net_round_off,
         "net_salary": net_salary,
         "round_off_settings": cfg,

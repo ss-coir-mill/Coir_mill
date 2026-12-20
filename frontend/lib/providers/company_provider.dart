@@ -187,7 +187,10 @@ class CompanyProvider extends ChangeNotifier {
     if (clean == 'wage_type') {
       if (hasPermission('hr.wage_based_pay', 'configure') || hasPermission('hr.wages', 'configure')) return true;
       if (aLower == 'view' || aLower == 'read') {
-        if (hasPermission('hr.wages', 'read') || hasPermission('hr', 'read')) return true;
+        if (hasPermission('hr.wages', 'read') ||
+            hasPermission('hr.wage_based_pay', 'view') ||
+            _permissions.contains('hr:read') ||
+            _permissions.contains('hr.read')) return true;
       }
     } else if (clean == 'product_type') {
       if (hasPermission('inventory.categories', 'manage')) return true;
@@ -253,6 +256,8 @@ class CompanyProvider extends ChangeNotifier {
         hasPermission('roles', 'manage')) return true;
     if (hasPermission('settings.preferences', 'view') ||
         hasPermission('settings.preferences', 'manage') ||
+        hasPermission('settings.round_off', 'view') ||
+        hasPermission('settings.round_off', 'manage') ||
         hasPermission('settings.global_preferences', 'manage') ||
         hasPermission('settings.display', 'view') ||
         hasPermission('settings.display', 'edit')) return true;

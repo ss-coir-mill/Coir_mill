@@ -90,6 +90,19 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
         }
       }
     }
+    final rawRules = (src != null && src['round_off_rules'] is Map)
+        ? Map<String, dynamic>.from(src['round_off_rules'] as Map)
+        : <String, dynamic>{};
+    final defaults = FormatService.defaultRoundOffRules();
+    final normRules = <String, Map<String, String>>{};
+    for (final rk in defaults.keys) {
+      final rule = (rawRules[rk] is Map)
+          ? FormatService.normalizeRoundOffRule(rawRules[rk], key: rk, fallback: defaults[rk])
+          : FormatService.normalizeRoundOffRule(src?[rk], key: rk, fallback: defaults[rk]);
+      normRules[rk] = rule;
+      next[rk] = FormatService.ruleToLegacyMode(rule);
+    }
+    next['round_off_rules'] = normRules;
     _draft = next;
   }
 
@@ -223,6 +236,35 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
     'reduced_motion',
     'larger_text_mode',
   };
+
+  void _updateRoundOffRule(
+    String prefKey, {
+    String? mode,
+    String? precision,
+    String? method,
+  }) {
+    final rawRules = _draft['round_off_rules'] is Map
+        ? Map<String, dynamic>.from(_draft['round_off_rules'] as Map)
+        : <String, dynamic>{};
+    final current = FormatService.normalizeRoundOffRule(
+      rawRules[prefKey] ?? _draft[prefKey],
+      key: prefKey,
+    );
+    final updated = FormatService.normalizeRoundOffRule({
+      'mode': mode ?? current['mode'],
+      'precision': precision ?? current['precision'],
+      'method': method ?? current['method'],
+    }, key: prefKey);
+    rawRules[prefKey] = updated;
+    setState(() {
+      _draft['round_off_rules'] = rawRules;
+      _draft[prefKey] = FormatService.ruleToLegacyMode(updated);
+      _error = null;
+    });
+    if (_livePreviewEnabled) {
+      FormatService.instance.startPreview(_draft);
+    }
+  }
 
   void _updateDraft(String key, dynamic value) {
     final bool isThemeChange = key == 'theme_mode';
@@ -880,69 +922,76 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
         const SizedBox(height: 12),
 
         // --- SECTION 1B: GLOBAL ROUND-OFF SETTINGS ---
-        _SettingsSectionCard(
-          title: 'Round-Off Settings',
-          icon: Icons.calculate_outlined,
-          initiallyExpanded: true,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _responsiveGrid([
-                _buildRoundOffDropdown(
-                  label: 'HR → Conversion Rate',
-                  prefKey: 'round_off_conversion_rate',
-                  fallback: 'normal',
-                  lockedByGlobal: lockedByGlobal,
+        if (isSysAdmin ||
+            company.hasPermission('settings.round_off', 'view') ||
+            company.hasPermission('settings.round_off', 'manage'))
+          Builder(
+            builder: (context) {
+              final roundOffLocked = lockedByGlobal ||
+                  !(isSysAdmin || company.hasPermission('settings.round_off', 'manage'));
+              return _SettingsSectionCard(
+                title: 'Round-Off Settings',
+                icon: Icons.calculate_outlined,
+                initiallyExpanded: true,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (roundOffLocked && !lockedByGlobal)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Text(
+                          'View-only access: Role lacks Configure Round-Off Settings permission.',
+                          style: TextStyle(fontSize: 12, color: Colors.orange.shade800, fontWeight: FontWeight.w500),
+                        ),
+                      ),
+                    _buildRoundOffSectionEditor(
+                      label: '1. HR & Employees → Conversion Rate',
+                      prefKey: 'round_off_conversion_rate',
+                      sampleAmount: 124.38,
+                      locked: roundOffLocked,
+                    ),
+                    const SizedBox(height: 10),
+                    _buildRoundOffSectionEditor(
+                      label: '2. HR & Employees → Payroll → Permission Deduction',
+                      prefKey: 'round_off_permission_deduction',
+                      sampleAmount: 123.70,
+                      locked: roundOffLocked,
+                    ),
+                    const SizedBox(height: 10),
+                    _buildRoundOffSectionEditor(
+                      label: '3. HR & Employees → Payroll → Final Net Salary',
+                      prefKey: 'round_off_final_net_salary',
+                      sampleAmount: 12341.40,
+                      locked: roundOffLocked,
+                    ),
+                    const SizedBox(height: 10),
+                    _buildRoundOffSectionEditor(
+                      label: '4. Billing & Operation → Purchases → Purchase Total',
+                      prefKey: 'round_off_purchase_total',
+                      sampleAmount: 1247.50,
+                      locked: roundOffLocked,
+                    ),
+                    const SizedBox(height: 10),
+                    _buildRoundOffSectionEditor(
+                      label: '5. Billing & Operation → Sales → Sales Total',
+                      prefKey: 'round_off_sales_total',
+                      sampleAmount: 1247.50,
+                      locked: roundOffLocked,
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      'Modes: None (exact 2 decimals) • Round Off (auto) • Editable (manual override) • Round Off + Editable (auto round, then allow edit). '
+                      'Both 5s & 10s snaps to ₹5/₹10 milestones (0, 5, 10, 15, ...) in one pass without sequential double rounding.',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: Theme.of(context).brightness == Brightness.dark ? Colors.grey.shade300 : Colors.grey.shade700,
+                      ),
+                    ),
+                  ],
                 ),
-                _buildRoundOffDropdown(
-                  label: 'Payroll → Permission Deduction',
-                  prefKey: 'round_off_permission_deduction',
-                  fallback: 'none',
-                  lockedByGlobal: lockedByGlobal,
-                ),
-                _buildRoundOffDropdown(
-                  label: 'Payroll → Final Net Salary',
-                  prefKey: 'round_off_final_net_salary',
-                  fallback: 'editable',
-                  lockedByGlobal: lockedByGlobal,
-                ),
-                _buildRoundOffDropdown(
-                  label: 'Purchases → Purchase Total',
-                  prefKey: 'round_off_purchase_total',
-                  fallback: 'normal',
-                  lockedByGlobal: lockedByGlobal,
-                ),
-                _buildRoundOffDropdown(
-                  label: 'Sales → Sales Total',
-                  prefKey: 'round_off_sales_total',
-                  fallback: 'normal',
-                  lockedByGlobal: lockedByGlobal,
-                ),
-              ]),
-              const SizedBox(height: 10),
-              Text(
-                'Rule note: "Nearest ₹5 and then ₹10" cleans to 2 decimals, rounds half-up to nearest ₹5, then half-up to nearest ₹10 (e.g. ₹12.49→₹10, ₹12.50→₹15→₹20). '
-                '"Editable" preserves exact values and unlocks manual override.',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: Theme.of(context).brightness == Brightness.dark ? Colors.grey.shade300 : Colors.grey.shade700,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  _roundPreviewChip('Conv Rate (12.50)', 12.50, 'round_off_conversion_rate', 'normal'),
-                  _roundPreviewChip('Perm Ded (123.70)', 123.70, 'round_off_permission_deduction', 'none'),
-                  _roundPreviewChip('Net Sal (12341.40)', 12341.40, 'round_off_final_net_salary', 'editable'),
-                  _roundPreviewChip('Purchase (1247.50)', 1247.50, 'round_off_purchase_total', 'normal'),
-                  _roundPreviewChip('Sales (1247.50)', 1247.50, 'round_off_sales_total', 'normal'),
-                ],
-              ),
-            ],
+              );
+            },
           ),
-        ),
         const SizedBox(height: 12),
 
         // --- A. FONT STYLE ---
@@ -1212,48 +1261,148 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
     );
   }
 
-  Widget _buildRoundOffDropdown({
-    required String label,
-    required String prefKey,
-    required String fallback,
-    required bool lockedByGlobal,
-  }) {
-    final current = CalculationService.normalizeRoundOffMode(
-      _draft[prefKey]?.toString(),
-      fallback: fallback,
-    );
-    return DropdownButtonFormField<String>(
-      key: ValueKey('round_off_dropdown_$prefKey'),
-      isExpanded: true,
-      value: current,
-      decoration: InputDecoration(
-        labelText: label,
-        prefixIcon: const Icon(Icons.rounded_corner),
-        isDense: true,
-      ),
-      items: FormatService.supportedRoundOffModes
-          .map(
-            (m) => DropdownMenuItem<String>(
-              value: m['value'],
-              child: Text(m['label']!, overflow: TextOverflow.ellipsis),
-            ),
-          )
-          .toList(),
-      onChanged: lockedByGlobal ? null : (val) => val != null ? _updateDraft(prefKey, val) : null,
-    );
+  Map<String, String> _draftRoundRule(String prefKey) {
+    final rawRules = _draft['round_off_rules'];
+    if (rawRules is Map && rawRules[prefKey] is Map) {
+      return FormatService.normalizeRoundOffRule(rawRules[prefKey], key: prefKey);
+    }
+    return FormatService.normalizeRoundOffRule(_draft[prefKey], key: prefKey);
   }
 
-  Widget _roundPreviewChip(String title, double sample, String prefKey, String fallback) {
-    final mode = CalculationService.normalizeRoundOffMode(
-      _draft[prefKey]?.toString(),
-      fallback: fallback,
-    );
-    final result = CalculationService.applyRoundOff(sample, mode);
+  Widget _buildRoundOffSectionEditor({
+    required String label,
+    required String prefKey,
+    required double sampleAmount,
+    required bool locked,
+  }) {
+    final rule = _draftRoundRule(prefKey);
+    final mode = rule['mode'] ?? 'none';
+    final prec = rule['precision'] ?? '1';
+    final meth = rule['method'] ?? 'normal';
+    final showRoundingOpts = mode == 'round_off' || mode == 'round_off_editable';
+    final editableAllowed = mode == 'editable' || mode == 'round_off_editable';
+    final roundedSample = CalculationService.applyRoundOff(sampleAmount, rule);
     final sym = _draft['currency_symbol']?.toString() ?? '₹';
-    final resStr = result == result.roundToDouble() ? result.toStringAsFixed(0) : result.toStringAsFixed(2);
-    return Chip(
-      visualDensity: VisualDensity.compact,
-      label: Text('$title → $sym$resStr [$mode]', style: const TextStyle(fontSize: 11.5)),
+    final origStr = sampleAmount.toStringAsFixed(2);
+    final resStr = roundedSample == roundedSample.roundToDouble()
+        ? roundedSample.toStringAsFixed(0)
+        : roundedSample.toStringAsFixed(2);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Container(
+      key: ValueKey('round_off_section_$prefKey'),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: isDark ? Colors.white.withValues(alpha: 0.04) : Colors.grey.shade50,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: isDark ? Colors.grey.shade700 : Colors.grey.shade300),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                label,
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+              ),
+              Container(
+                key: ValueKey('round_off_preview_$prefKey'),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: showRoundingOpts ? Colors.teal.withValues(alpha: 0.12) : Colors.blueGrey.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: showRoundingOpts ? Colors.teal.shade400 : Colors.blueGrey.shade300,
+                  ),
+                ),
+                child: Text(
+                  'Preview: $sym$origStr → $sym$resStr${editableAllowed ? ' • Editable' : ''}',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: showRoundingOpts
+                        ? (isDark ? Colors.tealAccent.shade200 : Colors.teal.shade900)
+                        : (isDark ? Colors.grey.shade200 : Colors.blueGrey.shade800),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          _responsiveGrid([
+            DropdownButtonFormField<String>(
+              key: ValueKey('round_off_mode_$prefKey'),
+              isExpanded: true,
+              value: mode,
+              decoration: const InputDecoration(
+                labelText: 'A. Round-Off Mode',
+                prefixIcon: Icon(Icons.tune),
+                isDense: true,
+              ),
+              items: FormatService.supportedRoundOffBehaviors
+                  .map(
+                    (m) => DropdownMenuItem<String>(
+                      value: m['value'],
+                      child: Text(m['label']!, overflow: TextOverflow.ellipsis),
+                    ),
+                  )
+                  .toList(),
+              onChanged: locked
+                  ? null
+                  : (val) => val != null ? _updateRoundOffRule(prefKey, mode: val) : null,
+            ),
+            if (showRoundingOpts) ...[
+              DropdownButtonFormField<String>(
+                key: ValueKey('round_off_precision_$prefKey'),
+                isExpanded: true,
+                value: prec,
+                decoration: const InputDecoration(
+                  labelText: 'B. Precision',
+                  prefixIcon: Icon(Icons.straighten),
+                  isDense: true,
+                ),
+                items: FormatService.supportedRoundOffPrecisions
+                    .map(
+                      (p) => DropdownMenuItem<String>(
+                        value: p['value'],
+                        child: Text(p['label']!, overflow: TextOverflow.ellipsis),
+                      ),
+                    )
+                    .toList(),
+                onChanged: locked
+                    ? null
+                    : (val) => val != null ? _updateRoundOffRule(prefKey, precision: val) : null,
+              ),
+              DropdownButtonFormField<String>(
+                key: ValueKey('round_off_method_$prefKey'),
+                isExpanded: true,
+                value: meth,
+                decoration: const InputDecoration(
+                  labelText: 'C. Rounding Method',
+                  prefixIcon: Icon(Icons.swap_vert),
+                  isDense: true,
+                ),
+                items: FormatService.supportedRoundOffMethods
+                    .map(
+                      (mt) => DropdownMenuItem<String>(
+                        value: mt['value'],
+                        child: Text(mt['label']!, overflow: TextOverflow.ellipsis),
+                      ),
+                    )
+                    .toList(),
+                onChanged: locked
+                    ? null
+                    : (val) => val != null ? _updateRoundOffRule(prefKey, method: val) : null,
+              ),
+            ],
+          ]),
+        ],
+      ),
     );
   }
 

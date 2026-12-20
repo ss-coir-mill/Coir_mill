@@ -4240,7 +4240,7 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
     final double unroundedFormulaNet = gross - advDed - (attIncl ? 0.0 : rawPerm);
     final double autoRoundedNet = CalculationService.applyRoundOff(
       unroundedFormulaNet,
-      FormatService.finalNetSalaryRoundOff,
+      FormatService.finalNetSalaryRoundOffRule,
     );
     if (savedNet != null && (savedNet - unroundedFormulaNet).abs() > 0.01) {
       return savedNet;
@@ -4286,7 +4286,7 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
 
     final double roundedPermDed = CalculationService.applyRoundOff(
       permDed,
-      FormatService.permissionDeductionRoundOff,
+      FormatService.permissionDeductionRoundOffRule,
     );
     final double formulaNet = CalculationService.calculateNetSalary(
       grossSalary: gross,
@@ -4550,11 +4550,11 @@ class _PayslipScreenState extends State<PayslipScreen> {
   double _configuredPermissionDeduction() {
     final raw = _rawPermissionDeduction();
     if (widget.payroll['status'] == 'Paid') return raw;
-    return CalculationService.applyRoundOff(raw, FormatService.permissionDeductionRoundOff);
+    return CalculationService.applyRoundOff(raw, FormatService.permissionDeductionRoundOffRule);
   }
 
   double _effectivePermDeduction() {
-    if (_permDedManuallyEdited && FormatService.permissionDeductionRoundOff == 'editable') {
+    if (_permDedManuallyEdited && FormatService.isPermissionDeductionEditable) {
       return double.tryParse(_permDedCtrl.text.trim()) ?? _configuredPermissionDeduction();
     }
     return _configuredPermissionDeduction();
@@ -4570,7 +4570,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
         : (grossSalary - effPerm - advanceDeduction);
     return CalculationService.applyRoundOff(
       netBeforeRounding,
-      FormatService.finalNetSalaryRoundOff,
+      FormatService.finalNetSalaryRoundOffRule,
     );
   }
 
@@ -5067,7 +5067,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
                           ),
                           const Divider(height: 14),
                           if (widget.payroll['status'] != 'Paid' &&
-                              FormatService.permissionDeductionRoundOff == 'editable')
+                              FormatService.isPermissionDeductionEditable)
                             TextField(
                               key: const Key('payslip_permission_deduction_field'),
                               controller: _permDedCtrl,
@@ -5076,6 +5076,26 @@ class _PayslipScreenState extends State<PayslipScreen> {
                                 border: const OutlineInputBorder(),
                                 prefixText: '${FormatService.currencySymbol} ',
                                 isDense: true,
+                                helperText: _permDedManuallyEdited
+                                    ? 'Manual override (auto: ${FormatService.currencySymbol}${_configuredPermissionDeduction().toStringAsFixed(2)})'
+                                    : 'Editable • Auto initial: ${FormatService.currencySymbol}${_configuredPermissionDeduction().toStringAsFixed(2)}',
+                                suffixIcon: _permDedManuallyEdited
+                                    ? IconButton(
+                                        icon: const Icon(Icons.refresh, size: 18),
+                                        tooltip: 'Reset to auto-calculated Permission Deduction',
+                                        onPressed: () {
+                                          setState(() {
+                                            _permDedManuallyEdited = false;
+                                            final autoP = _configuredPermissionDeduction();
+                                            _permDedCtrl.text = _formatEditableNetSalary(autoP);
+                                            if (!_netSalaryManuallyEdited) {
+                                              final advD = double.tryParse(_deductionCtrl.text.trim()) ?? 0.0;
+                                              _netSalaryCtrl.text = _formatEditableNetSalary(_computeAutoNetSalary(advD, autoP));
+                                            }
+                                          });
+                                        },
+                                      )
+                                    : null,
                               ),
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
                               onChanged: (v) {
@@ -5322,17 +5342,17 @@ class _PayslipScreenState extends State<PayslipScreen> {
                           TextField(
                             key: const Key('payslip_final_net_salary_field'),
                             controller: _netSalaryCtrl,
-                            readOnly: FormatService.finalNetSalaryRoundOff != 'editable',
+                            readOnly: !FormatService.isFinalNetSalaryEditable,
                             decoration: InputDecoration(
                               labelText: 'Final Net Salary',
                               border: const OutlineInputBorder(),
                               prefixText: '${FormatService.currencySymbol} ',
-                              helperText: FormatService.finalNetSalaryRoundOff == 'editable'
+                              helperText: FormatService.isFinalNetSalaryEditable
                                   ? (_netSalaryManuallyEdited
                                       ? 'Manual override (auto: ${FormatService.currencySymbol}${_formatEditableNetSalary(autoNetSalary)})'
                                       : 'Editable • Auto initial: ${FormatService.currencySymbol}${_formatEditableNetSalary(autoNetSalary)}')
                                   : 'Auto-rounded (${FormatService.finalNetSalaryRoundOff}) via Global Round-Off Settings',
-                              suffixIcon: (_netSalaryManuallyEdited && FormatService.finalNetSalaryRoundOff == 'editable')
+                              suffixIcon: (_netSalaryManuallyEdited && FormatService.isFinalNetSalaryEditable)
                                   ? IconButton(
                                       icon: const Icon(Icons.refresh, size: 18),
                                       tooltip: 'Reset to auto-calculated Final Net Salary',
@@ -5351,7 +5371,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
                               color: Colors.green.shade800,
                             ),
                             keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
-                            onChanged: FormatService.finalNetSalaryRoundOff == 'editable'
+                            onChanged: FormatService.isFinalNetSalaryEditable
                                 ? (_) => setState(() => _netSalaryManuallyEdited = true)
                                 : null,
                           ),

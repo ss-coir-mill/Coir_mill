@@ -2837,6 +2837,8 @@ def create_purchase_invoice(
             after_state={
                 "invoice_no": db_inv.invoice_no,
                 "grand_total": db_inv.grand_total,
+                "round_off": db_inv.round_off,
+                "original_calculated_total": round(float(db_inv.grand_total or 0.0) - float(db_inv.round_off or 0.0), 2),
                 "paid_amount": db_inv.paid_amount,
                 "balance_amount": db_inv.balance_amount,
                 "status": db_inv.status,
@@ -3029,6 +3031,8 @@ def update_purchase_invoice(
             after_state={
                 "invoice_no": db_inv.invoice_no,
                 "grand_total": db_inv.grand_total,
+                "round_off": db_inv.round_off,
+                "original_calculated_total": round(float(db_inv.grand_total or 0.0) - float(db_inv.round_off or 0.0), 2),
                 "paid_amount": db_inv.paid_amount,
                 "balance_amount": db_inv.balance_amount,
                 "payment_account": db_inv.payment_account,

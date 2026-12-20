@@ -76,9 +76,27 @@ void main() {
       expect(CalculationService.applyRoundOff(12.50, 'nearest_5'), 15.0);
       expect(CalculationService.applyRoundOff(14.99, 'nearest_10'), 10.0);
       expect(CalculationService.applyRoundOff(15.00, 'nearest_10'), 20.0);
-      expect(CalculationService.applyRoundOff(12.49, 'nearest_5_then_10'), 10.0);
-      expect(CalculationService.applyRoundOff(12.50, 'nearest_5_then_10'), 20.0);
-      expect(CalculationService.applyRoundOff(17.49, 'nearest_5_then_10'), 20.0);
+      // Both 5s & 10s uses single-pass combined grid without sequential double rounding
+      expect(
+        CalculationService.applyRoundOff(12.49, {'mode': 'round_off', 'precision': '5_10', 'method': 'normal'}),
+        10.0,
+      );
+      expect(
+        CalculationService.applyRoundOff(12.50, {'mode': 'round_off', 'precision': '5_10', 'method': 'normal'}),
+        15.0,
+      );
+      expect(
+        CalculationService.applyRoundOff(12.01, {'mode': 'round_off_editable', 'precision': '5_10', 'method': 'up'}),
+        15.0,
+      );
+      expect(
+        CalculationService.applyRoundOff(14.99, {'mode': 'round_off', 'precision': '5_10', 'method': 'down'}),
+        10.0,
+      );
+      expect(
+        CalculationService.applyRoundOff(12341.0, {'mode': 'round_off_editable', 'precision': '10', 'method': 'up'}),
+        12350.0,
+      );
     });
 
     test('Purchase & Sales invoice totals follow configured round-off modes including Editable', () {
@@ -104,11 +122,37 @@ void main() {
         itemCgst: 0,
         itemSgst: 0,
         itemIgst: 0,
-        roundOffMode: 'nearest_5_then_10',
+        roundOffMode: {'mode': 'round_off', 'precision': '5_10', 'method': 'normal'},
       );
-      // 1247.50 -> nearest 5 = 1250 -> nearest 10 = 1250
       expect(pur510['grand_total'], 1250.0);
       expect(pur510['round_off'], 2.50);
+
+      final salesRoundEditableDefault = CalculationService.calculateSalesInvoiceSummary(
+        subtotal: 1241.10,
+        loadingCharges: 0,
+        freightCharges: 0,
+        freightPaidBy: 'None',
+        itemCgst: 0,
+        itemSgst: 0,
+        itemIgst: 0,
+        roundOffMode: {'mode': 'round_off_editable', 'precision': '10', 'method': 'up'},
+      );
+      expect(salesRoundEditableDefault['grand_total'], 1250.0);
+      expect(salesRoundEditableDefault['round_off'], 8.90);
+
+      final salesRoundEditableManual = CalculationService.calculateSalesInvoiceSummary(
+        subtotal: 1241.10,
+        loadingCharges: 0,
+        freightCharges: 0,
+        freightPaidBy: 'None',
+        itemCgst: 0,
+        itemSgst: 0,
+        itemIgst: 0,
+        roundOffMode: {'mode': 'round_off_editable', 'precision': '10', 'method': 'up'},
+        manualGrandTotal: 1255.0,
+      );
+      expect(salesRoundEditableManual['grand_total'], 1255.0);
+      expect(salesRoundEditableManual['round_off'], 13.90);
 
       final salesCeil = CalculationService.calculateSalesInvoiceSummary(
         subtotal: 1241.10,
@@ -222,18 +266,30 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Round-Off Settings'), findsOneWidget);
-      expect(find.byKey(const ValueKey('round_off_dropdown_round_off_conversion_rate')), findsOneWidget);
-      expect(find.byKey(const ValueKey('round_off_dropdown_round_off_permission_deduction')), findsOneWidget);
-      expect(find.byKey(const ValueKey('round_off_dropdown_round_off_final_net_salary')), findsOneWidget);
-      expect(find.byKey(const ValueKey('round_off_dropdown_round_off_purchase_total')), findsOneWidget);
-      expect(find.byKey(const ValueKey('round_off_dropdown_round_off_sales_total')), findsOneWidget);
+      expect(find.byKey(const ValueKey('round_off_mode_round_off_conversion_rate')), findsOneWidget);
+      expect(find.byKey(const ValueKey('round_off_mode_round_off_permission_deduction')), findsOneWidget);
+      expect(find.byKey(const ValueKey('round_off_mode_round_off_final_net_salary')), findsOneWidget);
+      expect(find.byKey(const ValueKey('round_off_mode_round_off_purchase_total')), findsOneWidget);
+      expect(find.byKey(const ValueKey('round_off_mode_round_off_sales_total')), findsOneWidget);
 
-      // Select Global Enforcement switch + Save Format Settings
+      // Precision & Method appear when rounding enabled (`conversion_rate` = round_off)
+      // and stay hidden when mode is `none` (`permission_deduction`) or `editable` (`final_net_salary`)
+      expect(find.byKey(const ValueKey('round_off_precision_round_off_conversion_rate')), findsOneWidget);
+      expect(find.byKey(const ValueKey('round_off_method_round_off_conversion_rate')), findsOneWidget);
+      expect(find.byKey(const ValueKey('round_off_precision_round_off_permission_deduction')), findsNothing);
+      expect(find.byKey(const ValueKey('round_off_precision_round_off_final_net_salary')), findsNothing);
+      expect(find.byKey(const ValueKey('round_off_preview_round_off_conversion_rate')), findsOneWidget);
+
+      // Save Format Settings
       await tester.tap(find.text('Save Format Settings'));
       await tester.pumpAndSettle();
       expect(api.lastSavedGlobal, isNotNull);
       expect(api.lastSavedGlobal!['preferences']['round_off_conversion_rate'], 'normal');
       expect(api.lastSavedGlobal!['preferences']['round_off_final_net_salary'], 'editable');
+      expect(
+        api.lastSavedGlobal!['preferences']['round_off_rules']['round_off_conversion_rate'],
+        {'mode': 'round_off', 'precision': '1', 'method': 'normal'},
+      );
     });
   });
 }

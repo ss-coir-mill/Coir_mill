@@ -204,13 +204,11 @@ class ConfigScreen extends StatelessWidget {
           () => _push(context, 'Display Prefs', const DisplayPrefsTab()),
         ),
       if (isSys ||
-          company.isOrgAdmin ||
-          company.isCompanyAdmin ||
-          company.hasPermission('settings.organisation', 'manage') ||
           company.hasPermission('settings.preferences', 'view') ||
           company.hasPermission('settings.preferences', 'manage') ||
-          company.hasPermission('settings.global_preferences', 'manage') ||
-          company.hasPermission('config.display_prefs', 'manage'))
+          company.hasPermission('settings.round_off', 'view') ||
+          company.hasPermission('settings.round_off', 'manage') ||
+          company.hasPermission('settings.global_preferences', 'manage'))
         _buildConfigItem(
           'Format & Appearance',
           Icons.palette_outlined,
@@ -320,7 +318,12 @@ class ConfigScreen extends StatelessWidget {
     ];
 
     final financeItems = <Widget>[
-      if (isSys || company.hasPermission('ledger.periods', 'view') || company.hasPermission('ledger.daily', 'view') || company.hasPermission('ledger.accounts', 'view') || company.hasPermission('ledger', 'manage'))
+      if (isSys ||
+          company.hasPermission('ledger.periods', 'view') ||
+          company.hasPermission('ledger.periods', 'manage') ||
+          company.hasPermission('ledger.periods', 'close') ||
+          company.hasPermission('ledger.periods', 'reopen') ||
+          company.hasPermission('ledger', 'manage'))
         _buildConfigItem(
           'Financial Periods & Balances',
           Icons.calendar_month_outlined,
@@ -407,8 +410,7 @@ class ConfigScreen extends StatelessWidget {
           ),
         ),
       if (isSys ||
-          company.hasPermission('hr.job_work', 'view') ||
-          company.hasPermission('hr.job_work', 'manage') ||
+          company.hasPermission('hr', 'manage') ||
           company.hasLookupPermission('Job Work Type', 'view') ||
           company.hasLookupPermission('Job Work Type', 'manage') ||
           company.hasLookupPermission('Job Type', 'view') ||

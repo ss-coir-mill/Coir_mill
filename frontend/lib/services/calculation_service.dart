@@ -121,64 +121,63 @@ class CalculationService {
     return working > 0 ? working : 1;
   }
 
-  static String normalizeRoundOffMode(String? raw, {String fallback = 'none'}) {
-    final v = (raw ?? '').trim().toLowerCase();
+  static String normalizeRoundOffMode(dynamic raw, {String fallback = 'none'}) {
+    if (raw is Map) {
+      return FormatService.ruleToLegacyMode(FormatService.normalizeRoundOffRule(raw));
+    }
+    final v = (raw ?? '').toString().trim().toLowerCase();
     if (FormatService.allowedRoundOffModes.contains(v)) return v;
     return FormatService.allowedRoundOffModes.contains(fallback) ? fallback : 'none';
   }
 
-  /// Applies the configured Round-Off mode deterministically without float drift:
-  /// - `none` / `editable`: rounds half-up to [unroundedDecimals] (default 2 decimals).
-  /// - `normal`: standard half-up rounding to nearest whole ₹1.
-  /// - `ceiling`: round up toward +infinity to whole ₹1.
-  /// - `floor`: round down toward -infinity to whole ₹1.
-  /// - `nearest_5`: half-up to nearest ₹5 multiple.
-  /// - `nearest_10`: half-up to nearest ₹10 multiple.
-  /// - `nearest_5_then_10`: clean to 2 decimals -> half-up to nearest ₹5 -> half-up to nearest ₹10
-  ///   (deterministic ₹5 midpoint rounds away from zero to ₹10; e.g. 12.49->10, 12.50->15->20).
-  static double applyRoundOff(double value, String? mode, {int unroundedDecimals = 2}) {
+  static Map<String, String> normalizeRoundOffRule(
+    dynamic raw, {
+    String? key,
+    Map<String, String>? fallback,
+  }) =>
+      FormatService.normalizeRoundOffRule(raw, key: key, fallback: fallback);
+
+  static bool isRoundOffEditable(dynamic raw, {String? key}) =>
+      FormatService.isRoundOffEditableRule(raw, key: key);
+
+  static bool isRoundOffEnabled(dynamic raw, {String? key}) =>
+      FormatService.isRoundOffEnabledRule(raw, key: key);
+
+  /// Applies a 3-part Round-Off rule (`mode`, `precision`, `method`) or legacy token
+  /// deterministically using fixed-point 10^-4 scaling without sequential double rounding:
+  /// - `none` / `editable`: 2-decimal precision (`ROUND_HALF_UP`).
+  /// - `round_off` / `round_off_editable`:
+  ///   - Precision: `1` (₹1), `5` (₹5), `10` (₹10), `5_10` (combined ₹5/₹10 grid in 1 pass).
+  ///   - Method: `up` (ceiling toward +inf), `down` (floor toward -inf), `normal` (nearest).
+  static double applyRoundOff(double value, dynamic modeOrRule, {int unroundedDecimals = 2}) {
     if (!value.isFinite) return 0.0;
-    final m = normalizeRoundOffMode(mode);
+    final rule = FormatService.normalizeRoundOffRule(modeOrRule);
+    final behavior = rule['mode'] ?? 'none';
     final int cleaned4 = (double.parse(value.toStringAsFixed(4)) * 10000).round();
-    if (m == 'none' || m == 'editable') {
-      final int pow10 = unroundedDecimals <= 0 ? 1 : List.filled(unroundedDecimals, 10).reduce((a, b) => a * b);
-      final double res = ((value * pow10).isFinite ? double.parse(value.toStringAsFixed(unroundedDecimals)) : 0.0);
+    if (behavior == 'none' || behavior == 'editable') {
+      final double res = double.parse(value.toStringAsFixed(unroundedDecimals));
       return res == 0.0 ? 0.0 : res;
     }
 
-    int roundHalfUpStep4(int val4, int stepRupees) {
-      final int step4 = stepRupees * 10000;
-      final int absV = val4.abs();
-      final int q = (absV + (step4 ~/ 2)) ~/ step4;
-      final int out = q * step4;
-      return val4 < 0 ? -out : out;
-    }
+    final prec = rule['precision'] ?? '1';
+    final meth = rule['method'] ?? 'normal';
+    final int stepRupees = prec == '10' ? 10 : ((prec == '5' || prec == '5_10') ? 5 : 1);
+    final int step4 = stepRupees * 10000;
 
     int res4;
-    if (m == 'normal') {
-      res4 = roundHalfUpStep4(cleaned4, 1);
-    } else if (m == 'ceiling') {
-      const int step = 10000;
+    if (meth == 'up') {
       res4 = cleaned4 >= 0
-          ? ((cleaned4 + step - 1) ~/ step) * step
-          : -((-cleaned4 ~/ step) * step);
-    } else if (m == 'floor') {
-      const int step = 10000;
+          ? ((cleaned4 + step4 - 1) ~/ step4) * step4
+          : -((-cleaned4 ~/ step4) * step4);
+    } else if (meth == 'down') {
       res4 = cleaned4 >= 0
-          ? (cleaned4 ~/ step) * step
-          : -(((-cleaned4 + step - 1) ~/ step) * step);
-    } else if (m == 'nearest_5') {
-      res4 = roundHalfUpStep4(cleaned4, 5);
-    } else if (m == 'nearest_10') {
-      res4 = roundHalfUpStep4(cleaned4, 10);
-    } else if (m == 'nearest_5_then_10') {
-      // Clean to 2 decimals first (`100` units in 10000-scale), then nearest 5, then nearest 10
-      final int absC = cleaned4.abs();
-      final int clean2 = ((absC + 50) ~/ 100) * 100 * (cleaned4 < 0 ? -1 : 1);
-      final int step5 = roundHalfUpStep4(clean2, 5);
-      res4 = roundHalfUpStep4(step5, 10);
+          ? (cleaned4 ~/ step4) * step4
+          : -(((-cleaned4 + step4 - 1) ~/ step4) * step4);
     } else {
-      return double.parse(value.toStringAsFixed(unroundedDecimals));
+      final int absV = cleaned4.abs();
+      final int q = (absV + (step4 ~/ 2)) ~/ step4;
+      final int outAbs = q * step4;
+      res4 = cleaned4 < 0 ? -outAbs : outAbs;
     }
     final double out = res4 / 10000.0;
     return out == 0.0 ? 0.0 : out;
@@ -192,7 +191,7 @@ class CalculationService {
     double workingDaysPerWeek = 6.0,
     DateTime? referenceDate,
     String? weeklyOffDaysStr,
-    String? roundOffMode,
+    dynamic roundOffMode,
   }) {
     final wt = wageType.trim().toLowerCase();
     final dh = dailyWorkingHours >= 0 ? dailyWorkingHours : 8.0;
@@ -218,7 +217,7 @@ class CalculationService {
     } else {
       raw = wageRate / dh;
     }
-    return applyRoundOff(raw, roundOffMode ?? FormatService.conversionRateRoundOff);
+    return applyRoundOff(raw, roundOffMode ?? FormatService.conversionRateRoundOffRule);
   }
 
   static double computeStandardHourlyRate({
@@ -641,7 +640,7 @@ class CalculationService {
     double gstRate = 0.0,
     double? freightGstRate,
     bool isInterState = false,
-    String? roundOffMode,
+    dynamic roundOffMode,
     double? manualGrandTotal,
   }) {
     final normalized = normalizeFreightPaidBy(freightPaidBy, isSales: isSales);
@@ -700,13 +699,13 @@ class CalculationService {
         : (deductCharges
             ? (subtotal + gstAmount - transportTotal).clamp(0.0, double.infinity)
             : (subtotal + gstAmount));
-    final String effMode = normalizeRoundOffMode(
-      roundOffMode ?? (isSales ? FormatService.salesTotalRoundOff : FormatService.purchaseTotalRoundOff),
-      fallback: 'normal',
+    final effRule = normalizeRoundOffRule(
+      roundOffMode ?? (isSales ? FormatService.salesTotalRoundOffRule : FormatService.purchaseTotalRoundOffRule),
+      key: isSales ? 'round_off_sales_total' : 'round_off_purchase_total',
     );
-    final double grandTotal = (effMode == 'editable' && manualGrandTotal != null && manualGrandTotal.isFinite && manualGrandTotal >= 0)
+    final double grandTotal = (isRoundOffEditable(effRule) && manualGrandTotal != null && manualGrandTotal.isFinite && manualGrandTotal >= 0)
         ? roundStockQuantity(manualGrandTotal, decimals: 2)
-        : applyRoundOff(rawTotal, effMode);
+        : applyRoundOff(rawTotal, effRule);
     final double roundOff = roundStockQuantity(grandTotal - rawTotal, decimals: 2);
 
     return {
@@ -742,7 +741,7 @@ class CalculationService {
     required double itemIgst,
     double freightGstRate = 0.0,
     bool isInterState = false,
-    String? roundOffMode,
+    dynamic roundOffMode,
     double? manualGrandTotal,
   }) {
     return calculateInvoiceFreightSummary(
@@ -776,7 +775,7 @@ class CalculationService {
     double gstRate = 0.0,
     double? freightGstRate,
     bool isInterState = false,
-    String? roundOffMode,
+    dynamic roundOffMode,
     double? manualGrandTotal,
   }) {
     return calculateInvoiceFreightSummary(

@@ -91,6 +91,13 @@ DEFAULT_FORMAT_PREFERENCES: Dict[str, Any] = {
     "round_off_final_net_salary": "editable",
     "round_off_purchase_total": "normal",
     "round_off_sales_total": "normal",
+    "round_off_rules": {
+        "round_off_conversion_rate": {"mode": "round_off", "precision": "1", "method": "normal"},
+        "round_off_permission_deduction": {"mode": "none", "precision": "5_10", "method": "down"},
+        "round_off_final_net_salary": {"mode": "editable", "precision": "10", "method": "up"},
+        "round_off_purchase_total": {"mode": "round_off", "precision": "1", "method": "normal"},
+        "round_off_sales_total": {"mode": "round_off", "precision": "1", "method": "normal"},
+    },
 }
 
 
@@ -127,6 +134,38 @@ def _as_bool(val: Any, default_val: bool) -> bool:
     if isinstance(val, (int, float)):
         return bool(val)
     return default_val
+
+
+def _merge_incoming_round_off_prefs(existing: Dict[str, Any], incoming: Dict[str, Any]) -> Dict[str, Any]:
+    """Merges incoming preferences while letting either round_off_rules or flat round_off_* keys update rules cleanly."""
+    merged = dict(existing)
+    incoming_copy = dict(incoming)
+    in_rules = incoming_copy.pop("round_off_rules", None)
+    merged.update(incoming_copy)
+
+    from services.rounding_service import (
+        ROUND_OFF_KEYS,
+        ROUND_OFF_RULE_DEFAULTS,
+        normalize_round_off_rule,
+        rule_to_legacy_mode,
+    )
+    existing_rules = dict(existing.get("round_off_rules") or {})
+    new_rules: Dict[str, Dict[str, str]] = {}
+    for rk in ROUND_OFF_KEYS:
+        if isinstance(in_rules, dict) and isinstance(in_rules.get(rk), dict):
+            rule = normalize_round_off_rule(in_rules[rk], key=rk, fallback=ROUND_OFF_RULE_DEFAULTS[rk])
+        elif rk in incoming_copy and incoming_copy[rk] is not None:
+            rule = normalize_round_off_rule(incoming_copy[rk], key=rk, fallback=ROUND_OFF_RULE_DEFAULTS[rk])
+        elif isinstance(existing_rules.get(rk), dict):
+            rule = normalize_round_off_rule(existing_rules[rk], key=rk, fallback=ROUND_OFF_RULE_DEFAULTS[rk])
+        elif rk in existing:
+            rule = normalize_round_off_rule(existing[rk], key=rk, fallback=ROUND_OFF_RULE_DEFAULTS[rk])
+        else:
+            rule = dict(ROUND_OFF_RULE_DEFAULTS[rk])
+        new_rules[rk] = rule
+        merged[rk] = rule_to_legacy_mode(rule)
+    merged["round_off_rules"] = new_rules
+    return merged
 
 
 def _normalize_format_preferences(
@@ -180,9 +219,25 @@ def _normalize_format_preferences(
     merged["tooltip_enabled"] = _as_bool(merged.get("tooltip_enabled"), True)
     merged["reduced_motion"] = _as_bool(merged.get("reduced_motion"), False)
     merged["larger_text_mode"] = _as_bool(merged.get("larger_text_mode"), False)
-    from services.rounding_service import ROUND_OFF_DEFAULTS, ROUND_OFF_KEYS, normalize_round_off_mode
+    from services.rounding_service import (
+        ROUND_OFF_DEFAULTS,
+        ROUND_OFF_KEYS,
+        ROUND_OFF_RULE_DEFAULTS,
+        normalize_round_off_rule,
+        rule_to_legacy_mode,
+    )
+    raw_rules = merged.get("round_off_rules") if isinstance(merged.get("round_off_rules"), dict) else {}
+    normalized_rules: Dict[str, Dict[str, str]] = {}
     for rk in ROUND_OFF_KEYS:
-        merged[rk] = normalize_round_off_mode(merged.get(rk), fallback=ROUND_OFF_DEFAULTS[rk])
+        if rk in raw_rules and isinstance(raw_rules[rk], dict):
+            rule = normalize_round_off_rule(raw_rules[rk], key=rk, fallback=ROUND_OFF_RULE_DEFAULTS[rk])
+        elif rk in merged:
+            rule = normalize_round_off_rule(merged.get(rk), key=rk, fallback=ROUND_OFF_RULE_DEFAULTS[rk])
+        else:
+            rule = dict(ROUND_OFF_RULE_DEFAULTS[rk])
+        normalized_rules[rk] = rule
+        merged[rk] = rule_to_legacy_mode(rule)
+    merged["round_off_rules"] = normalized_rules
     return merged
 
 
@@ -1204,7 +1259,8 @@ def update_global_format_settings(
         existing_global = _get_global_format_config(reg_db) or dict(DEFAULT_FORMAT_PREFERENCES)
         merged_input = dict(existing_global)
         if isinstance(getattr(payload, "preferences", None), dict):
-            merged_input.update(payload.preferences)
+            incoming_prefs = dict(payload.preferences)
+            merged_input = _merge_incoming_round_off_prefs(merged_input, incoming_prefs)
         normalized = _normalize_format_preferences(
             merged_input,
             date_format=payload.date_format,
@@ -1326,7 +1382,20 @@ def update_organisation_format_settings(
         currency_code=getattr(org, "currency_code", None) or "INR",
     )
     if isinstance(getattr(payload, "preferences", None), dict):
-        existing_org_prefs.update(payload.preferences)
+        incoming_prefs = dict(payload.preferences)
+        # Check if non-system admin tries to modify Round-Off settings without settings.round_off.manage
+        from services.rounding_service import ROUND_OFF_KEYS, extract_rules_from_prefs
+        if not is_sys:
+            incoming_rules = extract_rules_from_prefs(_merge_incoming_round_off_prefs(dict(existing_org_prefs), incoming_prefs))
+            existing_rules = extract_rules_from_prefs(existing_org_prefs)
+            if incoming_rules != existing_rules:
+                can_manage_ro = RBACService.has_permission(reg_db, current_user, current_user.company_id or 0, "settings.round_off", "manage")
+                if not can_manage_ro:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Permission denied: You do not have permission to modify Round-Off Settings.",
+                    )
+        existing_org_prefs = _merge_incoming_round_off_prefs(existing_org_prefs, incoming_prefs)
 
     normalized = _normalize_format_preferences(
         existing_org_prefs,
