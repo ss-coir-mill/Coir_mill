@@ -618,7 +618,8 @@ class _EmployeesTabState extends State<EmployeesTab> {
                                 ),
                               ),
                             ),
-                            if (conversionMode != 'manual' || (double.tryParse(permissionRateCtrl.text.trim()) ?? -1) != 0) ...[
+                            if (FormatService.isConversionRateEditable &&
+                                (conversionMode != 'manual' || (double.tryParse(permissionRateCtrl.text.trim()) ?? -1) != 0)) ...[
                               const SizedBox(width: 6),
                               TextButton(
                                 style: TextButton.styleFrom(
@@ -655,9 +656,12 @@ class _EmployeesTabState extends State<EmployeesTab> {
                     ),
                     const SizedBox(height: 6),
                     TextField(
+                      key: const Key('emp_add_conversion_rate_field'),
                       controller: permissionRateCtrl,
+                      readOnly: !FormatService.isConversionRateEditable,
                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
                       onChanged: (val) {
+                        if (!FormatService.isConversionRateEditable) return;
                         final trimmed = val.trim();
                         final parsed = trimmed.isEmpty ? 0.0 : double.tryParse(trimmed);
                         if (parsed != null && (parsed - autoConversionRate).abs() > 0.01) {
@@ -670,6 +674,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
                         labelText: 'Conversion Rate (Permission Rate)',
                         border: const OutlineInputBorder(),
                         isDense: true,
+                        filled: !FormatService.isConversionRateEditable,
                         prefixText: '${FormatService.currencySymbol} ',
                         suffixText: '/ hr',
                         suffixIcon: IconButton(
@@ -682,9 +687,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
                         ),
                         helperText: FormatService.isConversionRateEditable
                             ? 'Auto = ${FormatService.currencySymbol}${autoConversionRate.toStringAsFixed(2)}/hr (Editable mode active)'
-                            : (canOverrideRate
-                                ? 'Auto = ${FormatService.currencySymbol}${autoConversionRate.toStringAsFixed(2)}/hr (0 or custom override allowed)'
-                                : 'Auto = ${FormatService.currencySymbol}${autoConversionRate.toStringAsFixed(2)}/hr (enter 0 for ${FormatService.currencySymbol}0/hr)'),
+                            : 'Locked by Round-Off Mode (${FormatService.conversionRateRoundOff}) • Auto = ${FormatService.currencySymbol}${autoConversionRate.toStringAsFixed(2)}/hr',
                       ),
                     ),
                   ],
@@ -1201,6 +1204,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
   List<Map<String, dynamic>> _paymentAccounts = [];
   String? _selectedRealPaymentAccount;
   VoidCallback? _syncListener;
+  VoidCallback? _formatListener;
 
   @override
   void initState() {
@@ -1213,13 +1217,24 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         _loadAccountData();
       }
     };
+    _formatListener = () {
+      if (mounted) {
+        setState(() {
+          _recomputeEditAutoRate();
+        });
+      }
+    };
     SyncService.dataChangeNotifier.addListener(_syncListener!);
+    FormatService.instance.addListener(_formatListener!);
   }
 
   @override
   void dispose() {
     if (_syncListener != null) {
       SyncService.dataChangeNotifier.removeListener(_syncListener!);
+    }
+    if (_formatListener != null) {
+      FormatService.instance.removeListener(_formatListener!);
     }
     _nameCtrl.dispose();
     _desigCtrl.dispose();
@@ -2030,13 +2045,6 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                        cp.hasPermission('hr.employees', 'configure_compensation') ||
                        cp.hasPermission('hr.employees', 'edit') ||
                        cp.hasPermission('hr', 'update'));
-                  final bool canOverrideConv = !cp.isReadOnly &&
-                      !isVerifLocked &&
-                      (cp.isSuperAdmin ||
-                       cp.isCompanyAdmin ||
-                       cp.hasPermission('hr', 'manage') ||
-                       cp.hasPermission('hr.employees', 'override_conversion_rate') ||
-                       FormatService.isConversionRateEditable);
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -2104,7 +2112,9 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                                   ),
                                 ),
                               ),
-                              if (canEditComp && (_permissionRateMode != 'manual' || (double.tryParse(_permissionRateCtrl.text.trim()) ?? -1) != 0)) ...[
+                              if (canEditComp &&
+                                  FormatService.isConversionRateEditable &&
+                                  (_permissionRateMode != 'manual' || (double.tryParse(_permissionRateCtrl.text.trim()) ?? -1) != 0)) ...[
                                 const SizedBox(width: 6),
                                 TextButton(
                                   style: TextButton.styleFrom(
@@ -2140,11 +2150,12 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                       ),
                       const SizedBox(height: 6),
                       TextField(
+                        key: const Key('emp_edit_conversion_rate_field'),
                         controller: _permissionRateCtrl,
-                        readOnly: !canEditComp,
+                        readOnly: !canEditComp || !FormatService.isConversionRateEditable,
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                         onChanged: (val) {
-                          if (!canEditComp) return;
+                          if (!canEditComp || !FormatService.isConversionRateEditable) return;
                           final trimmed = val.trim();
                           final parsed = trimmed.isEmpty ? 0.0 : double.tryParse(trimmed);
                           setTabState(() {
@@ -2159,6 +2170,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                           labelText: 'Conversion Rate (Permission Rate)',
                           border: const OutlineInputBorder(),
                           isDense: true,
+                          filled: !canEditComp || !FormatService.isConversionRateEditable,
                           prefixText: '${FormatService.currencySymbol} ',
                           suffixText: '/ hr',
                           suffixIcon: IconButton(
@@ -2173,9 +2185,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                           ),
                           helperText: FormatService.isConversionRateEditable
                               ? 'Auto = ${FormatService.currencySymbol}${_autoCalculatedRate.toStringAsFixed(2)}/hr (Editable mode active)'
-                              : (canOverrideConv
-                                  ? 'Auto = ${FormatService.currencySymbol}${_autoCalculatedRate.toStringAsFixed(2)}/hr (${_permissionRateMode == 'manual' ? 'Manual override active' : '0 or custom allowed'})'
-                                  : 'Auto = ${FormatService.currencySymbol}${_autoCalculatedRate.toStringAsFixed(2)}/hr (enter 0 for ${FormatService.currencySymbol}0/hr)'),
+                              : 'Locked by Round-Off Mode (${FormatService.conversionRateRoundOff}) • Auto = ${FormatService.currencySymbol}${_autoCalculatedRate.toStringAsFixed(2)}/hr',
                         ),
                       ),
                     ],

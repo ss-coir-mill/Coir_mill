@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:frontend/providers/company_provider.dart';
 import 'package:frontend/screens/config_screen.dart';
+import 'package:frontend/screens/employees_screen.dart';
 import 'package:frontend/screens/hr_screen.dart';
 import 'package:frontend/screens/purchase_screen.dart';
 import 'package:frontend/screens/sales_screen.dart';
@@ -57,6 +58,27 @@ class _FakeRoundConfigApi extends ApiService {
 
   @override
   Future<double> getEmployeeAdvanceBalanceTillDate(int employeeId, String toDate) async => 0.0;
+
+  @override
+  Future<Map<String, dynamic>> getHrScheduleSettings() async => {
+        'std_hours_per_day': 8.0,
+        'working_days_per_week': 6.0,
+        'weekly_off_days_str': 'Sunday',
+      };
+
+  @override
+  Future<List<Map<String, dynamic>>> getEmployeeAccountHistory(int employeeId) async => [];
+
+  @override
+  Future<List<Map<String, dynamic>>> getEmployeePayrolls(int employeeId) async => [];
+
+  @override
+  Future<double> getEmployeeAdvanceBalance(int employeeId) async => 0.0;
+
+  @override
+  Future<Map<String, dynamic>?> getEmployeeAdvanceLedger(int employeeId, {int? periodId, String? toDate}) async => {
+        'current_advance_balance': 0.0,
+      };
 
   @override
   Future<List<Map<String, dynamic>>> getAppConfigurations({String? category, String? status}) async => [
@@ -627,6 +649,79 @@ void main() {
       final TextField netField = tester.widget(find.byKey(const Key('payslip_final_net_salary_field')));
       // Raw perm 33 with mode=none -> 1000 - 33 = 967!
       expect(netField.controller?.text, '967');
+    });
+
+    testWidgets('EmployeeDetailScreen enforces 5s Up auto rounding and locks Conversion Rate when mode is round_off', (tester) async {
+      await FormatService.instance.applySettings(
+        dateFormat: 'dd/MM/yyyy',
+        currencySymbol: '₹',
+        currencyCode: 'INR',
+        preferences: {
+          'round_off_rules': {
+            'round_off_conversion_rate': {'mode': 'round_off', 'precision': '5', 'method': 'up'},
+          },
+        },
+      );
+
+      final api = _FakeRoundConfigApi();
+      final cp = CompanyProvider()
+        ..isGlobalAdmin = true
+        ..userGlobalRole = 'SuperAdmin';
+
+      // 400 / 8.5 = 47.0588 -> Always Round Up to 5s = 50.00 (never down to 45)
+      // 16500 / 27 / 8.5 = 71.895 -> Always Round Up to 5s = 75.00 (never down to 70)
+      expect(
+        CalculationService.computeAutoConversionRate(
+          wageType: 'Daily',
+          wageRate: 400.0,
+          dailyWorkingHours: 8.5,
+        ),
+        50.0,
+      );
+      expect(
+        CalculationService.computeAutoConversionRate(
+          wageType: 'Monthly',
+          wageRate: 16500.0,
+          dailyWorkingHours: 8.5,
+          workingDaysPerWeek: 6.0,
+          referenceDate: DateTime(2026, 12, 21),
+          weeklyOffDaysStr: 'Sunday',
+        ),
+        75.0,
+      );
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<ApiService>.value(value: api),
+            ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+          ],
+          child: MaterialApp(
+            home: EmployeeDetailScreen(
+              employee: const {
+                'id': 88929,
+                'name': 'M.C.Muthu',
+                'wage_type': 'Monthly',
+                'wage_rate': 16500.0,
+                'daily_working_hours': 8.5,
+                'permission_rate_mode': 'auto',
+                'permission_rate': 72.0,
+                'is_active': true,
+              },
+              onEmployeeUpdated: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Employee Info'));
+      await tester.pumpAndSettle();
+
+      final TextField convField = tester.widget(find.byKey(const Key('emp_edit_conversion_rate_field')));
+      expect(convField.readOnly, isTrue);
+      expect(convField.controller?.text, '75.00');
+      expect(find.text('Set ₹0'), findsNothing);
     });
   });
 }
