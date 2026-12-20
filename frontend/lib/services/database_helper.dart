@@ -56,7 +56,7 @@ class DatabaseHelper {
     'payrolls', 'permissions', 'product_entries', 'product_sub_types', 'product_types', 'products', 'ratio_configs',
     'raw_material_purchases', 'purchase_invoices', 'purchase_invoice_items',
     'role_permissions', 'roles',
-    'spare_part_categories', 'spare_parts', 'transactions',
+    'spare_part_categories', 'spare_parts', 'stock_adjustments', 'transactions',
     'unit_configs', 'user_roles', 'users', 'vehicle_documents',
     'vehicle_maintenance_documents', 'vehicle_maintenance_particulars',
     'vehicle_maintenance_records', 'vehicles', 'vendors', 'wage_records',

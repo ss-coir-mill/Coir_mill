@@ -249,6 +249,34 @@ class Product(ProductBase):
 class ProductCreate(ProductBase):
     pass
 
+
+class StockAdjustmentOut(BaseModel):
+    id: int
+    company_id: Optional[int] = None
+    product_id: int
+    adjustment_date: str
+    adjustment_primary: float
+    adjustment_secondary: Optional[float] = None
+    reason: str
+    previous_stock_primary: float
+    previous_stock_secondary: Optional[float] = None
+    new_stock_primary: float
+    new_stock_secondary: Optional[float] = None
+    status: str = "Active"
+    is_reversed: bool = False
+    reversed_by: Optional[int] = None
+    reversed_at: Optional[str] = None
+    reversal_reason: Optional[str] = None
+    replaces_adjustment_id: Optional[int] = None
+    created_by: Optional[int] = None
+    created_by_name: Optional[str] = None
+    created_at: Optional[str] = None
+    updated_by: Optional[int] = None
+    updated_at: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
 class ProductEntryBase(BaseModel):
     product_id: int
     quantity_entered: float

@@ -735,6 +735,35 @@ class InventoryLedger(Base):
     created_at = Column(String(255), nullable=True)
 
 
+class StockAdjustment(Base):
+    __tablename__ = "stock_adjustments"
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True, index=True)
+    offline_id = Column(String(255), nullable=True, index=True)
+    product_id = Column(Integer, ForeignKey("products.id"), nullable=False, index=True)
+    adjustment_date = Column(String(50), nullable=False, index=True)
+    adjustment_primary = Column(Float, default=0.0, nullable=False)
+    adjustment_secondary = Column(Float, nullable=True)
+    reason = Column(String(500), nullable=False)
+    previous_stock_primary = Column(Float, default=0.0, nullable=False)
+    previous_stock_secondary = Column(Float, nullable=True)
+    new_stock_primary = Column(Float, default=0.0, nullable=False)
+    new_stock_secondary = Column(Float, nullable=True)
+    status = Column(String(50), default="Active", nullable=False)
+    is_reversed = Column(Boolean, default=False, nullable=False)
+    reversed_by = Column(Integer, nullable=True)
+    reversed_at = Column(String(100), nullable=True)
+    reversal_reason = Column(String(500), nullable=True)
+    replaces_adjustment_id = Column(Integer, ForeignKey("stock_adjustments.id"), nullable=True)
+    created_by = Column(Integer, nullable=True)
+    created_by_name = Column(String(255), nullable=True)
+    created_at = Column(String(100), nullable=True)
+    updated_by = Column(Integer, nullable=True)
+    updated_at = Column(String(100), nullable=True)
+
+    product = relationship("Product")
+
+
 
 
 # --- Additional Master Models ---

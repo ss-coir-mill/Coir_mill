@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../providers/company_provider.dart';
 import '../services/api_service.dart';
+import '../services/calculation_service.dart';
 import '../services/format_service.dart';
 
 /// Expanded settings panel covering Data & Currency Format, Appearance (A–E),
@@ -878,6 +879,72 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
         ),
         const SizedBox(height: 12),
 
+        // --- SECTION 1B: GLOBAL ROUND-OFF SETTINGS ---
+        _SettingsSectionCard(
+          title: 'Round-Off Settings',
+          icon: Icons.calculate_outlined,
+          initiallyExpanded: true,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _responsiveGrid([
+                _buildRoundOffDropdown(
+                  label: 'HR → Conversion Rate',
+                  prefKey: 'round_off_conversion_rate',
+                  fallback: 'normal',
+                  lockedByGlobal: lockedByGlobal,
+                ),
+                _buildRoundOffDropdown(
+                  label: 'Payroll → Permission Deduction',
+                  prefKey: 'round_off_permission_deduction',
+                  fallback: 'none',
+                  lockedByGlobal: lockedByGlobal,
+                ),
+                _buildRoundOffDropdown(
+                  label: 'Payroll → Final Net Salary',
+                  prefKey: 'round_off_final_net_salary',
+                  fallback: 'editable',
+                  lockedByGlobal: lockedByGlobal,
+                ),
+                _buildRoundOffDropdown(
+                  label: 'Purchases → Purchase Total',
+                  prefKey: 'round_off_purchase_total',
+                  fallback: 'normal',
+                  lockedByGlobal: lockedByGlobal,
+                ),
+                _buildRoundOffDropdown(
+                  label: 'Sales → Sales Total',
+                  prefKey: 'round_off_sales_total',
+                  fallback: 'normal',
+                  lockedByGlobal: lockedByGlobal,
+                ),
+              ]),
+              const SizedBox(height: 10),
+              Text(
+                'Rule note: "Nearest ₹5 and then ₹10" cleans to 2 decimals, rounds half-up to nearest ₹5, then half-up to nearest ₹10 (e.g. ₹12.49→₹10, ₹12.50→₹15→₹20). '
+                '"Editable" preserves exact values and unlocks manual override.',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: Theme.of(context).brightness == Brightness.dark ? Colors.grey.shade300 : Colors.grey.shade700,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  _roundPreviewChip('Conv Rate (12.50)', 12.50, 'round_off_conversion_rate', 'normal'),
+                  _roundPreviewChip('Perm Ded (123.70)', 123.70, 'round_off_permission_deduction', 'none'),
+                  _roundPreviewChip('Net Sal (12341.40)', 12341.40, 'round_off_final_net_salary', 'editable'),
+                  _roundPreviewChip('Purchase (1247.50)', 1247.50, 'round_off_purchase_total', 'normal'),
+                  _roundPreviewChip('Sales (1247.50)', 1247.50, 'round_off_sales_total', 'normal'),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
         // --- A. FONT STYLE ---
         _SettingsSectionCard(
           title: 'A. Font Style',
@@ -1142,6 +1209,51 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
             ? SingleChildScrollView(child: content)
             : content;
       },
+    );
+  }
+
+  Widget _buildRoundOffDropdown({
+    required String label,
+    required String prefKey,
+    required String fallback,
+    required bool lockedByGlobal,
+  }) {
+    final current = CalculationService.normalizeRoundOffMode(
+      _draft[prefKey]?.toString(),
+      fallback: fallback,
+    );
+    return DropdownButtonFormField<String>(
+      key: ValueKey('round_off_dropdown_$prefKey'),
+      isExpanded: true,
+      value: current,
+      decoration: InputDecoration(
+        labelText: label,
+        prefixIcon: const Icon(Icons.rounded_corner),
+        isDense: true,
+      ),
+      items: FormatService.supportedRoundOffModes
+          .map(
+            (m) => DropdownMenuItem<String>(
+              value: m['value'],
+              child: Text(m['label']!, overflow: TextOverflow.ellipsis),
+            ),
+          )
+          .toList(),
+      onChanged: lockedByGlobal ? null : (val) => val != null ? _updateDraft(prefKey, val) : null,
+    );
+  }
+
+  Widget _roundPreviewChip(String title, double sample, String prefKey, String fallback) {
+    final mode = CalculationService.normalizeRoundOffMode(
+      _draft[prefKey]?.toString(),
+      fallback: fallback,
+    );
+    final result = CalculationService.applyRoundOff(sample, mode);
+    final sym = _draft['currency_symbol']?.toString() ?? '₹';
+    final resStr = result == result.roundToDouble() ? result.toStringAsFixed(0) : result.toStringAsFixed(2);
+    return Chip(
+      visualDensity: VisualDensity.compact,
+      label: Text('$title → $sym$resStr [$mode]', style: const TextStyle(fontSize: 11.5)),
     );
   }
 

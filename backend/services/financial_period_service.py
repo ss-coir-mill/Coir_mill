@@ -20,7 +20,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from fastapi import HTTPException
-from sqlalchemy import inspect, or_
+from sqlalchemy import func, inspect, or_
 from sqlalchemy.orm import Session
 
 import models
@@ -678,14 +678,18 @@ def _collect_employee_advance_movements(
         .all()
     )
     rejected = _get_rejected_records(db, "wage_records", [r.id for r in rows])
+    raw_payrolls = db.query(models.Payroll.id).filter(models.Payroll.company_id == company_id).all()
+    rejected_payrolls = _get_rejected_records(db, "payrolls", [int(p.id) for p in raw_payrolls])
     valid_payroll_ids = {
-        int(p.id)
-        for p in db.query(models.Payroll.id).filter(models.Payroll.company_id == company_id).all()
+        int(p.id) for p in raw_payrolls if int(p.id) not in rejected_payrolls
     }
+    seen_wage_ids: Set[int] = set()
     movements: List[Dict[str, Any]] = []
     for w in rows:
-        if int(w.id) in rejected:
+        wid = int(w.id)
+        if wid in seen_wage_ids or wid in rejected:
             continue
+        seen_wage_ids.add(wid)
         desc = (w.description or "").strip()
         # Ordinary salary 'Payment', 'Daily Wage', etc. NEVER count as advance recovery.
         if desc not in ("Advance", "Advance Deduction"):
@@ -731,29 +735,146 @@ def _collect_employee_advance_movements(
 def _collect_client_movements(
     db: Session, company_id: int, entity_id: int, start_iso: str, end_iso: str
 ) -> List[Dict[str, Any]]:
+    from services.invoice_payment_service import _gst_invoice_matches_client
+
     movements: List[Dict[str, Any]] = []
     linked_sale_ids: Set[int] = set()
     gst_with_payment_rows: Set[int] = set()
-    recorded_tx_ids: Set[int] = set()
+    sales_order_with_payment_rows: Set[int] = set()
 
     has_gst = inspect(db.get_bind()).has_table("gst_invoices")
     has_ip = inspect(db.get_bind()).has_table("invoice_payments")
+    has_gc = inspect(db.get_bind()).has_table("gst_customers")
+
+    client_obj = (
+        db.query(models.Client)
+        .filter(
+            models.Client.id == entity_id,
+            or_(models.Client.company_id == company_id, models.Client.company_id.is_(None)),
+        )
+        .first()
+    )
+    c_name = str(client_obj.company_name or "").strip().lower() if client_obj else ""
+    c_gst = str(client_obj.gstin or "").strip().lower() if client_obj else ""
+
+    inv_rows = (
+        db.query(models.Invoice)
+        .filter(
+            (models.Invoice.company_id == company_id) | (models.Invoice.company_id.is_(None)),
+            models.Invoice.client_id == entity_id,
+        )
+        .all()
+    )
+    rejected_inv = _get_rejected_records(db, "invoices", [i.id for i in inv_rows])
+    client_sale_ids: Set[int] = {
+        int(i.id)
+        for i in inv_rows
+        if int(i.id) not in rejected_inv
+        and (i.payment_status or "").strip().lower() not in EXCLUDED_STATUSES
+    }
+
+    gst_customers_by_id: Dict[int, models.GstCustomer] = {}
+    matching_gc_ids: Set[int] = set()
+    if has_gc:
+        for gc in (
+            db.query(models.GstCustomer)
+            .filter((models.GstCustomer.company_id == company_id) | (models.GstCustomer.company_id.is_(None)))
+            .all()
+        ):
+            gst_customers_by_id[int(gc.id)] = gc
+            gc_name = str(gc.name_board or "").strip().lower()
+            gc_gst = str(gc.gstin or "").strip().lower()
+            if (c_name and gc_name == c_name) or (c_gst and gc_gst == c_gst):
+                matching_gc_ids.add(int(gc.id))
+
+    all_active_gst: List[models.GstInvoice] = []
+    matched_gst_rows: List[models.GstInvoice] = []
+    active_gst_ids: Set[int] = set()
+    if has_gst:
+        gst_rows = (
+            db.query(models.GstInvoice)
+            .filter((models.GstInvoice.company_id == company_id) | (models.GstInvoice.company_id.is_(None)))
+            .all()
+        )
+        rejected_gst = _get_rejected_records(db, "gst_invoices", [g.id for g in gst_rows])
+        for gi in gst_rows:
+            if int(gi.id) in rejected_gst:
+                continue
+            st = (gi.status or "").strip().lower()
+            if st in EXCLUDED_STATUSES:
+                continue
+            if gi.sale_id:
+                linked_sale_ids.add(int(gi.sale_id))
+            all_active_gst.append(gi)
+            active_gst_ids.add(int(gi.id))
+
+            matched = _gst_invoice_matches_client(
+                gi,
+                client_id=entity_id,
+                client_name_lower=c_name,
+                client_gstin_lower=c_gst,
+                client_sale_ids=client_sale_ids,
+                matching_gst_customer_ids=matching_gc_ids,
+                gst_customers_by_id=gst_customers_by_id,
+            )
+            # Legacy/test fallback ONLY if customer_id is not a known GstCustomer row and not bound to another sale
+            if (
+                not matched
+                and gi.sale_id is None
+                and gi.customer_id is not None
+                and int(gi.customer_id) == entity_id
+                and int(gi.customer_id) not in gst_customers_by_id
+            ):
+                matched = True
+            if matched:
+                matched_gst_rows.append(gi)
 
     if has_ip:
-        ip_rows = (
+        existing_tx_ids = {
+            int(row[0])
+            for row in db.query(models.Transaction.id)
+            .filter(or_(models.Transaction.company_id == company_id, models.Transaction.company_id.is_(None)))
+            .all()
+        }
+        all_client_ips = (
             db.query(models.InvoicePayment)
             .filter(
                 or_(models.InvoicePayment.company_id == company_id, models.InvoicePayment.company_id.is_(None)),
                 models.InvoicePayment.party_type == "client",
-                models.InvoicePayment.party_id == entity_id,
             )
             .all()
         )
-        for ip in ip_rows:
-            if ip.invoice_type == "gst_invoice" and ip.invoice_id:
+        seen_ip_ids: Set[int] = set()
+        for ip in all_client_ips:
+            ipid = int(ip.id)
+            if ipid in seen_ip_ids:
+                continue
+            seen_ip_ids.add(ipid)
+            itype = (ip.invoice_type or "").strip().lower()
+            if itype == "gst_invoice":
+                if not ip.invoice_id or int(ip.invoice_id) not in active_gst_ids:
+                    continue
+            if ip.ledger_transaction_id and int(ip.ledger_transaction_id) not in existing_tx_ids:
+                if to_dec(ip.amount) > Decimal("0.00"):
+                    continue
+
+            # Track settlement coverage globally so inline paid_amount is never double-counted
+            if itype == "gst_invoice" and ip.invoice_id:
                 gst_with_payment_rows.add(int(ip.invoice_id))
-            if ip.ledger_transaction_id:
-                recorded_tx_ids.add(int(ip.ledger_transaction_id))
+            elif itype in ("sales_order", "invoice") and ip.invoice_id:
+                sales_order_with_payment_rows.add(int(ip.invoice_id))
+            if ip.source_order_id:
+                sales_order_with_payment_rows.add(int(ip.source_order_id))
+
+            matched_gst_ids = {int(g.id) for g in matched_gst_rows}
+            belongs_to_client = (
+                (int(ip.party_id or 0) == entity_id)
+                or (itype == "gst_invoice" and ip.invoice_id and int(ip.invoice_id) in matched_gst_ids)
+                or (itype in ("sales_order", "invoice") and ip.invoice_id and int(ip.invoice_id) in client_sale_ids)
+            )
+            if not belongs_to_client:
+                continue
+
             ds = _norm_date_str(ip.payment_date or ip.created_at)
             if not _in_date_window(ds, start_iso, end_iso):
                 continue
@@ -763,8 +884,8 @@ def _collect_client_movements(
             movements.append({
                 "date": ds,
                 "source_module": "INVOICE_PAYMENT",
-                "source_id": int(ip.id),
-                "reference": ip.bulk_payment_ref or ip.invoice_no or f"RCPT-{ip.id}",
+                "source_id": ipid,
+                "reference": ip.bulk_payment_ref or ip.invoice_no or f"RCPT-{ipid}",
                 "description": (
                     f"Receipt {ip.invoice_no or ''} ({ip.payment_mode or 'Payment'})"
                     + (f" + Discount {to_float(to_dec(ip.discount_amount)):.2f}" if to_dec(ip.discount_amount) > 0 else "")
@@ -776,66 +897,40 @@ def _collect_client_movements(
                 "signed_delta": -total_credit,
             })
 
-    if has_gst:
-        gst_rows = (
-            db.query(models.GstInvoice)
-            .filter(
-                (models.GstInvoice.company_id == company_id) | (models.GstInvoice.company_id.is_(None)),
-                models.GstInvoice.customer_id == entity_id,
-            )
-            .all()
-        )
-        rejected_gst = _get_rejected_records(db, "gst_invoices", [g.id for g in gst_rows])
-        for gi in gst_rows:
-            if gi.sale_id:
-                linked_sale_ids.add(int(gi.sale_id))
-            if int(gi.id) in rejected_gst:
-                continue
-            st = (gi.status or "").strip().lower()
-            if st in EXCLUDED_STATUSES:
-                continue
-            ds = _norm_date_str(gi.date or gi.created_at)
-            gt = to_dec(gi.grand_total)
-            if gt > Decimal("0.00") and _in_date_window(ds, start_iso, end_iso):
+    for gi in matched_gst_rows:
+        ds = _norm_date_str(gi.date or gi.created_at)
+        gt = to_dec(gi.grand_total)
+        if gt > Decimal("0.00") and _in_date_window(ds, start_iso, end_iso):
+            movements.append({
+                "date": ds,
+                "source_module": "GST_INVOICE",
+                "source_id": int(gi.id),
+                "reference": gi.invoice_no or f"GINV-{gi.id}",
+                "description": f"Sales / GST Invoice {gi.invoice_no or gi.id}",
+                "remarks": (gi.remarks or "").strip() or None,
+                "direction": "increase",
+                "increase": to_float(gt),
+                "decrease": 0.0,
+                "signed_delta": gt,
+            })
+        # Legacy inline receipts ONLY when no InvoicePayment rows exist for this GST invoice or its linked Sales Order
+        if int(gi.id) not in gst_with_payment_rows and (not gi.sale_id or int(gi.sale_id) not in sales_order_with_payment_rows):
+            settled = to_dec(gi.paid_amount) + to_dec(gi.discount)
+            pay_ds = _norm_date_str(gi.date)
+            if settled > Decimal("0.00") and _in_date_window(pay_ds, start_iso, end_iso):
                 movements.append({
-                    "date": ds,
-                    "source_module": "GST_INVOICE",
+                    "date": pay_ds,
+                    "source_module": "GST_INVOICE_SETTLEMENT",
                     "source_id": int(gi.id),
                     "reference": gi.invoice_no or f"GINV-{gi.id}",
-                    "description": f"Sales / GST Invoice {gi.invoice_no or gi.id}",
+                    "description": f"Invoice Receipt / Discount ({gi.invoice_no or gi.id})",
                     "remarks": (gi.remarks or "").strip() or None,
-                    "direction": "increase",
-                    "increase": to_float(gt),
-                    "decrease": 0.0,
-                    "signed_delta": gt,
+                    "direction": "decrease",
+                    "increase": 0.0,
+                    "decrease": to_float(settled),
+                    "signed_delta": -settled,
                 })
-            # Legacy inline receipts when no InvoicePayment rows exist for this GST invoice
-            if int(gi.id) not in gst_with_payment_rows:
-                settled = to_dec(gi.paid_amount) + to_dec(gi.discount)
-                pay_ds = _norm_date_str(gi.date)
-                if settled > Decimal("0.00") and _in_date_window(pay_ds, start_iso, end_iso):
-                    movements.append({
-                        "date": pay_ds,
-                        "source_module": "GST_INVOICE_SETTLEMENT",
-                        "source_id": int(gi.id),
-                        "reference": gi.invoice_no or f"GINV-{gi.id}",
-                        "description": f"Invoice Receipt / Discount ({gi.invoice_no or gi.id})",
-                        "remarks": (gi.remarks or "").strip() or None,
-                        "direction": "decrease",
-                        "increase": 0.0,
-                        "decrease": to_float(settled),
-                        "signed_delta": -settled,
-                    })
 
-    inv_rows = (
-        db.query(models.Invoice)
-        .filter(
-            (models.Invoice.company_id == company_id) | (models.Invoice.company_id.is_(None)),
-            models.Invoice.client_id == entity_id,
-        )
-        .all()
-    )
-    rejected_inv = _get_rejected_records(db, "invoices", [i.id for i in inv_rows])
     for inv in inv_rows:
         if int(inv.id) in linked_sale_ids or int(inv.id) in rejected_inv:
             continue
@@ -857,21 +952,22 @@ def _collect_client_movements(
                 "decrease": 0.0,
                 "signed_delta": tot,
             })
-        settled = to_dec(inv.paid_amount) + to_dec(inv.discount)
-        pay_ds = _norm_date_str(inv.payment_date or inv.date)
-        if settled > Decimal("0.00") and _in_date_window(pay_ds, start_iso, end_iso):
-            movements.append({
-                "date": pay_ds,
-                "source_module": "SALES_ORDER_PAYMENT",
-                "source_id": int(inv.id),
-                "reference": f"SOPAY-{inv.id}",
-                "description": f"Sales Order Payment #{inv.id}",
-                "remarks": (inv.additional_notes or "").strip() or None,
-                "direction": "decrease",
-                "increase": 0.0,
-                "decrease": to_float(settled),
-                "signed_delta": -settled,
-            })
+        if int(inv.id) not in sales_order_with_payment_rows:
+            settled = to_dec(inv.paid_amount) + to_dec(inv.discount)
+            pay_ds = _norm_date_str(inv.payment_date or inv.date)
+            if settled > Decimal("0.00") and _in_date_window(pay_ds, start_iso, end_iso):
+                movements.append({
+                    "date": pay_ds,
+                    "source_module": "SALES_ORDER_PAYMENT",
+                    "source_id": int(inv.id),
+                    "reference": f"SOPAY-{inv.id}",
+                    "description": f"Sales Order Payment #{inv.id}",
+                    "remarks": (inv.additional_notes or "").strip() or None,
+                    "direction": "decrease",
+                    "increase": 0.0,
+                    "decrease": to_float(settled),
+                    "signed_delta": -settled,
+                })
 
     movements.sort(key=lambda m: (m["date"], m["source_id"]))
     return movements
@@ -883,11 +979,39 @@ def _collect_vendor_movements(
     movements: List[Dict[str, Any]] = []
     linked_purchase_ids: Set[int] = set()
     pinv_with_payment_rows: Set[int] = set()
+    rm_with_payment_rows: Set[int] = set()
 
     has_pinv = inspect(db.get_bind()).has_table("purchase_invoices")
     has_ip = inspect(db.get_bind()).has_table("invoice_payments")
 
+    active_pinvs: List[models.PurchaseInvoice] = []
+    active_pinv_ids: Set[int] = set()
+    if has_pinv:
+        pinv_rows = (
+            db.query(models.PurchaseInvoice)
+            .filter((models.PurchaseInvoice.company_id == company_id) | (models.PurchaseInvoice.company_id.is_(None)))
+            .all()
+        )
+        rejected_pinv = _get_rejected_records(db, "purchase_invoices", [p.id for p in pinv_rows])
+        for pi in pinv_rows:
+            if int(pi.id) in rejected_pinv:
+                continue
+            st = (pi.status or "").strip().lower()
+            if st in EXCLUDED_STATUSES:
+                continue
+            if pi.purchase_id:
+                linked_purchase_ids.add(int(pi.purchase_id))
+            active_pinv_ids.add(int(pi.id))
+            if int(pi.vendor_id or 0) == entity_id:
+                active_pinvs.append(pi)
+
     if has_ip:
+        existing_tx_ids = {
+            int(row[0])
+            for row in db.query(models.Transaction.id)
+            .filter(or_(models.Transaction.company_id == company_id, models.Transaction.company_id.is_(None)))
+            .all()
+        }
         ip_rows = (
             db.query(models.InvoicePayment)
             .filter(
@@ -897,9 +1021,25 @@ def _collect_vendor_movements(
             )
             .all()
         )
+        seen_ip_ids: Set[int] = set()
         for ip in ip_rows:
-            if ip.invoice_type == "purchase_invoice" and ip.invoice_id:
+            ipid = int(ip.id)
+            if ipid in seen_ip_ids:
+                continue
+            seen_ip_ids.add(ipid)
+            itype = (ip.invoice_type or "").strip().lower()
+            if itype == "purchase_invoice":
+                if not ip.invoice_id or int(ip.invoice_id) not in active_pinv_ids:
+                    continue
                 pinv_with_payment_rows.add(int(ip.invoice_id))
+            elif itype in ("raw_material_purchase", "purchase_order") and ip.invoice_id:
+                rm_with_payment_rows.add(int(ip.invoice_id))
+            if ip.source_order_id:
+                rm_with_payment_rows.add(int(ip.source_order_id))
+            if ip.ledger_transaction_id and int(ip.ledger_transaction_id) not in existing_tx_ids:
+                if to_dec(ip.amount) > Decimal("0.00"):
+                    continue
+
             ds = _norm_date_str(ip.payment_date or ip.created_at)
             if not _in_date_window(ds, start_iso, end_iso):
                 continue
@@ -909,8 +1049,8 @@ def _collect_vendor_movements(
             movements.append({
                 "date": ds,
                 "source_module": "INVOICE_PAYMENT",
-                "source_id": int(ip.id),
-                "reference": ip.bulk_payment_ref or ip.invoice_no or f"VPAY-{ip.id}",
+                "source_id": ipid,
+                "reference": ip.bulk_payment_ref or ip.invoice_no or f"VPAY-{ipid}",
                 "description": f"Vendor Payment {ip.invoice_no or ''}".strip(),
                 "remarks": (ip.remarks or "").strip() or None,
                 "direction": "decrease",
@@ -919,55 +1059,38 @@ def _collect_vendor_movements(
                 "signed_delta": -total_paid,
             })
 
-    if has_pinv:
-        pinv_rows = (
-            db.query(models.PurchaseInvoice)
-            .filter(
-                (models.PurchaseInvoice.company_id == company_id) | (models.PurchaseInvoice.company_id.is_(None)),
-                models.PurchaseInvoice.vendor_id == entity_id,
-            )
-            .all()
-        )
-        rejected_pinv = _get_rejected_records(db, "purchase_invoices", [p.id for p in pinv_rows])
-        for pi in pinv_rows:
-            if pi.purchase_id:
-                linked_purchase_ids.add(int(pi.purchase_id))
-            if int(pi.id) in rejected_pinv:
-                continue
-            st = (pi.status or "").strip().lower()
-            if st in EXCLUDED_STATUSES:
-                continue
-            ds = _norm_date_str(pi.invoice_date or pi.created_at)
-            gt = to_dec(pi.grand_total)
-            if gt > Decimal("0.00") and _in_date_window(ds, start_iso, end_iso):
+    for pi in active_pinvs:
+        ds = _norm_date_str(pi.invoice_date or pi.created_at)
+        gt = to_dec(pi.grand_total)
+        if gt > Decimal("0.00") and _in_date_window(ds, start_iso, end_iso):
+            movements.append({
+                "date": ds,
+                "source_module": "PURCHASE_INVOICE",
+                "source_id": int(pi.id),
+                "reference": pi.invoice_no or f"PINV-{pi.id}",
+                "description": f"Purchase Invoice {pi.invoice_no or pi.id}",
+                "remarks": (pi.remarks or "").strip() or None,
+                "direction": "increase",
+                "increase": to_float(gt),
+                "decrease": 0.0,
+                "signed_delta": gt,
+            })
+        if int(pi.id) not in pinv_with_payment_rows and (not pi.purchase_id or int(pi.purchase_id) not in rm_with_payment_rows):
+            settled = to_dec(pi.paid_amount) + to_dec(pi.discount)
+            pay_ds = _norm_date_str(pi.payment_date or pi.invoice_date)
+            if settled > Decimal("0.00") and _in_date_window(pay_ds, start_iso, end_iso):
                 movements.append({
-                    "date": ds,
-                    "source_module": "PURCHASE_INVOICE",
+                    "date": pay_ds,
+                    "source_module": "PURCHASE_INVOICE_PAYMENT",
                     "source_id": int(pi.id),
                     "reference": pi.invoice_no or f"PINV-{pi.id}",
-                    "description": f"Purchase Invoice {pi.invoice_no or pi.id}",
+                    "description": f"Purchase Settlement ({pi.invoice_no or pi.id})",
                     "remarks": (pi.remarks or "").strip() or None,
-                    "direction": "increase",
-                    "increase": to_float(gt),
-                    "decrease": 0.0,
-                    "signed_delta": gt,
+                    "direction": "decrease",
+                    "increase": 0.0,
+                    "decrease": to_float(settled),
+                    "signed_delta": -settled,
                 })
-            if int(pi.id) not in pinv_with_payment_rows:
-                settled = to_dec(pi.paid_amount) + to_dec(pi.discount)
-                pay_ds = _norm_date_str(pi.payment_date or pi.invoice_date)
-                if settled > Decimal("0.00") and _in_date_window(pay_ds, start_iso, end_iso):
-                    movements.append({
-                        "date": pay_ds,
-                        "source_module": "PURCHASE_INVOICE_PAYMENT",
-                        "source_id": int(pi.id),
-                        "reference": pi.invoice_no or f"PINV-{pi.id}",
-                        "description": f"Purchase Settlement ({pi.invoice_no or pi.id})",
-                        "remarks": (pi.remarks or "").strip() or None,
-                        "direction": "decrease",
-                        "increase": 0.0,
-                        "decrease": to_float(settled),
-                        "signed_delta": -settled,
-                    })
 
     rm_rows = (
         db.query(models.RawMaterialPurchase)
@@ -999,21 +1122,22 @@ def _collect_vendor_movements(
                 "decrease": 0.0,
                 "signed_delta": cost,
             })
-        settled = to_dec(rm.paid_amount) + to_dec(rm.discount)
-        pay_ds = _norm_date_str(rm.payment_date or rm.date)
-        if settled > Decimal("0.00") and _in_date_window(pay_ds, start_iso, end_iso):
-            movements.append({
-                "date": pay_ds,
-                "source_module": "PURCHASE_ORDER_PAYMENT",
-                "source_id": int(rm.id),
-                "reference": f"POPAY-{rm.id}",
-                "description": f"Purchase Payment #{rm.id}",
-                "remarks": None,
-                "direction": "decrease",
-                "increase": 0.0,
-                "decrease": to_float(settled),
-                "signed_delta": -settled,
-            })
+        if int(rm.id) not in rm_with_payment_rows:
+            settled = to_dec(rm.paid_amount) + to_dec(rm.discount)
+            pay_ds = _norm_date_str(rm.payment_date or rm.date)
+            if settled > Decimal("0.00") and _in_date_window(pay_ds, start_iso, end_iso):
+                movements.append({
+                    "date": pay_ds,
+                    "source_module": "PURCHASE_ORDER_PAYMENT",
+                    "source_id": int(rm.id),
+                    "reference": f"POPAY-{rm.id}",
+                    "description": f"Purchase Payment #{rm.id}",
+                    "remarks": None,
+                    "direction": "decrease",
+                    "increase": 0.0,
+                    "decrease": to_float(settled),
+                    "signed_delta": -settled,
+                })
 
     movements.sort(key=lambda m: (m["date"], m["source_id"]))
     return movements
@@ -1046,11 +1170,12 @@ def _collect_payment_account_movements(
                     m_names = {acc_obj.name}
                     if mirror and mirror.name:
                         m_names.add(mirror.name)
+                    m_names_low = [n.strip().lower() for n in m_names if n and n.strip()]
                     txns = (
                         c_db.query(models.Transaction)
                         .filter(
                             or_(models.Transaction.company_id == comp.id, models.Transaction.company_id.is_(None)),
-                            models.Transaction.payment_account.in_(list(m_names)),
+                            func.lower(func.trim(models.Transaction.payment_account)).in_(m_names_low),
                         )
                         .all()
                     )
@@ -1060,11 +1185,12 @@ def _collect_payment_account_movements(
             pass
 
     for cid, c_db, match_names in db_sessions:
+        match_low = [n.strip().lower() for n in match_names if n and n.strip()]
         txns = (
             c_db.query(models.Transaction)
             .filter(
                 or_(models.Transaction.company_id == cid, models.Transaction.company_id.is_(None)),
-                models.Transaction.payment_account.in_(list(match_names)),
+                func.lower(func.trim(models.Transaction.payment_account)).in_(match_low),
             )
             .all()
         )
@@ -1998,7 +2124,16 @@ def get_daily_ledger_view(
     base_tx_q = db.query(models.Transaction).filter(
         or_(models.Transaction.company_id == company_id, models.Transaction.company_id.is_(None))
     )
-    all_company_txns = base_tx_q.order_by(models.Transaction.txn_date.asc(), models.Transaction.id.asc()).all()
+    raw_company_txns = base_tx_q.all()
+    seen_dl_tx_ids: Set[int] = set()
+    all_company_txns: List[models.Transaction] = []
+    for tx in raw_company_txns:
+        tid = int(tx.id)
+        if tid in seen_dl_tx_ids:
+            continue
+        seen_dl_tx_ids.add(tid)
+        all_company_txns.append(tx)
+    all_company_txns.sort(key=lambda t: (_norm_date_str(t.txn_date or t.created_at), int(t.id)))
 
     for ent in acc_entities:
         acc_obj: models.Account = ent["obj"]

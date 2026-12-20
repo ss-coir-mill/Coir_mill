@@ -3724,7 +3724,7 @@ class _JobWorkTabState extends State<JobWorkTab> {
 
     if (jobTypes.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No Job Types configured. Please add Job Types in Settings & Config first.')),
+        const SnackBar(content: Text('No Job Work Types configured. Please add Job Work Types in Settings & Config first.')),
       );
       return;
     }
@@ -3776,7 +3776,7 @@ class _JobWorkTabState extends State<JobWorkTab> {
                             setDialogState(() => selectedJobType = v);
                           }
                         },
-                        decoration: const InputDecoration(labelText: 'Job Type'),
+                        decoration: const InputDecoration(labelText: 'Job Work Type'),
                       ),
                       const SizedBox(height: 12),
                       TextField(
@@ -3896,7 +3896,7 @@ class _JobWorkTabState extends State<JobWorkTab> {
                   onPressed: () async {
                     if (selectedJobType.isEmpty) {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Please select a valid Job Type.')),
+                        const SnackBar(content: Text('Please select a valid Job Work Type.')),
                       );
                       return;
                     }
@@ -4238,11 +4238,14 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
     }
 
     final double unroundedFormulaNet = gross - advDed - (attIncl ? 0.0 : rawPerm);
-    final double autoCeiledNet = CalculationService.ceilTo10(unroundedFormulaNet);
+    final double autoRoundedNet = CalculationService.applyRoundOff(
+      unroundedFormulaNet,
+      FormatService.finalNetSalaryRoundOff,
+    );
     if (savedNet != null && (savedNet - unroundedFormulaNet).abs() > 0.01) {
       return savedNet;
     }
-    return autoCeiledNet;
+    return autoRoundedNet;
   }
 
   void _openPayslip(Map<String, dynamic> payroll) {
@@ -4281,11 +4284,14 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
       attIncludesPermAndAdj = rawBd['attendance_salary_is_final_payable'] == true;
     }
 
-    final double flooredPermDed = CalculationService.floorTo5And10(permDed);
+    final double roundedPermDed = CalculationService.applyRoundOff(
+      permDed,
+      FormatService.permissionDeductionRoundOff,
+    );
     final double formulaNet = CalculationService.calculateNetSalary(
       grossSalary: gross,
       advanceDeduction: advDed,
-      permissionDeduction: attIncludesPermAndAdj ? 0.0 : flooredPermDed,
+      permissionDeduction: attIncludesPermAndAdj ? 0.0 : roundedPermDed,
       salaryAdjustment: 0.0,
     );
     final double effectiveNet = emp['net_salary'] != null ? netSal : formulaNet;
@@ -4512,11 +4518,13 @@ class _PayslipScreenState extends State<PayslipScreen> {
   String? _selectedPaymentAccountName;
 
   late TextEditingController _deductionCtrl;
+  late TextEditingController _permDedCtrl;
   late TextEditingController _netSalaryCtrl;
   late TextEditingController _paidCtrl;
   late TextEditingController _remarkCtrl;
   late DateTime _paymentDate;
   bool _netSalaryManuallyEdited = false;
+  bool _permDedManuallyEdited = false;
 
   late double attendanceSalary;
   late double jobworkSalary;
@@ -4539,11 +4547,31 @@ class _PayslipScreenState extends State<PayslipScreen> {
   double _rawPermissionDeduction() =>
       ((widget.payroll['permission_deduction'] as num?) ?? 0).toDouble();
 
-  double _computeAutoNetSalary(double advanceDeduction) {
+  double _configuredPermissionDeduction() {
+    final raw = _rawPermissionDeduction();
+    if (widget.payroll['status'] == 'Paid') return raw;
+    return CalculationService.applyRoundOff(raw, FormatService.permissionDeductionRoundOff);
+  }
+
+  double _effectivePermDeduction() {
+    if (_permDedManuallyEdited && FormatService.permissionDeductionRoundOff == 'editable') {
+      return double.tryParse(_permDedCtrl.text.trim()) ?? _configuredPermissionDeduction();
+    }
+    return _configuredPermissionDeduction();
+  }
+
+  double _computeAutoNetSalary(double advanceDeduction, [double? permOverride]) {
     final bool attIncl = _isAttendanceIncludesPermAndAdj();
     final double rawPerm = _rawPermissionDeduction();
-    final double rawNet = grossSalary - advanceDeduction - (attIncl ? 0.0 : rawPerm);
-    return CalculationService.ceilTo10(rawNet);
+    final double effPerm = permOverride ?? _effectivePermDeduction();
+    // If attendanceSalary already deducted rawPerm, adjust by delta when permission deduction changes/rounds
+    final double netBeforeRounding = attIncl
+        ? (grossSalary + rawPerm - effPerm - advanceDeduction)
+        : (grossSalary - effPerm - advanceDeduction);
+    return CalculationService.applyRoundOff(
+      netBeforeRounding,
+      FormatService.finalNetSalaryRoundOff,
+    );
   }
 
   String _formatEditableNetSalary(double value) {
@@ -4564,8 +4592,9 @@ class _PayslipScreenState extends State<PayslipScreen> {
     final deduction = ((widget.payroll['advance_deduction'] as num?) ?? 0).toDouble();
     final paid = ((widget.payroll['paid_amount'] as num?) ?? 0).toDouble();
     final bool attIncl = _isAttendanceIncludesPermAndAdj();
+    final double initialPerm = _configuredPermissionDeduction();
     final double unroundedFormulaNet = grossSalary - deduction - (attIncl ? 0.0 : _rawPermissionDeduction());
-    final double autoInitialNet = _computeAutoNetSalary(deduction);
+    final double autoInitialNet = _computeAutoNetSalary(deduction, initialPerm);
     final double? savedNet = (widget.payroll['net_salary'] as num?)?.toDouble();
 
     double initialNet = autoInitialNet;
@@ -4577,6 +4606,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
     _deductionCtrl = TextEditingController(
       text: deduction > 0 ? deduction.toStringAsFixed(deduction == deduction.roundToDouble() ? 0 : 2) : '',
     );
+    _permDedCtrl = TextEditingController(text: _formatEditableNetSalary(initialPerm));
     _netSalaryCtrl = TextEditingController(text: _formatEditableNetSalary(initialNet));
     _paidCtrl = TextEditingController(
       text: paid > 0 ? paid.toStringAsFixed(paid == paid.roundToDouble() ? 0 : 2) : '',
@@ -4595,6 +4625,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
   @override
   void dispose() {
     _deductionCtrl.dispose();
+    _permDedCtrl.dispose();
     _netSalaryCtrl.dispose();
     _paidCtrl.dispose();
     _remarkCtrl.dispose();
@@ -4833,7 +4864,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
     final api = Provider.of<ApiService>(context, listen: false);
     final date = FormatService.toIsoDate(_paymentDate);
 
-    final double rawPermDed = _rawPermissionDeduction();
+    final double rawPermDed = _effectivePermDeduction();
     final double netSalary = double.parse(editedNetSalary.toStringAsFixed(2));
     final double uiBalance = double.parse((netSalary - paid).toStringAsFixed(2));
     final bool isSettledToZero = uiBalance.abs() < 0.5 && (paid > 0 || deduction > 0 || netSalary.abs() <= 0.5);
@@ -4877,7 +4908,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
     final wageType = widget.payroll['wage_type']?.toString() ?? '';
     final hourlyRate = (widget.payroll['hourly_based_salary'] as num? ?? 0).toDouble();
     final totalPermHours = (widget.payroll['permission_hours'] as num? ?? 0).toDouble();
-    final permDeduction = _rawPermissionDeduction();
+    final permDeduction = _effectivePermDeduction();
     final dailyWorkingHrs = (widget.payroll['daily_working_hours'] as num? ?? 8).toDouble();
     final effConvRate = (widget.payroll['effective_conversion_rate'] as num? ?? hourlyRate).toDouble();
     final eligDays = (widget.payroll['eligible_working_days'] as num? ?? widget.payroll['payable_days'] as num? ?? 0).toDouble();
@@ -5035,14 +5066,38 @@ class _PayslipScreenState extends State<PayslipScreen> {
                             style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, letterSpacing: 0.6),
                           ),
                           const Divider(height: 14),
-                          _payslipRow(
-                            'Permission Deduction Salary',
-                            permDeduction,
-                            Colors.red.shade700,
-                            bold: true,
-                            customValue:
-                                '${FormatService.currencySymbol}${permDeduction == permDeduction.roundToDouble() ? permDeduction.toStringAsFixed(0) : permDeduction.toStringAsFixed(2)}',
-                          ),
+                          if (widget.payroll['status'] != 'Paid' &&
+                              FormatService.permissionDeductionRoundOff == 'editable')
+                            TextField(
+                              key: const Key('payslip_permission_deduction_field'),
+                              controller: _permDedCtrl,
+                              decoration: InputDecoration(
+                                labelText: 'Permission Deduction Salary (Editable)',
+                                border: const OutlineInputBorder(),
+                                prefixText: '${FormatService.currencySymbol} ',
+                                isDense: true,
+                              ),
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              onChanged: (v) {
+                                final newPerm = double.tryParse(v.trim()) ?? 0.0;
+                                setState(() {
+                                  _permDedManuallyEdited = true;
+                                  if (!_netSalaryManuallyEdited) {
+                                    final advD = double.tryParse(_deductionCtrl.text.trim()) ?? 0.0;
+                                    _netSalaryCtrl.text = _formatEditableNetSalary(_computeAutoNetSalary(advD, newPerm));
+                                  }
+                                });
+                              },
+                            )
+                          else
+                            _payslipRow(
+                              'Permission Deduction Salary',
+                              permDeduction,
+                              Colors.red.shade700,
+                              bold: true,
+                              customValue:
+                                  '${FormatService.currencySymbol}${permDeduction == permDeduction.roundToDouble() ? permDeduction.toStringAsFixed(0) : permDeduction.toStringAsFixed(2)}',
+                            ),
                           if (totalPermHours > 0 || attendanceIncludesPermAndAdj)
                             Padding(
                               padding: const EdgeInsets.only(top: 2, bottom: 4),
@@ -5267,14 +5322,17 @@ class _PayslipScreenState extends State<PayslipScreen> {
                           TextField(
                             key: const Key('payslip_final_net_salary_field'),
                             controller: _netSalaryCtrl,
+                            readOnly: FormatService.finalNetSalaryRoundOff != 'editable',
                             decoration: InputDecoration(
                               labelText: 'Final Net Salary',
                               border: const OutlineInputBorder(),
                               prefixText: '${FormatService.currencySymbol} ',
-                              helperText: _netSalaryManuallyEdited
-                                  ? 'Manual override (auto: ${FormatService.currencySymbol}${_formatEditableNetSalary(autoNetSalary)})'
-                                  : 'Auto-rounded up to nearest ₹10 (Ceiling) • Editable',
-                              suffixIcon: _netSalaryManuallyEdited
+                              helperText: FormatService.finalNetSalaryRoundOff == 'editable'
+                                  ? (_netSalaryManuallyEdited
+                                      ? 'Manual override (auto: ${FormatService.currencySymbol}${_formatEditableNetSalary(autoNetSalary)})'
+                                      : 'Editable • Auto initial: ${FormatService.currencySymbol}${_formatEditableNetSalary(autoNetSalary)}')
+                                  : 'Auto-rounded (${FormatService.finalNetSalaryRoundOff}) via Global Round-Off Settings',
+                              suffixIcon: (_netSalaryManuallyEdited && FormatService.finalNetSalaryRoundOff == 'editable')
                                   ? IconButton(
                                       icon: const Icon(Icons.refresh, size: 18),
                                       tooltip: 'Reset to auto-calculated Final Net Salary',
@@ -5293,7 +5351,9 @@ class _PayslipScreenState extends State<PayslipScreen> {
                               color: Colors.green.shade800,
                             ),
                             keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
-                            onChanged: (_) => setState(() => _netSalaryManuallyEdited = true),
+                            onChanged: FormatService.finalNetSalaryRoundOff == 'editable'
+                                ? (_) => setState(() => _netSalaryManuallyEdited = true)
+                                : null,
                           ),
                       ],
                     ),

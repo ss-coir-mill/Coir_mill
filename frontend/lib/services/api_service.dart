@@ -8819,8 +8819,7 @@ class ApiService {
         }
       }
 
-      // 4. Ledger Manual RM & Adjustments check (chronological order so Opening Balance / Bills Reconciliation clear lock)
-      final Set<int> adjustedPids = {};
+      // 4. Ledger Manual RM entries (historical 'Inventory Adjustment' rows never override calculation)
       try {
         final ledger = await db.query(
           'inventory_ledger',
@@ -8841,10 +8840,38 @@ class ApiService {
               if (conv <= 0) conv = 1.0;
               secStockMap[pid] = secStockMap[pid]! + (deltaQ / conv);
             }
-          } else if (src == 'opening balance' || src == 'bills reconciliation') {
-            adjustedPids.remove(pid);
-          } else if (src.contains('adjustment')) {
-            adjustedPids.add(pid);
+          }
+        }
+      } catch (_) {}
+
+      // 5. Dedicated Stock Adjustments (active / non-reversed)
+      try {
+        final adjs = await db.query(
+          'stock_adjustments',
+          where: compWhere,
+          whereArgs: compArgs,
+          orderBy: 'id ASC',
+        );
+        for (var row in adjs) {
+          final isRev = row['is_reversed'] == 1 ||
+              row['is_reversed'] == true ||
+              (row['status']?.toString().trim().toLowerCase() == 'reversed');
+          if (isRev) continue;
+          final pid = _safeInt(row['product_id']);
+          if (pid == null || !stockMap.containsKey(pid)) continue;
+          final double adjPri = _safeDouble(row['adjustment_primary'], 0.0);
+          stockMap[pid] = stockMap[pid]! + adjPri;
+          if (secStockMap.containsKey(pid)) {
+            final prod = prodMap[pid]!;
+            double conv = _safeDouble(prod['conversion_factor'], 1.0);
+            if (conv <= 0) conv = 1.0;
+            final bool autoConv = prod['auto_convert'] == 1 ||
+                prod['auto_convert'] == true ||
+                prod['auto_convert'] == '1';
+            final double adjSec = autoConv
+                ? (adjPri / conv)
+                : _safeDouble(row['adjustment_secondary'], 0.0);
+            secStockMap[pid] = secStockMap[pid]! + adjSec;
           }
         }
       } catch (_) {}
@@ -8854,26 +8881,23 @@ class ApiService {
         final pid = entry.key;
         final computed = double.parse((stockMap[pid] ?? 0.0).toStringAsFixed(4));
         final current = double.parse(_safeDouble(entry.value['stock_primary'], 0.0).toStringAsFixed(4));
-        final shouldUpdate = forceFromBills || !adjustedPids.contains(pid) || (current == 0.0 && computed != 0.0);
-        if (shouldUpdate) {
-          final Map<String, dynamic> rowUpdates = {};
-          if ((current - computed).abs() > 1e-6) {
-            rowUpdates['stock_primary'] = computed;
+        final Map<String, dynamic> rowUpdates = {};
+        if ((current - computed).abs() > 1e-6) {
+          rowUpdates['stock_primary'] = computed;
+        }
+        if (secStockMap.containsKey(pid)) {
+          double conv = _safeDouble(entry.value['conversion_factor'], 1.0);
+          if (conv <= 0) conv = 1.0;
+          final bool autoConv = entry.value['auto_convert'] == 1 || entry.value['auto_convert'] == true || entry.value['auto_convert'] == '1';
+          final double computedSec = double.parse((autoConv ? (computed / conv) : secStockMap[pid]!).toStringAsFixed(4));
+          final double? currentSec = entry.value['stock_secondary'] != null ? _safeDouble(entry.value['stock_secondary']) : null;
+          if (currentSec == null || (currentSec - computedSec).abs() > 1e-6) {
+            rowUpdates['stock_secondary'] = computedSec;
           }
-          if (secStockMap.containsKey(pid)) {
-            double conv = _safeDouble(entry.value['conversion_factor'], 1.0);
-            if (conv <= 0) conv = 1.0;
-            final bool autoConv = entry.value['auto_convert'] == 1 || entry.value['auto_convert'] == true || entry.value['auto_convert'] == '1';
-            final double computedSec = double.parse((autoConv ? (computed / conv) : secStockMap[pid]!).toStringAsFixed(4));
-            final double? currentSec = entry.value['stock_secondary'] != null ? _safeDouble(entry.value['stock_secondary']) : null;
-            if (currentSec == null || (currentSec - computedSec).abs() > 1e-6) {
-              rowUpdates['stock_secondary'] = computedSec;
-            }
-          }
-          if (rowUpdates.isNotEmpty) {
-            await db.update('products', rowUpdates, where: 'id = ?', whereArgs: [pid]);
-            updated++;
-          }
+        }
+        if (rowUpdates.isNotEmpty) {
+          await db.update('products', rowUpdates, where: 'id = ?', whereArgs: [pid]);
+          updated++;
         }
       }
       if (notify && updated > 0) {
@@ -8916,7 +8940,198 @@ class ApiService {
     return null;
   }
 
-  /// Directly adjusts the stock of a product to a new value and logs an adjustment entry.
+  Future<List<Map<String, dynamic>>> getProductStockAdjustments(int productId) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/inventory/products/$productId/stock-adjustments');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List) {
+          return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] getProductStockAdjustments fallback: $e');
+    }
+    try {
+      final db = await _db.database;
+      final rows = await db.query(
+        'stock_adjustments',
+        where: 'product_id = ?',
+        whereArgs: [productId],
+        orderBy: 'id DESC',
+      );
+      return rows.map((e) => Map<String, dynamic>.from(e)).toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> getCompanyStockAdjustments({int? productId}) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final query = productId != null ? '?product_id=$productId' : '';
+      final uri = Uri.parse('$_baseUrl/inventory/stock-adjustments$query');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List) {
+          return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] getCompanyStockAdjustments fallback: $e');
+    }
+    try {
+      final db = await _db.database;
+      final rows = await db.query(
+        'stock_adjustments',
+        where: productId != null ? 'product_id = ?' : null,
+        whereArgs: productId != null ? [productId] : null,
+        orderBy: 'id DESC',
+      );
+      return rows.map((e) => Map<String, dynamic>.from(e)).toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> getInventoryLedger({int? productId}) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final query = productId != null ? '?product_id=$productId' : '';
+      final uri = Uri.parse('$_baseUrl/inventory/ledger$query');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List) {
+          return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] getInventoryLedger fallback: $e');
+    }
+    try {
+      final db = await _db.database;
+      final rows = await db.query(
+        'inventory_ledger',
+        where: productId != null ? 'item_id = ?' : null,
+        whereArgs: productId != null ? [productId] : null,
+        orderBy: 'id DESC',
+      );
+      return rows.map((e) => Map<String, dynamic>.from(e)).toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<Map<String, dynamic>> createStockAdjustment(
+    int productId, {
+    double adjustmentPrimary = 0.0,
+    double? adjustmentSecondary,
+    double? openingStockPrimary,
+    double? openingStockSecondary,
+    required String reason,
+    required String adjustmentDate,
+    String? lastEditedUnit,
+    String? idempotencyKey,
+  }) async {
+    if (!adjustmentPrimary.isFinite) {
+      throw Exception('Primary adjustment quantity must be a valid number.');
+    }
+    if (adjustmentSecondary != null && !adjustmentSecondary.isFinite) {
+      throw Exception('Secondary adjustment quantity must be a valid number.');
+    }
+    if (openingStockPrimary != null && (!openingStockPrimary.isFinite || openingStockPrimary < 0)) {
+      throw Exception('Opening stock quantity cannot be negative.');
+    }
+    if (openingStockSecondary != null && (!openingStockSecondary.isFinite || openingStockSecondary < 0)) {
+      throw Exception('Opening secondary stock quantity cannot be negative.');
+    }
+
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final uri = Uri.parse('$_baseUrl/inventory/products/$productId/stock-adjustments');
+    final body = <String, dynamic>{
+      'adjustment_primary': adjustmentPrimary,
+      if (adjustmentSecondary != null) 'adjustment_secondary': adjustmentSecondary,
+      if (openingStockPrimary != null) 'opening_stock_primary': openingStockPrimary,
+      if (openingStockSecondary != null) 'opening_stock_secondary': openingStockSecondary,
+      'reason': reason.trim(),
+      'adjustment_date': adjustmentDate,
+      if (lastEditedUnit != null && lastEditedUnit.isNotEmpty) 'last_edited_unit': lastEditedUnit,
+      if (idempotencyKey != null && idempotencyKey.isNotEmpty) 'idempotency_key': idempotencyKey,
+    };
+    final res = await http.post(
+      uri,
+      headers: headers,
+      body: jsonEncode(body),
+    ).timeout(const Duration(seconds: 20));
+    if (res.statusCode == 200) {
+      SyncService.notifyDataChanged();
+      final decoded = jsonDecode(res.body);
+      return decoded is Map ? Map<String, dynamic>.from(decoded) : <String, dynamic>{};
+    }
+    throw Exception(_parseApiError(res, 'Failed to save stock adjustment'));
+  }
+
+  Future<Map<String, dynamic>> reverseStockAdjustment(
+    int adjustmentId, {
+    String reason = 'Adjustment Reversed',
+  }) async {
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final uri = Uri.parse('$_baseUrl/inventory/stock-adjustments/$adjustmentId/reverse');
+    final res = await http.post(
+      uri,
+      headers: headers,
+      body: jsonEncode({'reason': reason.trim().isEmpty ? 'Adjustment Reversed' : reason.trim()}),
+    ).timeout(const Duration(seconds: 20));
+    if (res.statusCode == 200) {
+      SyncService.notifyDataChanged();
+      final decoded = jsonDecode(res.body);
+      return decoded is Map ? Map<String, dynamic>.from(decoded) : <String, dynamic>{};
+    }
+    throw Exception(_parseApiError(res, 'Failed to reverse stock adjustment'));
+  }
+
+  Future<Map<String, dynamic>> correctStockAdjustment(
+    int adjustmentId, {
+    required double adjustmentPrimary,
+    double? adjustmentSecondary,
+    required String reason,
+    required String adjustmentDate,
+    String? reversalReason,
+    String? lastEditedUnit,
+  }) async {
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final uri = Uri.parse('$_baseUrl/inventory/stock-adjustments/$adjustmentId');
+    final res = await http.put(
+      uri,
+      headers: headers,
+      body: jsonEncode({
+        'adjustment_primary': adjustmentPrimary,
+        if (adjustmentSecondary != null) 'adjustment_secondary': adjustmentSecondary,
+        'reason': reason.trim(),
+        'adjustment_date': adjustmentDate,
+        if (reversalReason != null && reversalReason.trim().isNotEmpty) 'reversal_reason': reversalReason.trim(),
+        if (lastEditedUnit != null && lastEditedUnit.isNotEmpty) 'last_edited_unit': lastEditedUnit,
+      }),
+    ).timeout(const Duration(seconds: 20));
+    if (res.statusCode == 200) {
+      SyncService.notifyDataChanged();
+      final decoded = jsonDecode(res.body);
+      return decoded is Map ? Map<String, dynamic>.from(decoded) : <String, dynamic>{};
+    }
+    throw Exception(_parseApiError(res, 'Failed to update stock adjustment'));
+  }
+
+  /// Legacy wrapper kept for reference only; direct Current Stock overwrite is disabled.
   Future<bool> adjustStock(
     int productId,
     double newStockPrimary,

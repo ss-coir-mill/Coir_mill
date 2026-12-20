@@ -155,7 +155,10 @@ def sales_dual_env():
             primary_unit="KG",
             secondary_unit="Bag",
             conversion_factor=50.0,
+            opening_stock_primary=500.0,
+            opening_stock_secondary=10.0,
             stock_primary=500.0,
+            stock_secondary=10.0,
             auto_convert=True,
         )
         db.add(prod)

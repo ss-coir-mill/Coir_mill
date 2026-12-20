@@ -32,6 +32,7 @@ from services.hr_calculation_service import (
     resolve_employee_daily_hours,
     resolve_payroll_payment_settlement,
 )
+from services.rounding_service import get_company_round_off_settings
 
 router = APIRouter(prefix="/hr", tags=["hr"])
 
@@ -155,6 +156,7 @@ def preview_conversion_rate(
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(require_permission("hr.employees", "view")),
     db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
 ):
     if wage_rate < 0:
         raise HTTPException(status_code=400, detail="Wage Rate cannot be negative")
@@ -163,6 +165,7 @@ def preview_conversion_rate(
     _ensure_employee_active_column(db)
     _ensure_default_working_hours(db, company_id)
     settings = load_hr_schedule_settings(db, company_id)
+    round_cfg = get_company_round_off_settings(reg_db, company_id)
     ref = parse_date_only(reference_date) or date.today()
     rate, meta = compute_auto_conversion_rate(
         wage_type=wage_type,
@@ -171,6 +174,7 @@ def preview_conversion_rate(
         working_days_per_week=settings.working_days_per_week,
         reference_date=ref,
         off_weekdays=settings.off_weekdays,
+        round_off_mode=round_cfg["round_off_conversion_rate"],
     )
     return {"conversion_rate": rate, **meta}
 
@@ -186,11 +190,13 @@ def _resolve_employee_conversion_rate_input(
     submitted_pr: Optional[float],
     current_mode: str = "auto",
     current_pr: float = 0.0,
+    allow_editable_mode: bool = False,
 ) -> tuple[str, float]:
     """
     Resolves (permission_rate_mode, permission_rate) for create/update.
     All users with create/edit permission may set conversion rate to 0 Rs;
-    non-zero manual overrides require `hr.employees.override_conversion_rate`.
+    non-zero manual overrides require `hr.employees.override_conversion_rate`
+    unless global Round-Off for Conversion Rate is set to `editable`.
     """
     if submitted_pr is not None and submitted_pr < 0:
         raise HTTPException(status_code=400, detail="Conversion Rate cannot be negative")
@@ -222,7 +228,11 @@ def _resolve_employee_conversion_rate_input(
             current_mode != "manual"
             or (pr_provided and submitted_pr is not None and abs(pr_val - current_pr) > 0.01)
         )
-        if needs_rbac and not RBACService.has_permission(reg_db, current_user, company_id, "hr.employees", "override_conversion_rate"):
+        if (
+            not allow_editable_mode
+            and needs_rbac
+            and not RBACService.has_permission(reg_db, current_user, company_id, "hr.employees", "override_conversion_rate")
+        ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access Denied: Requires 'hr.employees.override_conversion_rate' permission to manually override Conversion Rate.",
@@ -280,6 +290,7 @@ def create_employee(
     if raw_dh < 0:
         raise HTTPException(status_code=400, detail="Daily Working Hours cannot be negative")
 
+    round_cfg = get_company_round_off_settings(reg_db, company_id)
     auto_rate, _ = compute_auto_conversion_rate(
         wage_type=emp.wage_type,
         wage_rate=emp.wage_rate,
@@ -287,6 +298,7 @@ def create_employee(
         working_days_per_week=settings.working_days_per_week,
         reference_date=date.today(),
         off_weekdays=settings.off_weekdays,
+        round_off_mode=round_cfg["round_off_conversion_rate"],
     )
 
     payload = emp.model_dump()
@@ -306,6 +318,7 @@ def create_employee(
         submitted_pr=float(emp.permission_rate) if (pr_provided and emp.permission_rate is not None) else None,
         current_mode="auto",
         current_pr=auto_rate,
+        allow_editable_mode=(round_cfg["round_off_conversion_rate"] == "editable"),
     )
     payload["permission_rate_mode"] = mode_val
     payload["permission_rate"] = pr_val
@@ -571,6 +584,7 @@ def get_employee_full_report(
         is_perm_rejected = raw_perm_total > 0 and approved_perm_total <= 0.001
         display_perm_hrs = round(min(raw_perm_total, elig_cap) if (is_perm_rejected and elig_cap > 0) else (rejected_perm_total if is_perm_rejected else eff_approved_perm), 2)
 
+        round_cfg_rep = get_company_round_off_settings(reg_db, company_id)
         resolved = resolve_attendance_day_financials(
             emp=emp,
             att_date=att_d,
@@ -582,6 +596,7 @@ def get_employee_full_report(
             is_holiday=is_hol,
             settings=settings,
             is_permission_rejected=is_perm_rejected,
+            conversion_round_mode=round_cfg_rep["round_off_conversion_rate"],
         )
 
         gross_daily_sal = round(float(resolved["calculated_daily_salary"]), 2)
@@ -970,6 +985,7 @@ def update_employee(
         if "daily_working_hours" in update_data
         else (emp.daily_working_hours if emp.daily_working_hours is not None else settings.std_hours_per_day)
     )
+    round_cfg = get_company_round_off_settings(reg_db, company_id)
     auto_rate, _ = compute_auto_conversion_rate(
         wage_type=eff_wt,
         wage_rate=eff_wr,
@@ -977,6 +993,7 @@ def update_employee(
         working_days_per_week=settings.working_days_per_week,
         reference_date=date.today(),
         off_weekdays=settings.off_weekdays,
+        round_off_mode=round_cfg["round_off_conversion_rate"],
     )
 
     old_mode = (emp.permission_rate_mode or "auto").strip().lower()
@@ -997,6 +1014,7 @@ def update_employee(
         submitted_pr=submitted_pr,
         current_mode=old_mode,
         current_pr=old_pr,
+        allow_editable_mode=(round_cfg["round_off_conversion_rate"] == "editable"),
     )
 
     for key, value in update_data.items():
@@ -1206,6 +1224,7 @@ def get_daily_attendance_summary(
         for u in reg_db.query(models.User).filter(models.User.id.in_(adj_user_ids)).all():
             user_names[u.id] = u.username
 
+    round_cfg_att = get_company_round_off_settings(reg_db, company.id)
     results = []
     for emp in emps:
         att = att_by_emp.get(emp.id)
@@ -1223,6 +1242,7 @@ def get_daily_attendance_summary(
             salary_adjustment=adj,
             is_holiday=is_hol,
             settings=settings,
+            conversion_round_mode=round_cfg_att["round_off_conversion_rate"],
         )
         results.append({
             "attendance_id": att.id if att else None,
@@ -1345,6 +1365,7 @@ def create_attendance(
 
     _, hol_dates = _get_holiday_dates_for_company(reg_db, company, current_user, target_d.isoformat(), target_d.isoformat())
     is_hol = target_d in hol_dates
+    round_cfg_rec = get_company_round_off_settings(reg_db, company_id)
     comp = calculate_daily_attendance_compensation(
         emp=emp,
         att_date=target_d,
@@ -1354,6 +1375,7 @@ def create_attendance(
         salary_adjustment=raw_adj,
         is_holiday=is_hol,
         settings=settings,
+        conversion_round_mode=round_cfg_rec["round_off_conversion_rate"],
     )
 
     if existing:
@@ -1629,6 +1651,7 @@ def _build_company_payroll_previews(
         )
 
         rejected_att_ids = _get_rejected_attendance_ids(db, [a.id for a in attendances if a.id is not None])
+        round_cfg = get_company_round_off_settings(reg_db, company_id)
         calc = calculate_employee_period_payroll(
             emp=emp,
             from_date=d_from,
@@ -1642,6 +1665,7 @@ def _build_company_payroll_previews(
             advance_deduction_rows=deduction_rows,
             payment_rows=payment_rows,
             rejected_attendance_ids=rejected_att_ids,
+            round_settings=round_cfg,
         )
         calc["link_wage_record_ids"] = [
             w.id for w in (job_work_rows + advance_rows + deduction_rows + payment_rows) if w.id is not None
@@ -2243,6 +2267,7 @@ def record_payroll_payment(
     company: models.Company = Depends(get_current_company),
     current_user: models.User = Depends(require_permission("hr.payroll", "disburse")),
     db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
 ):
     _ensure_payroll_payment_columns(db)
     p = db.query(models.Payroll).filter(
@@ -2311,6 +2336,7 @@ def record_payroll_payment(
             raise HTTPException(status_code=400, detail="Invalid Permission Deduction amount.")
         p.permission_deduction = round(float(req.permission_deduction), 2)
     perm_ded = float(p.permission_deduction or 0.0)
+    round_cfg_pay = get_company_round_off_settings(reg_db, company.id)
     net_sal, total_deductions, balance, new_status = resolve_payroll_payment_settlement(
         gross=gross,
         perm_ded=perm_ded,
@@ -2318,6 +2344,7 @@ def record_payroll_payment(
         adv_ded=adv_ded,
         paid_amt=paid_amt,
         net_salary_override=getattr(req, "net_salary", None),
+        final_net_round_mode=round_cfg_pay["round_off_final_net_salary"],
     )
 
     p.advance_deduction = round(adv_ded, 2)

@@ -177,6 +177,8 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
   final _transporterCtrl = TextEditingController();
 
   // G. Payment Details
+  double? _manualGrandTotal;
+  final _manualGrandTotalCtrl = TextEditingController();
   double _previousPaid = 0.0;
   double _previousDiscount = 0.0;
   double _originalLinkedGrandTotal = 0.0;
@@ -756,6 +758,11 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
     _lrCtrl.text = (inv['lr_no'] ?? '').toString();
     _transporterCtrl.text = (inv['transporter'] ?? '').toString();
 
+    final savedGrand = (inv['grand_total'] as num?)?.toDouble();
+    if (FormatService.purchaseTotalRoundOff == 'editable' && savedGrand != null) {
+      _manualGrandTotal = savedGrand;
+      _manualGrandTotalCtrl.text = savedGrand.toStringAsFixed(savedGrand == savedGrand.roundToDouble() ? 0 : 2);
+    }
     _previousPaid = (inv['previous_paid'] as num?)?.toDouble() ?? 0.0;
     final pVal = (inv['paid_amount'] as num?)?.toDouble() ?? 0.0;
     final dVal = (inv['discount'] as num?)?.toDouble() ?? 0.0;
@@ -971,6 +978,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
       itemIgst: itemIgst,
       freightGstRate: maxItemGstRate,
       isInterState: isInter,
+      manualGrandTotal: FormatService.purchaseTotalRoundOff == 'editable' ? _manualGrandTotal : null,
     );
   }
 
@@ -2424,6 +2432,28 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                               ),
                             ],
                           ),
+                          if (FormatService.purchaseTotalRoundOff == 'editable') ...[
+                            const SizedBox(height: 8),
+                            TextFormField(
+                              key: const Key('pinv_grand_total_editable'),
+                              controller: _manualGrandTotalCtrl,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              decoration: InputDecoration(
+                                labelText: 'Override Grand Total (Editable)',
+                                prefixText: '${FormatService.currencySymbol} ',
+                                border: const OutlineInputBorder(),
+                                isDense: true,
+                                helperText: 'Leave blank for auto (${FormatService.currencySymbol}${(summary['raw_total'] ?? summary['grand_total'] ?? 0).toStringAsFixed(2)})',
+                              ),
+                              onChanged: (v) {
+                                setState(() {
+                                  final t = v.trim();
+                                  _manualGrandTotal = t.isEmpty ? null : double.tryParse(t);
+                                  _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                                });
+                              },
+                            ),
+                          ],
                         ],
                       ),
                     ),

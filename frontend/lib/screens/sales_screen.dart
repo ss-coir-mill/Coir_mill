@@ -1680,7 +1680,7 @@ class _SalesInvoicesTabState extends State<SalesInvoicesTab> {
                                 fontWeight: FontWeight.bold, fontSize: 15),
                           ),
                           Text(
-                            '${FormatService.currencySymbol}${origGrandTotal.toStringAsFixed(0)}',
+                            '${FormatService.currencySymbol}${origGrandTotal.toStringAsFixed(origGrandTotal == origGrandTotal.roundToDouble() ? 0 : 2)}',
                             style: TextStyle(
                               fontWeight: FontWeight.bold,
                               fontSize: 17,

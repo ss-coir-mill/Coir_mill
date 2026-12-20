@@ -310,7 +310,7 @@ class _EmployeeReportTabState extends State<EmployeeReportTab> {
               pw.TableHelper.fromTextArray(
                 headerStyle: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold),
                 cellStyle: const pw.TextStyle(fontSize: 8.5),
-                headers: const ['Date', 'Job Type', 'Qty x Rate', 'Workers', 'Employee Share'],
+                headers: const ['Date', 'Job Work Type', 'Qty x Rate', 'Workers', 'Employee Share'],
                 data: jobWorks
                     .map((j) => [
                           '${j['date'] ?? ''}',

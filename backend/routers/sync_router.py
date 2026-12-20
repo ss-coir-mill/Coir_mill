@@ -48,6 +48,7 @@ SYNC_TABLES = [
     'job_work_entries',
     'transactions',
     'inventory_ledger',
+    'stock_adjustments',
     'expenses',
     'expense_cost_items',
     'expense_attachments',
@@ -1709,6 +1710,82 @@ def db_delete(
                     module_names=("HR", "Payroll", "HR & Payroll"),
                     source_txn_types=("EMPLOYEE_ADVANCE",),
                 )
+        elif table.lower() == "gst_invoices" and where and id_rows:
+            gi_ids = [int(r[0]) for r in id_rows if r and r[0]]
+            if gi_ids:
+                affected_sale_ids = [
+                    int(r[0])
+                    for r in db.query(models.GstInvoice.sale_id)
+                    .filter(models.GstInvoice.id.in_(gi_ids), models.GstInvoice.sale_id.isnot(None))
+                    .all()
+                    if r[0]
+                ]
+                linked_pays = db.query(models.InvoicePayment).filter(
+                    models.InvoicePayment.invoice_type == "gst_invoice",
+                    models.InvoicePayment.invoice_id.in_(gi_ids),
+                ).all()
+                tx_ids_to_del = {int(p.ledger_transaction_id) for p in linked_pays if p.ledger_transaction_id}
+                for p in linked_pays:
+                    db.delete(p)
+                from services.ledger_cascade_service import delete_linked_ledger_transactions
+                delete_linked_ledger_transactions(
+                    db,
+                    company_id,
+                    source_modules=("GST_INVOICE", "SALES"),
+                    record_ids=gi_ids,
+                    module_names=("Sales",),
+                )
+                if tx_ids_to_del:
+                    for tx_obj in db.query(models.Transaction).filter(models.Transaction.id.in_(list(tx_ids_to_del))).all():
+                        if tx_obj.payment_account:
+                            old_accounts.append((tx_obj.payment_account, tx_obj.company_id or company_id))
+                        db.delete(tx_obj)
+                db.query(models.GstInvoiceItem).filter(models.GstInvoiceItem.invoice_id.in_(gi_ids)).delete(synchronize_session=False)
+                res = db.execute(text(sql), params)
+                sql = ""
+                db.flush()
+                if affected_sale_ids:
+                    from services.invoice_payment_service import _sync_sale_order_from_gst_invoices
+                    for sid in set(affected_sale_ids):
+                        _sync_sale_order_from_gst_invoices(db, sid, company_id)
+        elif table.lower() == "purchase_invoices" and where and id_rows:
+            pi_ids = [int(r[0]) for r in id_rows if r and r[0]]
+            if pi_ids:
+                affected_po_ids = [
+                    int(r[0])
+                    for r in db.query(models.PurchaseInvoice.purchase_id)
+                    .filter(models.PurchaseInvoice.id.in_(pi_ids), models.PurchaseInvoice.purchase_id.isnot(None))
+                    .all()
+                    if r[0]
+                ]
+                linked_pays = db.query(models.InvoicePayment).filter(
+                    models.InvoicePayment.invoice_type == "purchase_invoice",
+                    models.InvoicePayment.invoice_id.in_(pi_ids),
+                ).all()
+                tx_ids_to_del = {int(p.ledger_transaction_id) for p in linked_pays if p.ledger_transaction_id}
+                for p in linked_pays:
+                    db.delete(p)
+                from services.ledger_cascade_service import delete_linked_ledger_transactions
+                delete_linked_ledger_transactions(
+                    db,
+                    company_id,
+                    source_modules=("PURCHASE_INVOICE", "PURCHASE"),
+                    record_ids=pi_ids,
+                    module_names=("Purchases", "Purchase"),
+                )
+                if tx_ids_to_del:
+                    for tx_obj in db.query(models.Transaction).filter(models.Transaction.id.in_(list(tx_ids_to_del))).all():
+                        if tx_obj.payment_account:
+                            old_accounts.append((tx_obj.payment_account, tx_obj.company_id or company_id))
+                        db.delete(tx_obj)
+                db.query(models.PurchaseInvoiceItem).filter(models.PurchaseInvoiceItem.purchase_invoice_id.in_(pi_ids)).delete(synchronize_session=False)
+                res = db.execute(text(sql), params)
+                sql = ""
+                db.flush()
+                if affected_po_ids:
+                    from services.invoice_payment_service import _sync_purchase_order_from_invoices
+                    for poid in set(affected_po_ids):
+                        _sync_purchase_order_from_invoices(db, poid, company_id)
         if sql:
             res = db.execute(text(sql), params)
 
@@ -1736,8 +1813,8 @@ def db_delete(
 
         db.commit()
 
-        # Recalculate balances after transaction deletion
-        if table.lower() == "transactions":
+        # Recalculate balances after transaction or linked invoice deletion
+        if table.lower() in ("transactions", "gst_invoices", "purchase_invoices") and old_accounts:
             for acc_name, c_id in old_accounts:
                 _recalculate_account_balance_sync(db, c_id or company_id, acc_name, reg_db=reg_db)
 
@@ -1754,6 +1831,7 @@ _SYNC_INVENTORY_TABLES = {
     "invoices",
     "ratio_configs",
     "inventory_ledger",
+    "stock_adjustments",
     "products",
 }
 
@@ -1764,7 +1842,7 @@ def _collect_sync_inventory_targets_from_payload(table: str, data: dict) -> tupl
     fg_ids: set[int] = set()
     if t not in _SYNC_INVENTORY_TABLES or not data:
         return prod_ids, fg_ids
-    if t in ("raw_material_purchases", "invoice_items"):
+    if t in ("raw_material_purchases", "invoice_items", "stock_adjustments"):
         if data.get("product_id"):
             prod_ids.add(int(data["product_id"]))
     elif t == "product_entries":
@@ -1836,6 +1914,11 @@ def _collect_sync_inventory_targets_from_where(
             for r in rows:
                 if r and r[0] and "manual rm" in str(r[1] or "").lower():
                     prod_ids.add(int(r[0]))
+        elif t == "stock_adjustments":
+            rows = db.execute(text(f"SELECT product_id FROM stock_adjustments WHERE {converted_w}"), w_p).fetchall()
+            for r in rows:
+                if r and r[0]:
+                    prod_ids.add(int(r[0]))
         elif t == "products":
             rows = db.execute(text(f"SELECT id FROM products WHERE {converted_w}"), w_p).fetchall()
             for r in rows:
@@ -1876,9 +1959,8 @@ def _sync_inventory_after_sync_mutation(
     if not target_pids:
         return
 
-    skip_adj = t != "products"
     products = db.query(models.Product).filter(models.Product.id.in_(list(target_pids))).all()
     for p in products:
         eff_cid = getattr(p, "company_id", None) or company_id
-        sync_product_stock_from_sources(db, eff_cid, p, skip_if_manually_adjusted=skip_adj)
+        sync_product_stock_from_sources(db, eff_cid, p, skip_if_manually_adjusted=False)
 

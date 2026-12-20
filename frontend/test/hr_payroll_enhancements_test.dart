@@ -1280,20 +1280,20 @@ void main() {
     // Permission Deduction remains exact (not floored): 123.70
     expect(find.text('₹123.70'), findsOneWidget);
 
-    // Final Net Salary starts editable and ceiled to nearest ₹10: ceil10(2545.7 - 123.7 - 0 = 2422) = 2430
+    // Final Net Salary defaults to Editable mode (unrounded exact 2545.7 - 123.7 - 0 = 2422)
     final netFinder = find.byKey(const Key('payslip_final_net_salary_field'));
     expect(netFinder, findsOneWidget);
-    expect(tester.widget<TextField>(netFinder).controller?.text, '2430');
+    expect(tester.widget<TextField>(netFinder).controller?.text, '2422');
 
     // Total Advance Balance starts at ₹500
     expect(find.text('₹500'), findsOneWidget);
 
-    // Changing Advance Deduction auto-recalculates ceiling Final Net Salary (ceil10(2422 - 100) = 2330)
+    // Changing Advance Deduction auto-recalculates Final Net Salary (2422 - 100 = 2322)
     // AND updates Total Advance Balance live (500 - 100 = ₹400)
     await tester.ensureVisible(find.widgetWithText(TextField, 'Advance Deduction'));
     await tester.enterText(find.widgetWithText(TextField, 'Advance Deduction'), '100');
     await tester.pumpAndSettle();
-    expect(tester.widget<TextField>(netFinder).controller?.text, '2330');
+    expect(tester.widget<TextField>(netFinder).controller?.text, '2322');
     expect(find.text('₹400'), findsOneWidget);
 
     // Manually editing Final Net Salary updates Balance Due live and overrides auto-calc on save

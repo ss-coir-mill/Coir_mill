@@ -1,3 +1,5 @@
+import 'format_service.dart';
+
 class CalculationService {
   
   // ---------------------------------------------------------
@@ -119,6 +121,69 @@ class CalculationService {
     return working > 0 ? working : 1;
   }
 
+  static String normalizeRoundOffMode(String? raw, {String fallback = 'none'}) {
+    final v = (raw ?? '').trim().toLowerCase();
+    if (FormatService.allowedRoundOffModes.contains(v)) return v;
+    return FormatService.allowedRoundOffModes.contains(fallback) ? fallback : 'none';
+  }
+
+  /// Applies the configured Round-Off mode deterministically without float drift:
+  /// - `none` / `editable`: rounds half-up to [unroundedDecimals] (default 2 decimals).
+  /// - `normal`: standard half-up rounding to nearest whole ₹1.
+  /// - `ceiling`: round up toward +infinity to whole ₹1.
+  /// - `floor`: round down toward -infinity to whole ₹1.
+  /// - `nearest_5`: half-up to nearest ₹5 multiple.
+  /// - `nearest_10`: half-up to nearest ₹10 multiple.
+  /// - `nearest_5_then_10`: clean to 2 decimals -> half-up to nearest ₹5 -> half-up to nearest ₹10
+  ///   (deterministic ₹5 midpoint rounds away from zero to ₹10; e.g. 12.49->10, 12.50->15->20).
+  static double applyRoundOff(double value, String? mode, {int unroundedDecimals = 2}) {
+    if (!value.isFinite) return 0.0;
+    final m = normalizeRoundOffMode(mode);
+    final int cleaned4 = (double.parse(value.toStringAsFixed(4)) * 10000).round();
+    if (m == 'none' || m == 'editable') {
+      final int pow10 = unroundedDecimals <= 0 ? 1 : List.filled(unroundedDecimals, 10).reduce((a, b) => a * b);
+      final double res = ((value * pow10).isFinite ? double.parse(value.toStringAsFixed(unroundedDecimals)) : 0.0);
+      return res == 0.0 ? 0.0 : res;
+    }
+
+    int roundHalfUpStep4(int val4, int stepRupees) {
+      final int step4 = stepRupees * 10000;
+      final int absV = val4.abs();
+      final int q = (absV + (step4 ~/ 2)) ~/ step4;
+      final int out = q * step4;
+      return val4 < 0 ? -out : out;
+    }
+
+    int res4;
+    if (m == 'normal') {
+      res4 = roundHalfUpStep4(cleaned4, 1);
+    } else if (m == 'ceiling') {
+      const int step = 10000;
+      res4 = cleaned4 >= 0
+          ? ((cleaned4 + step - 1) ~/ step) * step
+          : -((-cleaned4 ~/ step) * step);
+    } else if (m == 'floor') {
+      const int step = 10000;
+      res4 = cleaned4 >= 0
+          ? (cleaned4 ~/ step) * step
+          : -(((-cleaned4 + step - 1) ~/ step) * step);
+    } else if (m == 'nearest_5') {
+      res4 = roundHalfUpStep4(cleaned4, 5);
+    } else if (m == 'nearest_10') {
+      res4 = roundHalfUpStep4(cleaned4, 10);
+    } else if (m == 'nearest_5_then_10') {
+      // Clean to 2 decimals first (`100` units in 10000-scale), then nearest 5, then nearest 10
+      final int absC = cleaned4.abs();
+      final int clean2 = ((absC + 50) ~/ 100) * 100 * (cleaned4 < 0 ? -1 : 1);
+      final int step5 = roundHalfUpStep4(clean2, 5);
+      res4 = roundHalfUpStep4(step5, 10);
+    } else {
+      return double.parse(value.toStringAsFixed(unroundedDecimals));
+    }
+    final double out = res4 / 10000.0;
+    return out == 0.0 ? 0.0 : out;
+  }
+
   /// Auto-calculates hourly Conversion Rate (Permission Rate) matching backend HR rules.
   static double computeAutoConversionRate({
     required String wageType,
@@ -127,6 +192,7 @@ class CalculationService {
     double workingDaysPerWeek = 6.0,
     DateTime? referenceDate,
     String? weeklyOffDaysStr,
+    String? roundOffMode,
   }) {
     final wt = wageType.trim().toLowerCase();
     final dh = dailyWorkingHours >= 0 ? dailyWorkingHours : 8.0;
@@ -152,7 +218,7 @@ class CalculationService {
     } else {
       raw = wageRate / dh;
     }
-    return raw.roundToDouble();
+    return applyRoundOff(raw, roundOffMode ?? FormatService.conversionRateRoundOff);
   }
 
   static double computeStandardHourlyRate({
@@ -575,6 +641,8 @@ class CalculationService {
     double gstRate = 0.0,
     double? freightGstRate,
     bool isInterState = false,
+    String? roundOffMode,
+    double? manualGrandTotal,
   }) {
     final normalized = normalizeFreightPaidBy(freightPaidBy, isSales: isSales);
     final bool chargesEnabled = normalized != 'None';
@@ -632,7 +700,13 @@ class CalculationService {
         : (deductCharges
             ? (subtotal + gstAmount - transportTotal).clamp(0.0, double.infinity)
             : (subtotal + gstAmount));
-    final double grandTotal = rawTotal.roundToDouble();
+    final String effMode = normalizeRoundOffMode(
+      roundOffMode ?? (isSales ? FormatService.salesTotalRoundOff : FormatService.purchaseTotalRoundOff),
+      fallback: 'normal',
+    );
+    final double grandTotal = (effMode == 'editable' && manualGrandTotal != null && manualGrandTotal.isFinite && manualGrandTotal >= 0)
+        ? roundStockQuantity(manualGrandTotal, decimals: 2)
+        : applyRoundOff(rawTotal, effMode);
     final double roundOff = roundStockQuantity(grandTotal - rawTotal, decimals: 2);
 
     return {
@@ -643,6 +717,7 @@ class CalculationService {
       'sgst': roundStockQuantity(sgst, decimals: 2),
       'igst': roundStockQuantity(igst, decimals: 2),
       'gst_amount': roundStockQuantity(gstAmount, decimals: 2),
+      'raw_total': roundStockQuantity(rawTotal, decimals: 2),
       'round_off': roundOff,
       'grand_total': grandTotal,
     };
@@ -667,6 +742,8 @@ class CalculationService {
     required double itemIgst,
     double freightGstRate = 0.0,
     bool isInterState = false,
+    String? roundOffMode,
+    double? manualGrandTotal,
   }) {
     return calculateInvoiceFreightSummary(
       isSales: false,
@@ -679,6 +756,8 @@ class CalculationService {
       itemIgst: itemIgst,
       freightGstRate: freightGstRate,
       isInterState: isInterState,
+      roundOffMode: roundOffMode,
+      manualGrandTotal: manualGrandTotal,
     );
   }
 
@@ -697,6 +776,8 @@ class CalculationService {
     double gstRate = 0.0,
     double? freightGstRate,
     bool isInterState = false,
+    String? roundOffMode,
+    double? manualGrandTotal,
   }) {
     return calculateInvoiceFreightSummary(
       isSales: true,
@@ -710,6 +791,8 @@ class CalculationService {
       gstRate: gstRate,
       freightGstRate: freightGstRate,
       isInterState: isInterState,
+      roundOffMode: roundOffMode,
+      manualGrandTotal: manualGrandTotal,
     );
   }
 

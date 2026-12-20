@@ -69,6 +69,7 @@ def inv_adjust_env():
             models.RawMaterialPurchase,
             models.ProductEntry,
             models.RatioConfig,
+            models.StockAdjustment,
             models.Product,
             models.ProductType,
             models.UserRole,
@@ -176,7 +177,7 @@ def inv_adjust_env():
         db.commit()
         db.refresh(ptype)
 
-        # Product A: 1 Primary (Crate) = 10 Secondary (Pack) -> conversion_factor = 0.1
+        # Product A: 1 Primary (Crate) = 10 Secondary (Pack) -> conversion_factor = 0.1, auto_convert=True
         prod_a = models.Product(
             company_id=9601,
             name="Coir Pack TenX",
@@ -184,9 +185,12 @@ def inv_adjust_env():
             primary_unit="Crate",
             secondary_unit="Pack",
             conversion_factor=0.1,
+            auto_convert=True,
+            opening_stock_primary=0.0,
+            opening_stock_secondary=0.0,
             stock_primary=0.0,
         )
-        # Product B: 1 Bag = 50 KG -> conversion_factor = 50.0
+        # Product B: 1 Bag = 50 KG -> conversion_factor = 50.0, auto_convert=True
         prod_b = models.Product(
             company_id=9601,
             name="Coir Pith Block",
@@ -194,9 +198,13 @@ def inv_adjust_env():
             primary_unit="KG",
             secondary_unit="Bag",
             conversion_factor=50.0,
+            auto_convert=True,
+            opening_stock_primary=100.0,
+            opening_stock_secondary=2.0,
             stock_primary=100.0,
+            stock_secondary=2.0,
         )
-        # Product C: Invalid conversion factor
+        # Product C: Invalid conversion factor with auto_convert=True
         prod_c = models.Product(
             company_id=9601,
             name="Broken Ratio Item",
@@ -204,6 +212,8 @@ def inv_adjust_env():
             primary_unit="KG",
             secondary_unit="Bag",
             conversion_factor=0.0,
+            auto_convert=True,
+            opening_stock_primary=10.0,
             stock_primary=10.0,
         )
         # Product D: Primary only (no secondary unit)
@@ -214,6 +224,8 @@ def inv_adjust_env():
             primary_unit="KG",
             secondary_unit=None,
             conversion_factor=1.0,
+            auto_convert=True,
+            opening_stock_primary=20.0,
             stock_primary=20.0,
         )
         db.add_all([prod_a, prod_b, prod_c, prod_d])
@@ -243,342 +255,174 @@ def inv_adjust_env():
         app.dependency_overrides.clear()
 
 
-def test_bidirectional_primary_and_secondary_adjustments(inv_adjust_env):
-    headers = inv_adjust_env["mgr_headers"]
-    db = inv_adjust_env["db"]
-    pid_a = inv_adjust_env["prod_a"]
-
-    # 1. Enter Primary = 5 (1 Primary = 10 Secondary => conversion_factor=0.1 -> Secondary=50)
-    res1 = client.post(
-        f"/inventory/products/{pid_a}/adjust-stock",
-        headers=headers,
-        json={
-            "new_stock_primary": 5,
-            "new_stock_secondary": 50,
-            "last_edited_unit": "primary",
-            "reason": "Opening Physical Count",
-            "idempotency_key": "test-key-1",
-        },
-    )
-    assert res1.status_code == 200, res1.text
-    body1 = res1.json()
-    assert body1["stock_primary"] == 5.0
-    assert body1["stock_secondary"] == 50.0
-    assert body1["diff"] == 5.0
-
-    # 2. Switch to Secondary = 30 -> Primary = 3
-    res2 = client.post(
-        f"/inventory/products/{pid_a}/adjust-stock",
-        headers=headers,
-        json={
-            "new_stock_primary": 3,
-            "new_stock_secondary": 30,
-            "last_edited_unit": "secondary",
-            "reason": "Cycle Count Shrinkage",
-            "idempotency_key": "test-key-2",
-        },
-    )
-    assert res2.status_code == 200, res2.text
-    body2 = res2.json()
-    assert body2["stock_primary"] == 3.0
-    assert body2["stock_secondary"] == 30.0
-    assert body2["diff"] == -2.0
-
-    # 3. Decimal secondary entry only (Secondary = 75 -> Primary = 7.5)
-    res3 = client.post(
-        f"/inventory/products/{pid_a}/adjust-stock",
-        headers=headers,
-        json={
-            "new_stock_secondary": 75,
-            "last_edited_unit": "secondary",
-            "reason": "Secondary-Only Count",
-            "idempotency_key": "test-key-3",
-        },
-    )
-    assert res3.status_code == 200, res3.text
-    body3 = res3.json()
-    assert body3["stock_primary"] == 7.5
-    assert body3["stock_secondary"] == 75.0
-    assert body3["diff"] == 4.5
-
-    # Verify audit trail preserves notes and both quantities
-    ledgers = (
-        db.query(models.InventoryLedger)
-        .filter(
-            models.InventoryLedger.item_id == pid_a,
-            models.InventoryLedger.source_module == "Inventory Adjustment",
-        )
-        .order_by(models.InventoryLedger.id.asc())
-        .all()
-    )
-    assert len(ledgers) == 3
-    assert "7.5 Crate / 75 Pack" in ledgers[-1].notes
-    assert ledgers[-1].transaction_type == "StockIn"
-
-
-def test_bag_kg_conversion_and_reports_sync(inv_adjust_env):
-    headers = inv_adjust_env["mgr_headers"]
-    pid_b = inv_adjust_env["prod_b"]
-
-    # 1 Bag = 50 KG. Secondary = 3.5 Bags -> Primary = 175 KG
-    res = client.post(
-        f"/inventory/products/{pid_b}/adjust-stock",
-        headers=headers,
-        json={
-            "new_stock_primary": 175,
-            "new_stock_secondary": 3.5,
-            "last_edited_unit": "secondary",
-            "reason": "Bag Audit",
-            "idempotency_key": "bag-key-1",
-        },
-    )
-    assert res.status_code == 200, res.text
-    assert res.json()["stock_primary"] == 175.0
-    assert res.json()["stock_secondary"] == 3.5
-    assert res.json()["diff"] == 75.0
-
-    # Verify product list and historical stock_at_date report reflect updated balance
-    prods_res = client.get("/inventory/products", headers=headers)
-    assert prods_res.status_code == 200
-    prod_b_row = next(p for p in prods_res.json() if p["id"] == pid_b)
-    assert prod_b_row["stock_primary"] == 175.0
-    assert prod_b_row["conversion_factor"] == 50.0
-
-    future_iso = (datetime.utcnow() + timedelta(days=1)).isoformat()
-    stock_date_res = client.get(f"/inventory/stock_at_date?target_date={future_iso}", headers=headers)
-    assert stock_date_res.status_code == 200
-    hist_b = next(p for p in stock_date_res.json() if p["id"] == pid_b)
-    assert hist_b["stock_primary"] == 175.0
-
-
-def test_zero_reconciliation_persists_across_auto_reconcile(inv_adjust_env):
-    headers = inv_adjust_env["mgr_headers"]
-    db = inv_adjust_env["db"]
-    pid_b = inv_adjust_env["prod_b"]
-
-    # Add a historical purchase so bill-computed stock > 0
-    pur = models.RawMaterialPurchase(
-        company_id=9601,
-        product_id=pid_b,
-        unit_type="Primary",
-        quantity_primary=100.0,
-        date=datetime.utcnow(),
-    )
-    db.add(pur)
-    db.commit()
-
-    # Explicitly reconcile Product B down to 0
-    res_zero = client.post(
-        f"/inventory/products/{pid_b}/adjust-stock",
-        headers=headers,
-        json={
-            "new_stock_primary": 0,
-            "new_stock_secondary": 0,
-            "last_edited_unit": "primary",
-            "reason": "Cleared Warehouse",
-            "idempotency_key": "zero-key-1",
-        },
-    )
-    assert res_zero.status_code == 200, res_zero.text
-    assert res_zero.json()["stock_primary"] == 0.0
-    assert res_zero.json()["stock_secondary"] == 0.0
-
-    # Normal screen-load auto-reconcile (force_from_bills=False) must NOT overwrite manual zero stock
-    rec_res = client.post("/inventory/stock/reconcile?force_from_bills=false", headers=headers)
-    assert rec_res.status_code == 200, rec_res.text
-    prod_b_rec = next(p for p in rec_res.json()["products"] if p["id"] == pid_b)
-    assert prod_b_rec["stock_primary"] == 0.0
-
-
-def test_validation_and_duplicate_prevention_and_rbac(inv_adjust_env):
+def test_stock_adjustments_auto_convert_on_signed_idempotent_and_rbac(inv_adjust_env):
+    """Covers positive/negative primary & secondary adjustments, Auto Convert ON, stock_at_date, direct overwrite block, idempotency, and RBAC."""
     headers = inv_adjust_env["mgr_headers"]
     viewer_headers = inv_adjust_env["viewer_headers"]
     db = inv_adjust_env["db"]
     pid_a = inv_adjust_env["prod_a"]
+    pid_b = inv_adjust_env["prod_b"]
     pid_c = inv_adjust_env["prod_c"]
     pid_d = inv_adjust_env["prod_d"]
 
-    # Inconsistent Primary & Secondary
-    res_bad_pair = client.post(
-        f"/inventory/products/{pid_a}/adjust-stock",
-        headers=headers,
-        json={"new_stock_primary": 5, "new_stock_secondary": 30, "reason": "Bad Math"},
-    )
-    assert res_bad_pair.status_code == 400
-    assert "do not match" in res_bad_pair.json()["detail"]
-
-    # Negative Primary or Secondary
-    res_neg_p = client.post(
-        f"/inventory/products/{pid_a}/adjust-stock",
-        headers=headers,
-        json={"new_stock_primary": -1, "reason": "Neg"},
-    )
-    assert res_neg_p.status_code == 400
-    assert "negative" in res_neg_p.json()["detail"].lower()
-
-    res_neg_s = client.post(
-        f"/inventory/products/{pid_a}/adjust-stock",
-        headers=headers,
-        json={"new_stock_secondary": -2.5, "reason": "Neg Sec"},
-    )
-    assert res_neg_s.status_code == 400
-
-    # Invalid conversion ratio (conversion_factor <= 0)
-    res_bad_conv = client.post(
-        f"/inventory/products/{pid_c}/adjust-stock",
-        headers=headers,
-        json={"new_stock_primary": 10, "new_stock_secondary": 10, "reason": "Broken Conv"},
-    )
-    assert res_bad_conv.status_code == 400
-    assert "conversion ratio" in res_bad_conv.json()["detail"].lower()
-
-    # Primary-only product succeeds cleanly
-    res_single = client.post(
-        f"/inventory/products/{pid_d}/adjust-stock",
-        headers=headers,
-        json={"new_stock_primary": 42.5, "reason": "Primary Only Count"},
-    )
-    assert res_single.status_code == 200
-    assert res_single.json()["stock_primary"] == 42.5
-    assert res_single.json()["stock_secondary"] is None
-
-    # Idempotency prevents duplicate adjustment entries
-    before_count = (
-        db.query(models.InventoryLedger)
-        .filter(
-            models.InventoryLedger.item_id == pid_a,
-            models.InventoryLedger.source_module == "Inventory Adjustment",
-        )
-        .count()
-    )
-    r_dup1 = client.post(
-        f"/inventory/products/{pid_a}/adjust-stock",
+    # 1. Auto Convert ON (prod_a: 1 Crate = 10 Pack -> conversion_factor=0.1): +5 Crate -> +50 Pack
+    res1 = client.post(
+        f"/inventory/products/{pid_a}/stock-adjustments",
         headers=headers,
         json={
-            "new_stock_primary": 8,
-            "new_stock_secondary": 80,
+            "adjustment_primary": 5,
+            "adjustment_secondary": 50,
+            "last_edited_unit": "primary",
+            "reason": "Opening Physical Count",
+            "adjustment_date": "2026-12-01",
+            "idempotency_key": "test-key-1",
+        },
+    )
+    assert res1.status_code == 200, res1.text
+    b1 = res1.json()
+    assert b1["stock_primary"] == pytest.approx(5.0)
+    assert b1["stock_secondary"] == pytest.approx(50.0)
+    assert b1["adjustment"]["previous_stock_primary"] == pytest.approx(0.0)
+    assert b1["adjustment"]["new_stock_primary"] == pytest.approx(5.0)
+
+    # 2. Negative Secondary Adjustment (Auto Convert ON): -20 Pack -> -2 Crate -> 3 Crate / 30 Pack
+    res2 = client.post(
+        f"/inventory/products/{pid_a}/stock-adjustments",
+        headers=headers,
+        json={
+            "adjustment_secondary": -20,
+            "last_edited_unit": "secondary",
+            "reason": "Cycle Count Shrinkage",
+            "adjustment_date": "2026-12-02",
+            "idempotency_key": "test-key-2",
+        },
+    )
+    assert res2.status_code == 200, res2.text
+    b2 = res2.json()
+    assert b2["stock_primary"] == pytest.approx(3.0)
+    assert b2["stock_secondary"] == pytest.approx(30.0)
+    assert b2["adjustment"]["adjustment_primary"] == pytest.approx(-2.0)
+
+    # 3. Direct Current Stock overwrite is strictly rejected (400), while editable Opening Stock updates cleanly
+    res_block_cur = client.post(
+        f"/inventory/products/{pid_a}/adjust-stock",
+        headers=headers,
+        json={"new_stock_primary": 999, "reason": "Direct overwrite attempt"},
+    )
+    assert res_block_cur.status_code == 400
+    res_open_edit = client.post(
+        f"/inventory/products/{pid_a}/stock-adjustments",
+        headers=headers,
+        json={"opening_stock_primary": 1.0, "reason": "Editable opening update"},
+    )
+    assert res_open_edit.status_code == 200, res_open_edit.text
+    assert res_open_edit.json()["opening_stock_primary"] == pytest.approx(1.0)
+    assert res_open_edit.json()["stock_primary"] == pytest.approx(4.0)
+    # Restore opening back to 0.0 so subsequent stock assertions remain exact
+    assert client.post(
+        f"/inventory/products/{pid_a}/stock-adjustments",
+        headers=headers,
+        json={"opening_stock_primary": 0.0, "reason": "Restore opening"},
+    ).status_code == 200
+
+    # 4. Inconsistent Primary & Secondary with Auto Convert ON rejected (400)
+    res_bad_pair = client.post(
+        f"/inventory/products/{pid_a}/stock-adjustments",
+        headers=headers,
+        json={"adjustment_primary": 5, "adjustment_secondary": 30, "reason": "Bad Math"},
+    )
+    assert res_bad_pair.status_code == 400
+
+    # 5. Zero delta and empty reason rejected
+    assert client.post(
+        f"/inventory/products/{pid_a}/stock-adjustments",
+        headers=headers,
+        json={"adjustment_primary": 0, "adjustment_secondary": 0, "reason": "No op"},
+    ).status_code == 400
+    assert client.post(
+        f"/inventory/products/{pid_a}/stock-adjustments",
+        headers=headers,
+        json={"adjustment_primary": 1, "reason": "   "},
+    ).status_code == 400
+
+    # 6. Invalid conversion ratio (conversion_factor <= 0) with Auto Convert ON rejected
+    res_bad_conv = client.post(
+        f"/inventory/products/{pid_c}/stock-adjustments",
+        headers=headers,
+        json={"adjustment_primary": 10, "reason": "Broken Conv"},
+    )
+    assert res_bad_conv.status_code == 400
+
+    # 7. Single-unit product positive & negative adjustment (opening=20 -> +22.5 -> 42.5)
+    res_single = client.post(
+        f"/inventory/products/{pid_d}/stock-adjustments",
+        headers=headers,
+        json={"adjustment_primary": 22.5, "reason": "Primary Only Add"},
+    )
+    assert res_single.status_code == 200, res_single.text
+    assert res_single.json()["stock_primary"] == pytest.approx(42.5)
+    assert res_single.json()["stock_secondary"] is None
+
+    # 8. Idempotency prevents duplicate adjustment entries
+    before_count = db.query(models.StockAdjustment).filter(models.StockAdjustment.product_id == pid_b).count()
+    r_dup1 = client.post(
+        f"/inventory/products/{pid_b}/stock-adjustments",
+        headers=headers,
+        json={
+            "adjustment_primary": 100,
+            "adjustment_secondary": 2,
             "last_edited_unit": "primary",
             "reason": "Idempotency Check",
-            "idempotency_key": "idem-unique-8",
+            "idempotency_key": "idem-unique-b-1",
         },
     )
     r_dup2 = client.post(
-        f"/inventory/products/{pid_a}/adjust-stock",
+        f"/inventory/products/{pid_b}/stock-adjustments",
         headers=headers,
         json={
-            "new_stock_primary": 8,
-            "new_stock_secondary": 80,
+            "adjustment_primary": 100,
+            "adjustment_secondary": 2,
             "last_edited_unit": "primary",
             "reason": "Idempotency Check",
-            "idempotency_key": "idem-unique-8",
+            "idempotency_key": "idem-unique-b-1",
         },
     )
     assert r_dup1.status_code == 200 and r_dup1.json()["duplicate_prevented"] is False
     assert r_dup2.status_code == 200 and r_dup2.json()["duplicate_prevented"] is True
-
-    after_count = (
-        db.query(models.InventoryLedger)
-        .filter(
-            models.InventoryLedger.item_id == pid_a,
-            models.InventoryLedger.source_module == "Inventory Adjustment",
-        )
-        .count()
-    )
+    assert r_dup1.json()["stock_primary"] == pytest.approx(200.0)
+    assert r_dup2.json()["stock_primary"] == pytest.approx(200.0)
+    after_count = db.query(models.StockAdjustment).filter(models.StockAdjustment.product_id == pid_b).count()
     assert after_count == before_count + 1
 
-    # Unauthorized viewer receives 403
-    res_forbidden = client.post(
-        f"/inventory/products/{pid_a}/adjust-stock",
+    # 9. Reports & stock_at_date reflect adjustments accurately
+    future_iso = (datetime.utcnow() + timedelta(days=1)).isoformat()
+    stock_date_res = client.get(f"/inventory/stock_at_date?target_date={future_iso}", headers=headers)
+    assert stock_date_res.status_code == 200
+    hist_a = next(p for p in stock_date_res.json() if p["id"] == pid_a)
+    assert hist_a["stock_primary"] == pytest.approx(3.0)
+    assert hist_a["stock_secondary"] == pytest.approx(30.0)
+
+    # 10. Unauthorized viewer receives 403 on write, 200 on read
+    assert client.post(
+        f"/inventory/products/{pid_a}/stock-adjustments",
         headers=viewer_headers,
-        json={"new_stock_primary": 1, "new_stock_secondary": 10},
-    )
-    assert res_forbidden.status_code == 403
+        json={"adjustment_primary": 1, "reason": "Unauthorized"},
+    ).status_code == 403
+    assert client.get(f"/inventory/products/{pid_a}/stock-adjustments", headers=viewer_headers).status_code == 200
 
 
-def test_opening_stock_primary_secondary_and_reconcile(inv_adjust_env):
-    headers = inv_adjust_env["mgr_headers"]
-    db = inv_adjust_env["db"]
-    pid_d = inv_adjust_env["prod_d"]
-
-    # Create a product with auto_convert=False, secondary unit Bags, initial stock 10 KG
-    prod = models.Product(
-        company_id=9601,
-        name="Opening Manual Coir",
-        primary_unit="KG",
-        secondary_unit="Bags",
-        conversion_factor=30.0,
-        auto_convert=False,
-        stock_primary=10.0,
-        stock_secondary=1.0,
-        opening_stock_primary=0.0,
-        opening_stock_secondary=0.0,
-    )
-    db.add(prod)
-    db.commit()
-    db.refresh(prod)
-
-    # Set opening stock (100 KG / 4 Bags) and current stock (110 KG / 5 Bags) independently
-    res = client.post(
-        f"/inventory/products/{prod.id}/adjust-stock",
-        headers=headers,
-        json={
-            "opening_stock_primary": 100.0,
-            "opening_stock_secondary": 4.0,
-            "new_stock_primary": 110.0,
-            "new_stock_secondary": 5.0,
-            "allow_independent_secondary": True,
-            "reason": "Opening Stock Setup",
-            "idempotency_key": "open-manual-1",
-        },
-    )
-    assert res.status_code == 200, res.text
-    body = res.json()
-    assert body["opening_stock_primary"] == 100.0
-    assert body["opening_stock_secondary"] == 4.0
-    assert body["stock_primary"] == 110.0
-    assert body["stock_secondary"] == 5.0
-
-    # Add a 25 KG purchase and run force_from_bills reconcile -> 100 opening + 25 purchase = 125 KG!
-    pur = models.RawMaterialPurchase(
-        company_id=9601,
-        product_id=prod.id,
-        unit_type="KG",
-        quantity_primary=25.0,
-        date=datetime.utcnow(),
-    )
-    db.add(pur)
-    db.commit()
-    rec = client.post("/inventory/stock/reconcile?force_from_bills=true", headers=headers)
-    assert rec.status_code == 200, rec.text
-    matched = next(p for p in rec.json()["products"] if p["id"] == prod.id)
-    assert matched["stock_primary"] == 125.0
-
-    # Single-unit product opening_stock_primary without new_stock_primary shifts current stock by delta
-    res_shift = client.post(
-        f"/inventory/products/{pid_d}/adjust-stock",
-        headers=headers,
-        json={
-            "opening_stock_primary": 15.0,
-            "reason": "Opening Only Delta",
-            "idempotency_key": "open-delta-1",
-        },
-    )
-    assert res_shift.status_code == 200, res_shift.text
-    # Reconcile set pid_d (0 opening, 0 bills) to 0.0; setting opening_stock_primary=15 shifts pid_d to 15.0
-    assert res_shift.json()["opening_stock_primary"] == 15.0
-    assert res_shift.json()["stock_primary"] == 15.0
-
-
-def test_auto_current_stock_opening_plus_purchases_plus_production_minus_sales(inv_adjust_env):
+def test_brown_fiber_independent_units_legacy_lock_bypass_and_reversal_edit(inv_adjust_env):
+    """Exact Section 7 Brown Fiber test case + Auto Convert OFF (4 examples) + reverse/correct + multi-company isolation."""
     headers = inv_adjust_env["mgr_headers"]
     db = inv_adjust_env["db"]
 
-    # Ensure manager role has purchase, production, and sales permissions for end-to-end auto stock verification
     mgr_role = db.query(models.Role).filter(models.Role.code == "INV_ADJ_MGR").first()
     _grant_role_permissions(
         db,
         mgr_role.id,
         [
+            "inventory.items.manage",
+            "inventory.movements.view",
             "purchases.orders.view",
             "purchases.orders.create",
             "purchases.orders.edit",
@@ -592,7 +436,256 @@ def test_auto_current_stock_opening_plus_purchases_plus_production_minus_sales(i
             "sales.invoices.create",
             "sales.invoices.edit",
             "sales.invoices.cancel",
+        ],
+    )
+    invalidate_permissions_cache()
+
+    ptype = db.query(models.ProductType).filter(models.ProductType.company_id == 9601).first()
+    brown = models.Product(
+        company_id=9601,
+        name="Brown Fiber Verification",
+        type_id=ptype.id,
+        primary_unit="KG",
+        secondary_unit="Bundles",
+        conversion_factor=35.0,
+        auto_convert=False,
+        opening_stock_primary=4500.0,
+        opening_stock_secondary=118.0,
+        stock_primary=4500.0,  # Stale overwritten current stock
+        stock_secondary=236.0,  # Stale overwritten current stock
+    )
+    emp = models.Employee(
+        company_id=9601, name="Fiber Operator", designation="Op", wage_type="Daily", wage_rate=500.0
+    )
+    cli = models.Client(company_id=9601, company_name="Fiber Buyer", phone="9111111111")
+    # Second isolated company with its own Brown Fiber product
+    comp2 = models.Company(id=9602, name="Second Coir Mill", organization_id=9501, status="Active", is_active=True)
+    brown_c2 = models.Product(
+        company_id=9602,
+        name="Brown Fiber Comp 2",
+        type_id=ptype.id,
+        primary_unit="KG",
+        secondary_unit="Bundles",
+        conversion_factor=35.0,
+        auto_convert=False,
+        opening_stock_primary=50.0,
+        opening_stock_secondary=5.0,
+        stock_primary=50.0,
+        stock_secondary=5.0,
+    )
+    db.add_all([brown, emp, cli, comp2, brown_c2])
+    db.flush()
+
+    # Historical Ledger Entry #134 style lock (must NOT override new calculation!)
+    db.add(models.InventoryLedger(
+        company_id=9601,
+        date="2026-12-18",
+        item_id=brown.id,
+        item_type="Product",
+        transaction_type="StockIn",
+        quantity=10497.5,
+        source_module="Inventory Adjustment",
+        source_record_id=brown.id,
+        notes="Stock Adjustment: Physical Stock Reconciliation (4500 KG / 236 Bundles)",
+        created_at="2026-12-18T10:00:00",
+    ))
+
+    # Recorded Production: 6,300 KG / 180 Bundles
+    db.add(models.ProductEntry(
+        company_id=9601,
+        product_id=brown.id,
+        quantity_entered=180.0,
+        unit_type="Secondary",
+        quantity_primary_produced=6300.0,
+        handled_by_employee_id=emp.id,
+        date=datetime(2026, 12, 10),
+    ))
+    # Recorded Sales: 11,892.5 KG / 327 Bundles
+    inv = models.Invoice(
+        company_id=9601,
+        client_id=cli.id,
+        date=datetime(2026, 12, 13),
+        total_amount=100000.0,
+        payment_status="Paid",
+    )
+    db.add(inv)
+    db.flush()
+    db.add(models.InvoiceItem(
+        company_id=9601,
+        invoice_id=inv.id,
+        product_id=brown.id,
+        quantity=11892.5,
+        unit_type="KG",
+        price_per_unit=10.0,
+        amount=118925.0,
+        secondary_unit="Bundles",
+        secondary_quantity=327.0,
+    ))
+    db.commit()
+
+    # 1. Before adjustment: GET /products and /stock-breakdown show -1,092.5 KG / -29 Bundles (Opening Stock untouched)
+    bd_before = client.get(f"/inventory/products/{brown.id}/stock-breakdown", headers=headers)
+    assert bd_before.status_code == 200, bd_before.text
+    bdj = bd_before.json()
+    assert bdj["opening_stock_primary"] == pytest.approx(4500.0)
+    assert bdj["opening_stock_secondary"] == pytest.approx(118.0)
+    assert bdj["production_primary"] == pytest.approx(6300.0)
+    assert bdj["production_secondary"] == pytest.approx(180.0)
+    assert bdj["sales_primary"] == pytest.approx(11892.5)
+    assert bdj["sales_secondary"] == pytest.approx(327.0)
+    assert bdj["computed_stock_primary"] == pytest.approx(-1092.5)
+    assert bdj["computed_stock_secondary"] == pytest.approx(-29.0)
+
+    # 2. Apply Stock Adjustment: Primary +1,100 KG, Secondary +30 Bundles -> Expected: 7.5 KG / 1 Bundle
+    adj_res = client.post(
+        f"/inventory/products/{brown.id}/stock-adjustments",
+        headers=headers,
+        json={
+            "adjustment_primary": 1100.0,
+            "adjustment_secondary": 30.0,
+            "reason": "Opening reconciliation adjustment",
+            "adjustment_date": "2026-12-19",
+            "idempotency_key": "brown-fiber-adj-1",
+        },
+    )
+    assert adj_res.status_code == 200, adj_res.text
+    aj = adj_res.json()
+    assert aj["stock_primary"] == pytest.approx(7.5)
+    assert aj["stock_secondary"] == pytest.approx(1.0)
+    assert aj["opening_stock_primary"] == pytest.approx(4500.0)
+    assert aj["opening_stock_secondary"] == pytest.approx(118.0)
+    assert aj["adjustment"]["previous_stock_primary"] == pytest.approx(-1092.5)
+    assert aj["adjustment"]["previous_stock_secondary"] == pytest.approx(-29.0)
+    assert aj["adjustment"]["new_stock_primary"] == pytest.approx(7.5)
+    assert aj["adjustment"]["new_stock_secondary"] == pytest.approx(1.0)
+    adj1_id = aj["adjustment"]["id"]
+
+    # 3. Auto Convert OFF independence: Primary-only (+10 KG, 0 Bundles) -> 17.5 KG / 1 Bundle
+    res_pri_only = client.post(
+        f"/inventory/products/{brown.id}/stock-adjustments",
+        headers=headers,
+        json={
+            "adjustment_primary": 10.0,
+            "adjustment_secondary": 0.0,
+            "reason": "Primary only add",
+            "adjustment_date": "2026-12-19",
+        },
+    )
+    assert res_pri_only.status_code == 200
+    assert res_pri_only.json()["stock_primary"] == pytest.approx(17.5)
+    assert res_pri_only.json()["stock_secondary"] == pytest.approx(1.0)
+
+    # 4. Secondary-only (0 KG, +1 Bundle) -> 17.5 KG / 2 Bundles
+    res_sec_only = client.post(
+        f"/inventory/products/{brown.id}/stock-adjustments",
+        headers=headers,
+        json={
+            "adjustment_primary": 0.0,
+            "adjustment_secondary": 1.0,
+            "reason": "Secondary only add",
+            "adjustment_date": "2026-12-19",
+        },
+    )
+    assert res_sec_only.status_code == 200
+    assert res_sec_only.json()["stock_primary"] == pytest.approx(17.5)
+    assert res_sec_only.json()["stock_secondary"] == pytest.approx(2.0)
+    adj_sec_id = res_sec_only.json()["adjustment"]["id"]
+
+    # 5. Negative Primary & Secondary adjustment (-5 KG, -1 Bundle) -> 12.5 KG / 1 Bundle
+    res_neg = client.post(
+        f"/inventory/products/{brown.id}/stock-adjustments",
+        headers=headers,
+        json={
+            "adjustment_primary": -5.0,
+            "adjustment_secondary": -1.0,
+            "reason": "Damaged fiber removal",
+            "adjustment_date": "2026-12-19",
+        },
+    )
+    assert res_neg.status_code == 200
+    assert res_neg.json()["stock_primary"] == pytest.approx(12.5)
+    assert res_neg.json()["stock_secondary"] == pytest.approx(1.0)
+
+    # 6. Reverse Secondary-only adjustment (removes +1 Bundle -> 12.5 KG / 0 Bundles), keeping audit row
+    rev_res = client.post(
+        f"/inventory/stock-adjustments/{adj_sec_id}/reverse",
+        headers=headers,
+        json={"reason": "Wrong secondary count"},
+    )
+    assert rev_res.status_code == 200, rev_res.text
+    assert rev_res.json()["stock_primary"] == pytest.approx(12.5)
+    assert rev_res.json()["stock_secondary"] == pytest.approx(0.0)
+    assert rev_res.json()["reversed_adjustment"]["is_reversed"] is True
+
+    # 7. Correct (edit) Primary-only +10 KG adjustment -> +15 KG instead -> 17.5 KG / 0 Bundles
+    pri_adj_id = res_pri_only.json()["adjustment"]["id"]
+    corr_res = client.put(
+        f"/inventory/stock-adjustments/{pri_adj_id}",
+        headers=headers,
+        json={
+            "adjustment_primary": 15.0,
+            "adjustment_secondary": 0.0,
+            "reason": "Corrected weight count",
+            "adjustment_date": "2026-12-19",
+        },
+    )
+    assert corr_res.status_code == 200, corr_res.text
+    assert corr_res.json()["stock_primary"] == pytest.approx(17.5)
+    assert corr_res.json()["reversed_adjustment"]["status"] == "Corrected"
+    assert corr_res.json()["replacement_adjustment"]["replaces_adjustment_id"] == pri_adj_id
+
+    # 8. Purchase after adjustments (+100 KG / +3 Bundles) & Product list/reconcile stay consistent (117.5 KG / 3 Bundles)
+    assert client.post(
+        "/inventory/raw_materials",
+        headers=headers,
+        json={
+            "product_id": brown.id,
+            "quantity_primary": 100.0,
+            "quantity_secondary": 3.0,
+            "cost": 3000.0,
+            "paid_amount": 0.0,
+            "supplier": "Coir Supplier",
+        },
+    ).status_code == 200
+    all_prods = client.get("/inventory/products", headers=headers).json()
+    b_row = next(p for p in all_prods if p["id"] == brown.id)
+    assert b_row["stock_primary"] == pytest.approx(117.5)
+    assert b_row["stock_secondary"] == pytest.approx(3.0)
+    # Company 2 product must NOT be leaked or modified
+    assert all(p["id"] != brown_c2.id for p in all_prods)
+    assert client.get(f"/inventory/products/{brown_c2.id}/stock-breakdown", headers=headers).status_code == 404
+    # First adjustment audit record remains preserved with full history
+    hist = client.get(f"/inventory/products/{brown.id}/stock-adjustments", headers=headers).json()
+    assert any(a["id"] == adj1_id for a in hist)
+    # Ledger history includes the adjustment & reversal entries
+    led = client.get(f"/inventory/ledger?product_id={brown.id}", headers=headers).json()
+    assert any(r["source_module"] == "Stock Adjustment" for r in led)
+    assert any(r["source_module"] == "Stock Adjustment (Reversal)" for r in led)
+
+
+def test_auto_current_stock_opening_plus_purchases_plus_production_minus_sales(inv_adjust_env):
+    headers = inv_adjust_env["mgr_headers"]
+    db = inv_adjust_env["db"]
+    mgr_role = db.query(models.Role).filter(models.Role.code == "INV_ADJ_MGR").first()
+    _grant_role_permissions(
+        db,
+        mgr_role.id,
+        [
+            "inventory.items.manage",
             "inventory.movements.view",
+            "purchases.orders.view",
+            "purchases.orders.create",
+            "purchases.orders.edit",
+            "purchases.orders.cancel",
+            "purchases.invoices.delete",
+            "production.logs.view",
+            "production.logs.create",
+            "production.logs.edit",
+            "production.logs.delete",
+            "sales.invoices.view",
+            "sales.invoices.create",
+            "sales.invoices.edit",
+            "sales.invoices.cancel",
         ],
     )
     invalidate_permissions_cache()
@@ -619,10 +712,10 @@ def test_auto_current_stock_opening_plus_purchases_plus_production_minus_sales(i
         secondary_unit="Bundle",
         conversion_factor=25.0,
         auto_convert=True,
-        opening_stock_primary=0.0,
-        opening_stock_secondary=0.0,
-        stock_primary=0.0,
-        stock_secondary=0.0,
+        opening_stock_primary=100.0,
+        opening_stock_secondary=4.0,
+        stock_primary=100.0,
+        stock_secondary=4.0,
     )
     emp = models.Employee(
         company_id=9601,
@@ -640,24 +733,7 @@ def test_auto_current_stock_opening_plus_purchases_plus_production_minus_sales(i
     for obj in (rm_prod, fg_prod, emp, cli):
         db.refresh(obj)
 
-    # 1. Set Opening Balance on Finished Good (100 KG / 4 Bundles) via Adjust Stock
-    res_op = client.post(
-        f"/inventory/products/{fg_prod.id}/adjust-stock",
-        headers=headers,
-        json={
-            "opening_stock_primary": 100.0,
-            "opening_stock_secondary": 4.0,
-            "new_stock_primary": 100.0,
-            "new_stock_secondary": 4.0,
-            "reason": "Initial Opening Balance",
-            "idempotency_key": "auto-open-fg-1",
-        },
-    )
-    assert res_op.status_code == 200, res_op.text
-    assert res_op.json()["stock_primary"] == 100.0
-    assert res_op.json()["stock_secondary"] == 4.0
-
-    # 2. Record Purchase (+50 KG -> 150 KG / 6 Bundles) via Purchase endpoint
+    # 1. Record Purchase (+50 KG -> 150 KG / 6 Bundles) via Purchase endpoint
     res_pur = client.post(
         "/inventory/raw_materials",
         headers=headers,
@@ -673,7 +749,7 @@ def test_auto_current_stock_opening_plus_purchases_plus_production_minus_sales(i
     assert res_pur.status_code == 200, res_pur.text
     pur_id = res_pur.json()["id"]
 
-    # 3. Record Production (+75 KG -> 225 KG / 9 Bundles)
+    # 2. Record Production (+75 KG -> 225 KG / 9 Bundles)
     res_prod = client.post(
         "/inventory/production",
         headers=headers,
@@ -717,31 +793,32 @@ def test_auto_current_stock_opening_plus_purchases_plus_production_minus_sales(i
     assert fg_now["stock_primary"] == pytest.approx(200.0)
     assert fg_now["stock_secondary"] == pytest.approx(8.0)
 
-    # 5. Update Opening Balance to 150 KG (does NOT overwrite Purchases/Production/Sales!)
-    res_op2 = client.post(
-        f"/inventory/products/{fg_prod.id}/adjust-stock",
+    # 5. Add a +50 KG Stock Adjustment (replaces manual overwrite!) -> 100 Open + 50 Pur + 75 Prod - 25 Sales + 50 Adj = 250 KG (10 Bundles)
+    res_adj = client.post(
+        f"/inventory/products/{fg_prod.id}/stock-adjustments",
         headers=headers,
         json={
-            "opening_stock_primary": 150.0,
-            "opening_stock_secondary": 6.0,
-            "reason": "Updated Opening Balance",
-            "idempotency_key": "auto-open-fg-2",
+            "adjustment_primary": 50.0,
+            "adjustment_secondary": 2.0,
+            "reason": "Additional found bundles",
+            "adjustment_date": "2026-12-19",
+            "idempotency_key": "auto-adj-fg-2",
         },
     )
-    assert res_op2.status_code == 200, res_op2.text
-    fg_after_op2 = _get_fg()
-    # 150 Opening + 50 Purchase + 75 Production - 25 Sales = 250 KG (10 Bundles)
-    assert fg_after_op2["stock_primary"] == pytest.approx(250.0)
-    assert fg_after_op2["stock_secondary"] == pytest.approx(10.0)
+    assert res_adj.status_code == 200, res_adj.text
+    fg_after_adj = _get_fg()
+    assert fg_after_adj["opening_stock_primary"] == pytest.approx(100.0)
+    assert fg_after_adj["stock_primary"] == pytest.approx(250.0)
+    assert fg_after_adj["stock_secondary"] == pytest.approx(10.0)
 
-    # 6. Auto-reconcile preserves 250 KG cleanly (Opening Balance didn't lock adjusted_pids!)
+    # 6. Auto-reconcile preserves 250 KG cleanly
     rec = client.post("/inventory/stock/reconcile?force_from_bills=false", headers=headers)
     assert rec.status_code == 200, rec.text
     fg_rec = next(p for p in rec.json()["products"] if p["id"] == fg_prod.id)
     assert fg_rec["stock_primary"] == pytest.approx(250.0)
     assert fg_rec["stock_secondary"] == pytest.approx(10.0)
 
-    # 7. Delete Production (-75), update Purchase (+50 -> +25) -> 150 + 25 - 25 = 150 KG (6 Bundles)
+    # 7. Delete Production (-75), update Purchase (+50 -> +25) -> 100 Open + 25 Pur - 25 Sales + 50 Adj = 150 KG (6 Bundles)
     assert client.delete(f"/inventory/production/{prod_entry_id}", headers=headers).status_code == 200
     assert client.put(
         f"/inventory/raw_materials/{pur_id}",
@@ -931,41 +1008,41 @@ def test_opening_balance_unlocks_legacy_adjustment_and_sync_mutations_recalculat
     )
     assert ins_item.status_code == 200, ins_item.text
 
-    # 4. Simulate legacy UI bug: client sends opening_only_update=True even if prior Inventory Adjustment existed
+    # 4. Add Stock Adjustments on RM (+50 KG) & FG (+30 KG) despite legacy 'Inventory Adjustment' ledger row!
     adj_rm = client.post(
-        f"/inventory/products/{rm_id}/adjust-stock",
+        f"/inventory/products/{rm_id}/stock-adjustments",
         headers=headers,
         json={
-            "opening_stock_primary": 250.0,
-            "opening_only_update": True,
-            "reason": "Opening Balance Update RM",
+            "adjustment_primary": 50.0,
+            "reason": "RM Sync Adjustment",
             "idempotency_key": "unlock-rm-op-1",
         },
     )
     assert adj_rm.status_code == 200, adj_rm.text
-    # Expected RM stock: 250 Open + 300 Purchase - 120 Consumption = 430 KG
+    # Expected RM stock: 200 Open + 300 Purchase - 120 Consumption + 50 Adj = 430 KG
     assert adj_rm.json()["stock_primary"] == pytest.approx(430.0)
+    assert adj_rm.json()["opening_stock_primary"] == pytest.approx(200.0)
 
     adj_fg = client.post(
-        f"/inventory/products/{fg_id}/adjust-stock",
+        f"/inventory/products/{fg_id}/stock-adjustments",
         headers=headers,
         json={
-            "opening_stock_primary": 40.0,
-            "opening_only_update": True,
-            "reason": "Opening Balance Update FG",
+            "adjustment_primary": 30.0,
+            "reason": "FG Sync Adjustment",
             "idempotency_key": "unlock-fg-op-1",
         },
     )
     assert adj_fg.status_code == 200, adj_fg.text
-    # Expected FG stock: 40 Open + 100 Production - 25 Sales = 115 KG
+    # Expected FG stock: 10 Open + 100 Production - 25 Sales + 30 Adj = 115 KG
     assert adj_fg.json()["stock_primary"] == pytest.approx(115.0)
 
     # 5. Check breakdown endpoint
     bd_rm = client.get(f"/inventory/products/{rm_id}/stock-breakdown", headers=headers)
     assert bd_rm.status_code == 200, bd_rm.text
-    assert bd_rm.json()["opening_stock_primary"] == pytest.approx(250.0)
+    assert bd_rm.json()["opening_stock_primary"] == pytest.approx(200.0)
     assert bd_rm.json()["purchases_primary"] == pytest.approx(300.0)
     assert bd_rm.json()["rm_consumption_primary"] == pytest.approx(120.0)
+    assert bd_rm.json()["adjustments_primary"] == pytest.approx(50.0)
     assert bd_rm.json()["computed_stock_primary"] == pytest.approx(430.0)
     assert bd_rm.json()["has_manual_adjustment"] is False
 
@@ -982,6 +1059,7 @@ def test_opening_balance_unlocks_legacy_adjustment_and_sync_mutations_recalculat
     )
     assert upd_pur.status_code == 200, upd_pur.text
     prods = client.get("/inventory/products", headers=headers).json()
+    # 200 Open + 350 Purchase - 120 Consumption + 50 Adj = 480 KG
     assert next(p for p in prods if p["id"] == rm_id)["stock_primary"] == pytest.approx(480.0)
 
     del_pe = client.post(
@@ -991,7 +1069,7 @@ def test_opening_balance_unlocks_legacy_adjustment_and_sync_mutations_recalculat
     )
     assert del_pe.status_code == 200, del_pe.text
     prods_after = client.get("/inventory/products", headers=headers).json()
-    # RM: 250 + 350 - 0 = 600 KG; FG: 40 + 0 - 25 = 15 KG
+    # RM: 200 + 350 - 0 + 50 = 600 KG; FG: 10 + 0 - 25 + 30 = 15 KG
     assert next(p for p in prods_after if p["id"] == rm_id)["stock_primary"] == pytest.approx(600.0)
     assert next(p for p in prods_after if p["id"] == fg_id)["stock_primary"] == pytest.approx(15.0)
 

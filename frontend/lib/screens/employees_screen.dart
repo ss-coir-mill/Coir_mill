@@ -2163,9 +2163,11 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                                     })
                                 : null,
                           ),
-                          helperText: canOverrideConv
-                              ? 'Auto = ${FormatService.currencySymbol}${_autoCalculatedRate.toStringAsFixed(2)}/hr (${_permissionRateMode == 'manual' ? 'Manual override active' : '0 or custom allowed'})'
-                              : 'Auto = ${FormatService.currencySymbol}${_autoCalculatedRate.toStringAsFixed(2)}/hr (enter 0 for ${FormatService.currencySymbol}0/hr)',
+                          helperText: FormatService.conversionRateRoundOff == 'editable'
+                              ? 'Auto = ${FormatService.currencySymbol}${_autoCalculatedRate.toStringAsFixed(2)}/hr (Editable mode active)'
+                              : (canOverrideConv
+                                  ? 'Auto = ${FormatService.currencySymbol}${_autoCalculatedRate.toStringAsFixed(2)}/hr (${_permissionRateMode == 'manual' ? 'Manual override active' : '0 or custom allowed'})'
+                                  : 'Auto = ${FormatService.currencySymbol}${_autoCalculatedRate.toStringAsFixed(2)}/hr (enter 0 for ${FormatService.currencySymbol}0/hr)'),
                         ),
                       ),
                     ],
@@ -3484,7 +3486,10 @@ class _EmployeePayrollDetailScreenState
                       if (saved != null && (saved - unrounded).abs() >= 0.01) {
                         return saved;
                       }
-                      return CalculationService.ceilTo10(unrounded);
+                      return CalculationService.applyRoundOff(
+                        unrounded,
+                        FormatService.finalNetSalaryRoundOff,
+                      );
                     })().toStringAsFixed(0)}',
                     style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 16, color: PdfColors.green800),
                   ),
@@ -3535,7 +3540,9 @@ class _EmployeePayrollDetailScreenState
     final advanceDeduction =
         (widget.payroll['advance_deduction'] as num?)?.toDouble() ?? 0.0;
     final rawPermDed = (widget.payroll['permission_deduction'] as num?)?.toDouble() ?? 0.0;
-    final permDeduction = rawPermDed;
+    final permDeduction = widget.payroll['status'] == 'Paid'
+        ? rawPermDed
+        : CalculationService.applyRoundOff(rawPermDed, FormatService.permissionDeductionRoundOff);
     final roundOff = (widget.payroll['round_off'] as num?)?.toDouble() ?? 0.0;
     final paidAmount =
         (widget.payroll['paid_amount'] as num?)?.toDouble() ?? 0.0;
@@ -3574,7 +3581,10 @@ class _EmployeePayrollDetailScreenState
 
     final unroundedNet = preDeductionGrossSalary - permDeduction - advanceDeduction;
     final savedNet = (widget.payroll['net_salary'] as num?)?.toDouble();
-    final autoRoundedNet = CalculationService.ceilTo10(unroundedNet);
+    final autoRoundedNet = CalculationService.applyRoundOff(
+      unroundedNet,
+      FormatService.finalNetSalaryRoundOff,
+    );
     final roundedNet = (savedNet != null && (savedNet - unroundedNet).abs() >= 0.01)
         ? savedNet
         : autoRoundedNet;

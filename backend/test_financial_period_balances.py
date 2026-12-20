@@ -572,3 +572,111 @@ def test_employee_advance_opening_balance_in_ledger_and_report_and_daily_ledger_
     assert r_dl2["summary"]["opening_signed"] == 17000.0
     assert len(r_dl2["transactions"]) == 0
 
+
+def test_dedup_gst_customer_vs_client_and_orphan_payment_and_sales_order_guard(fp_env):
+    """
+    Regression test for production duplicate/incorrect ledger balances:
+      1. GstInvoice.customer_id holds GstCustomer.id (NOT Client.id), which may collide numerically with another Client.id.
+      2. Linked SalesOrder must NOT emit SALES_ORDER / SALES_ORDER_PAYMENT alongside GST_INVOICE / INVOICE_PAYMENT.
+      3. Orphaned InvoicePayment rows (whose GstInvoice or linked Transaction was deleted) must NOT count as duplicate payments.
+      4. Deleting a GstInvoice via /db/delete cascades InvoicePayment & Transaction cleanup cleanly.
+    """
+    h1 = fp_env["h1"]
+    db = _FpSessionLocal()
+    try:
+        # Ensure initial period exists or look up p1
+        p1_list = client.get("/financial-periods", headers=h1).json()
+        if not p1_list:
+            cp_res = client.post(
+                "/financial-periods",
+                json={"name": "FY 2026-27", "start_date": "2026-04-01", "end_date": "2027-03-31", "is_initial": True},
+                headers=h1,
+            )
+            assert cp_res.status_code in (200, 201), cp_res.text
+            p1_list = client.get("/financial-periods", headers=h1).json()
+        p1_id = p1_list[0]["id"]
+
+        c_real = models.Client(company_id=9201, id=9505, company_name="Mani Elumathur")
+        c_collider = models.Client(company_id=9201, id=9516, company_name="Velan Kongu Traders")
+        db.add_all([c_real, c_collider])
+        db.flush()
+
+        # GstCustomer id=9516 collides with Client id=9516 but belongs by name to Mani Elumathur!
+        gc_real = models.GstCustomer(company_id=9201, id=9516, name_board="Mani Elumathur")
+        db.add(gc_real)
+        db.flush()
+
+        so = models.Invoice(
+            company_id=9201, id=9524, client_id=9505, date=datetime(2026, 12, 13),
+            payment_date="2026-12-13", total_amount=43624.0, paid_amount=43624.0, payment_status="Paid"
+        )
+        gi = models.GstInvoice(
+            company_id=9201, id=9530, sale_id=9524, invoice_no="INV/TEST/0005",
+            date="2026-12-13", customer_id=9516, grand_total=43624.0, paid_amount=43624.0, status="Paid"
+        )
+        tx = models.Transaction(
+            company_id=9201, id=9599, txn_date="2026-12-14", txn_type="Credit",
+            module="Sales", amount=43624.0, payment_account="HDFC Current",
+            source_module="GST_INVOICE", source_record_id=9530, description="Receipt INV/TEST/0005"
+        )
+        db.add_all([so, gi, tx])
+        db.flush()
+
+        ip_valid = models.InvoicePayment(
+            company_id=9201, invoice_type="gst_invoice", invoice_id=9530, source_order_id=9524,
+            party_type="client", party_id=9505, invoice_no="INV/TEST/0005",
+            payment_date="2026-12-14", amount=43624.0, discount_amount=0.0,
+            payment_account="HDFC Current", payment_mode="Bank", ledger_transaction_id=9599,
+        )
+        # Orphaned payment pointing to deleted gst_invoice #9523 & deleted tx #9528
+        ip_orphan = models.InvoicePayment(
+            company_id=9201, invoice_type="gst_invoice", invoice_id=9523,
+            party_type="client", party_id=9505, invoice_no="INV/ORPHAN/1",
+            payment_date="2026-12-03", amount=22675.0, discount_amount=5.0,
+            payment_account="HDFC Current", payment_mode="Bank", ledger_transaction_id=9528,
+        )
+        db.add_all([ip_valid, ip_orphan])
+
+        # Also create an un-invoiced Sales Order WITH an InvoicePayment row -> must not double count paid_amount!
+        so_only = models.Invoice(
+            company_id=9201, id=9525, client_id=9516, date=datetime(2026, 12, 15),
+            payment_date="2026-12-15", total_amount=10000.0, paid_amount=4000.0, payment_status="Partially Paid"
+        )
+        db.add(so_only)
+        db.flush()
+        db.add(models.InvoicePayment(
+            company_id=9201, invoice_type="sales_order", invoice_id=9525, source_order_id=9525,
+            party_type="client", party_id=9516, invoice_no="SO-9525",
+            payment_date="2026-12-15", amount=4000.0, discount_amount=0.0,
+            payment_account="HDFC Current", payment_mode="Bank",
+        ))
+        db.commit()
+    finally:
+        db.close()
+
+    res = client.get(f"/financial-periods/{p1_id}/balances?entity_type=client", headers=h1)
+    assert res.status_code == 200, res.text
+    by_id = {i["entity_id"]: i for i in res.json()["items"]}
+
+    # Mani Elumathur: +43624 (GST_INVOICE#9530) - 43624 (INVOICE_PAYMENT) = 0.0 (no double SO payment, no orphan)
+    assert by_id[9505]["total_increases"] == 43624.0
+    assert by_id[9505]["total_decreases"] == 43624.0
+    assert by_id[9505]["closing_balance"] == 0.0
+
+    # Velan Kongu Traders (#9516): ONLY his own SO #9525 (+10000 - 4000 = 6000 Dr), NOT #9505's GST invoice!
+    assert by_id[9516]["total_increases"] == 10000.0
+    assert by_id[9516]["total_decreases"] == 4000.0
+    assert by_id[9516]["closing_balance"] == 6000.0
+    assert by_id[9516]["closing_direction"] == "debit"
+
+    # Test cascading cleanup when deleting GstInvoice via /sync/delete
+    del_res = client.post("/sync/delete", json={"table": "gst_invoices", "where": "id = ?", "where_args": [9530]}, headers=h1)
+    assert del_res.status_code == 200, del_res.text
+    db_chk = _FpSessionLocal()
+    try:
+        assert db_chk.query(models.InvoicePayment).filter(models.InvoicePayment.invoice_id == 9530).count() == 0
+        assert db_chk.query(models.Transaction).filter(models.Transaction.id == 9599).count() == 0
+    finally:
+        db_chk.close()
+
+

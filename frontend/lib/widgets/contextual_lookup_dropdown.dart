@@ -136,10 +136,11 @@ class _ContextualLookupDropdownState extends State<ContextualLookupDropdown> {
             body: const ProductTypesTab(autoOpenAdd: true),
           ),
         );
+      case 'Job Work Type':
       case 'Job Type':
         return MaterialPageRoute<String>(
           builder: (_) => Scaffold(
-            appBar: AppBar(title: const Text('Job Types')),
+            appBar: AppBar(title: const Text('Job Work Types')),
             body: const JobTypesTab(autoOpenAdd: true),
           ),
         );

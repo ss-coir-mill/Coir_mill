@@ -123,6 +123,27 @@ class FormatService extends ChangeNotifier {
   static const List<String> supportedSizes = ['Small', 'Medium', 'Large'];
   static const List<String> supportedThemeModes = ['Light Mode', 'Dark Mode', 'System Default'];
 
+  static const List<Map<String, String>> supportedRoundOffModes = [
+    {'value': 'none', 'label': 'None (Exact 2 Decimals)'},
+    {'value': 'nearest_5', 'label': 'Nearest ₹5'},
+    {'value': 'nearest_10', 'label': 'Nearest ₹10'},
+    {'value': 'nearest_5_then_10', 'label': 'Nearest ₹5 and then ₹10'},
+    {'value': 'ceiling', 'label': 'Ceiling (Round Up to ₹1)'},
+    {'value': 'floor', 'label': 'Floor (Round Down to ₹1)'},
+    {'value': 'normal', 'label': 'Normal Rounding (Nearest ₹1)'},
+    {'value': 'editable', 'label': 'Editable (Manual Adjustment)'},
+  ];
+  static const Set<String> allowedRoundOffModes = {
+    'none',
+    'nearest_5',
+    'nearest_10',
+    'nearest_5_then_10',
+    'ceiling',
+    'floor',
+    'normal',
+    'editable',
+  };
+
   static Map<String, dynamic> defaultPreferencesMap() => {
         'date_format': 'dd/MM/yyyy',
         'time_format': '12h',
@@ -167,6 +188,11 @@ class FormatService extends ChangeNotifier {
         'tooltip_enabled': true,
         'reduced_motion': false,
         'larger_text_mode': false,
+        'round_off_conversion_rate': 'normal',
+        'round_off_permission_deduction': 'none',
+        'round_off_final_net_salary': 'editable',
+        'round_off_purchase_total': 'normal',
+        'round_off_sales_total': 'normal',
       };
 
   int? _activeOrgId;
@@ -236,6 +262,25 @@ class FormatService extends ChangeNotifier {
   bool get tooltipEnabled => _toBool(_prefs['tooltip_enabled'], true);
   bool get reducedMotion => _toBool(_prefs['reduced_motion'], false);
   bool get largerTextMode => _toBool(_prefs['larger_text_mode'], false);
+
+  // Global Round-Off getters
+  String get roundOffConversionRate => _normRoundOff(_prefs['round_off_conversion_rate'], 'normal');
+  String get roundOffPermissionDeduction => _normRoundOff(_prefs['round_off_permission_deduction'], 'none');
+  String get roundOffFinalNetSalary => _normRoundOff(_prefs['round_off_final_net_salary'], 'editable');
+  String get roundOffPurchaseTotal => _normRoundOff(_prefs['round_off_purchase_total'], 'normal');
+  String get roundOffSalesTotal => _normRoundOff(_prefs['round_off_sales_total'], 'normal');
+
+  static String get conversionRateRoundOff => instance.roundOffConversionRate;
+  static String get permissionDeductionRoundOff => instance.roundOffPermissionDeduction;
+  static String get finalNetSalaryRoundOff => instance.roundOffFinalNetSalary;
+  static String get purchaseTotalRoundOff => instance.roundOffPurchaseTotal;
+  static String get salesTotalRoundOff => instance.roundOffSalesTotal;
+
+  static String _normRoundOff(dynamic raw, String fallback) {
+    final s = (raw ?? '').toString().trim().toLowerCase();
+    if (allowedRoundOffModes.contains(s)) return s;
+    return fallback;
+  }
 
   ThemeMode get themeMode {
     switch (themeModeLabel) {
@@ -334,6 +379,11 @@ class FormatService extends ChangeNotifier {
     out['tooltip_enabled'] = _toBool(out['tooltip_enabled'], true);
     out['reduced_motion'] = _toBool(out['reduced_motion'], false);
     out['larger_text_mode'] = _toBool(out['larger_text_mode'], false);
+    out['round_off_conversion_rate'] = _normRoundOff(out['round_off_conversion_rate'], 'normal');
+    out['round_off_permission_deduction'] = _normRoundOff(out['round_off_permission_deduction'], 'none');
+    out['round_off_final_net_salary'] = _normRoundOff(out['round_off_final_net_salary'], 'editable');
+    out['round_off_purchase_total'] = _normRoundOff(out['round_off_purchase_total'], 'normal');
+    out['round_off_sales_total'] = _normRoundOff(out['round_off_sales_total'], 'normal');
     return out;
   }
 

@@ -1038,6 +1038,13 @@ class _ProductionTabState extends State<ProductionTab> {
                             final double stockPrimary = (prod['stock_primary'] as num?)?.toDouble() ?? 0.0;
                             final double conv = (prod['conversion_factor'] as num?)?.toDouble() ?? 1.0;
                             final double safeConv = conv > 0 ? conv : 1.0;
+                            final bool autoConv = prod['auto_convert'] == null
+                                ? true
+                                : CalculationService.isProductAutoConvert(prod);
+                            final double? savedSecStock = (prod['stock_secondary'] as num?)?.toDouble();
+                            final double secStock = (autoConv && safeConv > 0)
+                                ? (stockPrimary / safeConv)
+                                : (savedSecStock ?? (stockPrimary / safeConv));
 
                             return Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1046,7 +1053,7 @@ class _ProductionTabState extends State<ProductionTab> {
                                 if (_defaultUnit == 'Secondary' &&
                                     prod['secondary_unit'] != null) ...[
                                   Text(
-                                    "${(stockPrimary / safeConv).toStringAsFixed(2)} ${prod['secondary_unit']}",
+                                    "${CalculationService.formatStockQuantity(secStock)} ${prod['secondary_unit']}",
                                     style: const TextStyle(
                                       color: Colors.blue,
                                       fontWeight: FontWeight.bold,
@@ -1054,7 +1061,7 @@ class _ProductionTabState extends State<ProductionTab> {
                                     ),
                                   ),
                                   Text(
-                                    "$stockPrimary ${prod['primary_unit']}",
+                                    "${CalculationService.formatStockQuantity(stockPrimary)} ${prod['primary_unit']}",
                                     style: const TextStyle(
                                       fontSize: 10,
                                       color: Colors.grey,
@@ -1062,7 +1069,7 @@ class _ProductionTabState extends State<ProductionTab> {
                                   ),
                                 ] else ...[
                                   Text(
-                                    "$stockPrimary ${prod['primary_unit']}",
+                                    "${CalculationService.formatStockQuantity(stockPrimary)} ${prod['primary_unit']}",
                                     style: const TextStyle(
                                       color: Colors.blue,
                                       fontWeight: FontWeight.bold,
@@ -1071,7 +1078,7 @@ class _ProductionTabState extends State<ProductionTab> {
                                   ),
                                   if (prod['secondary_unit'] != null)
                                     Text(
-                                      "${(stockPrimary / safeConv).toStringAsFixed(2)} ${prod['secondary_unit']}",
+                                      "${CalculationService.formatStockQuantity(secStock)} ${prod['secondary_unit']}",
                                       style: const TextStyle(
                                         fontSize: 10,
                                         color: Colors.grey,

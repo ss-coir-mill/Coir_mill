@@ -729,9 +729,7 @@ class _ProductScreenState extends State<ProductScreen> {
                   'gst_rate': double.tryParse(gstCtrl.text) ?? 0.0,
                   'default_selling_price': double.tryParse(sellingPriceCtrl.text) ?? 0.0,
                   'default_purchase_price': double.tryParse(purchasePriceCtrl.text) ?? 0.0,
-                  'stock_primary': isEdit
-                      ? (product['stock_primary'] ?? 0.0)
-                      : 0.0,
+                  if (!isEdit) 'stock_primary': 0.0,
                 };
 
                 final messenger = ScaffoldMessenger.of(context);

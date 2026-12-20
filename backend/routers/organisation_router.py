@@ -86,6 +86,11 @@ DEFAULT_FORMAT_PREFERENCES: Dict[str, Any] = {
     "tooltip_enabled": True,
     "reduced_motion": False,
     "larger_text_mode": False,
+    "round_off_conversion_rate": "normal",
+    "round_off_permission_deduction": "none",
+    "round_off_final_net_salary": "editable",
+    "round_off_purchase_total": "normal",
+    "round_off_sales_total": "normal",
 }
 
 
@@ -175,6 +180,9 @@ def _normalize_format_preferences(
     merged["tooltip_enabled"] = _as_bool(merged.get("tooltip_enabled"), True)
     merged["reduced_motion"] = _as_bool(merged.get("reduced_motion"), False)
     merged["larger_text_mode"] = _as_bool(merged.get("larger_text_mode"), False)
+    from services.rounding_service import ROUND_OFF_DEFAULTS, ROUND_OFF_KEYS, normalize_round_off_mode
+    for rk in ROUND_OFF_KEYS:
+        merged[rk] = normalize_round_off_mode(merged.get(rk), fallback=ROUND_OFF_DEFAULTS[rk])
     return merged
 
 

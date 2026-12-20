@@ -82,7 +82,7 @@ def create_product_entry(db: Session, entry: schemas.ProductEntryCreate, company
     eff_cid = getattr(db_entry, "company_id", None) or company_id
     if eff_cid is not None:
         for p_item in affected_products:
-            sync_product_stock_from_sources(db, eff_cid, p_item, skip_if_manually_adjusted=True)
+            sync_product_stock_from_sources(db, eff_cid, p_item, skip_if_manually_adjusted=False)
 
     db.commit()
     db.refresh(db_entry)
@@ -149,7 +149,7 @@ def update_product_entry(db: Session, entry_id: int, entry_update: schemas.Produ
         for p_item in affected_products:
             if p_item.id not in seen_ids:
                 seen_ids.add(p_item.id)
-                sync_product_stock_from_sources(db, eff_cid, p_item, skip_if_manually_adjusted=True)
+                sync_product_stock_from_sources(db, eff_cid, p_item, skip_if_manually_adjusted=False)
 
     db.commit()
     db.refresh(db_entry)
@@ -192,7 +192,7 @@ def delete_product_entry(db: Session, entry_id: int):
         for p_item in affected_products:
             if p_item.id not in seen_ids:
                 seen_ids.add(p_item.id)
-                sync_product_stock_from_sources(db, eff_cid, p_item, skip_if_manually_adjusted=True)
+                sync_product_stock_from_sources(db, eff_cid, p_item, skip_if_manually_adjusted=False)
     db.commit()
     return True
 
@@ -330,7 +330,7 @@ def create_invoice(db: Session, invoice: schemas.InvoiceCreate, company_id: int 
             eff_cid = company_id or getattr(product, "company_id", None)
             if eff_cid is not None:
                 db.flush()
-                sync_product_stock_from_sources(db, eff_cid, product, skip_if_manually_adjusted=True)
+                sync_product_stock_from_sources(db, eff_cid, product, skip_if_manually_adjusted=False)
 
     if float(db_invoice.total_amount or 0.0) <= 0.0 and computed_total > 0.0:
         db_invoice.total_amount = round(computed_total, 2)
@@ -425,7 +425,7 @@ def update_invoice(db: Session, invoice_id: int, invoice_update: schemas.Invoice
         for p_item in affected_products:
             if p_item.id not in seen_pids:
                 seen_pids.add(p_item.id)
-                sync_product_stock_from_sources(db, eff_cid, p_item, skip_if_manually_adjusted=True)
+                sync_product_stock_from_sources(db, eff_cid, p_item, skip_if_manually_adjusted=False)
 
     if float(db_invoice.total_amount or 0.0) <= 0.0 and computed_total > 0.0:
         db_invoice.total_amount = round(computed_total, 2)
@@ -474,7 +474,7 @@ def delete_invoice(db: Session, invoice_id: int):
         for p_item in affected_products:
             if p_item.id not in seen_pids:
                 seen_pids.add(p_item.id)
-                sync_product_stock_from_sources(db, eff_cid, p_item, skip_if_manually_adjusted=True)
+                sync_product_stock_from_sources(db, eff_cid, p_item, skip_if_manually_adjusted=False)
     db.commit()
     return True
 

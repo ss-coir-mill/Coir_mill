@@ -98,7 +98,6 @@ class _StockTabState extends State<StockTab> {
 
     final breakdown = await api.getProductStockBreakdown(pid);
     if (!mounted) return;
-    bool openingOnlyUpdate = false;
     Map<String, dynamic>? savedResult;
     final submitted = await showDialog<bool>(
       context: context,
@@ -106,36 +105,31 @@ class _StockTabState extends State<StockTab> {
       builder: (ctx) => AdjustStockDialog(
         product: product,
         stockBreakdown: breakdown,
-        onOpeningOnlyModeChanged: (isOpeningOnly) {
-          openingOnlyUpdate = isOpeningOnly;
-        },
         onSave: ({
-          required double primaryQty,
-          double? secondaryQty,
-          double? openingPrimaryQty,
-          double? openingSecondaryQty,
+          required double adjustmentPrimary,
+          double? adjustmentSecondary,
+          double? openingStockPrimary,
+          double? openingStockSecondary,
           required String reason,
+          required String adjustmentDate,
           required String lastEditedUnit,
           required String idempotencyKey,
         }) async {
-          final isAutoConv = product['auto_convert'] == null
-              ? true
-              : CalculationService.isProductAutoConvert(product);
-          await api.adjustStock(
+          final res = await api.createStockAdjustment(
             pid,
-            primaryQty,
-            reason,
-            newStockSecondary: secondaryQty,
-            openingStockPrimary: openingPrimaryQty,
-            openingStockSecondary: openingSecondaryQty,
-            openingOnlyUpdate: openingOnlyUpdate,
-            allowIndependentSecondary: !isAutoConv,
+            adjustmentPrimary: adjustmentPrimary,
+            adjustmentSecondary: adjustmentSecondary,
+            openingStockPrimary: openingStockPrimary,
+            openingStockSecondary: openingStockSecondary,
+            reason: reason,
+            adjustmentDate: adjustmentDate,
             lastEditedUnit: lastEditedUnit,
             idempotencyKey: idempotencyKey,
           );
           savedResult = {
-            'primary': primaryQty,
-            'secondary': secondaryQty,
+            'primary': (res['stock_primary'] as num?)?.toDouble() ??
+                ((product['stock_primary'] as num?)?.toDouble() ?? 0.0) + adjustmentPrimary,
+            'secondary': (res['stock_secondary'] as num?)?.toDouble(),
           };
         },
       ),
@@ -149,12 +143,313 @@ class _StockTabState extends State<StockTab> {
           : '$pDisplay $primaryUnit';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Stock updated for ${CalculationService.formatProductDisplayName(product['name'], product: product)} to $summary'),
+          content: Text('Stock adjusted for ${CalculationService.formatProductDisplayName(product['name'], product: product)} • Current Stock: $summary'),
           backgroundColor: Colors.green,
         ),
       );
       _loadData();
     }
+  }
+
+  Future<void> _showProductStockDetailsDialog(Map<String, dynamic> product) async {
+    final api = Provider.of<ApiService>(context, listen: false);
+    final pid = product['id'] is int
+        ? product['id'] as int
+        : int.parse(product['id'].toString());
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    final canEditAdj = cp.isSuperAdmin ||
+        cp.hasPermission('inventory.adjustments', 'edit') ||
+        cp.hasPermission('inventory.adjustments', 'manage') ||
+        cp.hasPermission('inventory', 'update') ||
+        cp.hasPermission('inventory', 'manage');
+    final canCreateAdj = canEditAdj ||
+        cp.hasPermission('inventory.adjustments', 'create') ||
+        cp.hasPermission('inventory', 'create');
+
+    final breakdown = await api.getProductStockBreakdown(pid);
+    final ledger = await api.getInventoryLedger(productId: pid);
+    if (!mounted) return;
+
+    final pUnit = (product['primary_unit'] ?? 'Primary').toString().trim();
+    final rawSec = product['secondary_unit']?.toString().trim();
+    final hasSec = CalculationService.hasSecondaryUnit(rawSec);
+    final sUnit = hasSec ? rawSec! : '';
+    final bd = breakdown ?? <String, dynamic>{};
+    final List<Map<String, dynamic>> adjustments = (bd['adjustments'] is List)
+        ? (bd['adjustments'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList()
+        : <Map<String, dynamic>>[];
+
+    String fmtPair(dynamic priVal, dynamic secVal, {bool signed = false}) {
+      final p = (priVal as num?)?.toDouble() ?? 0.0;
+      final pSign = signed && p > 0 ? '+' : '';
+      final pStr = '$pSign${CalculationService.formatStockQuantity(p)} $pUnit';
+      if (!hasSec || secVal == null) return pStr;
+      final s = (secVal as num).toDouble();
+      final sSign = signed && s > 0 ? '+' : '';
+      return '$pStr / $sSign${CalculationService.formatStockQuantity(s)} $sUnit';
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(CalculationService.formatProductDisplayName(product['name'], product: product)),
+        content: SizedBox(
+          width: 560,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Formula: Opening + Purchases + Production − Consumption − Sales + Adjustments',
+                  style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade700, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 10),
+                _detailRow('Opening Stock', fmtPair(bd['opening_stock_primary'] ?? product['opening_stock_primary'], bd['opening_stock_secondary'] ?? product['opening_stock_secondary'])),
+                _detailRow('Purchases (+)', fmtPair(bd['purchases_primary'] ?? 0, bd['purchases_secondary'])),
+                _detailRow('Production (+)', fmtPair(bd['production_primary'] ?? 0, bd['production_secondary'])),
+                _detailRow('RM Consumption (−)', fmtPair(bd['rm_consumption_primary'] ?? 0, bd['rm_consumption_secondary'])),
+                _detailRow('Sales (−)', fmtPair(bd['sales_primary'] ?? 0, bd['sales_secondary'])),
+                if (((bd['manual_rm_primary'] as num?)?.toDouble() ?? 0.0).abs() > 1e-6)
+                  _detailRow('Manual RM (±)', fmtPair(bd['manual_rm_primary'], bd['manual_rm_secondary'], signed: true)),
+                _detailRow('Stock Adjustments (±)', fmtPair(bd['adjustments_primary'] ?? 0, bd['adjustments_secondary'], signed: true)),
+                const Divider(),
+                _detailRow(
+                  'Calculated Current Stock',
+                  fmtPair(bd['computed_stock_primary'] ?? product['stock_primary'], bd['computed_stock_secondary'] ?? product['stock_secondary']),
+                  bold: true,
+                ),
+                const SizedBox(height: 16),
+                const Text('Stock Adjustment History', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                const SizedBox(height: 6),
+                if (adjustments.isEmpty)
+                  const Text('No stock adjustment records yet.', style: TextStyle(color: Colors.grey, fontSize: 12))
+                else
+                  ...adjustments.map((adj) {
+                    final isRev = adj['is_reversed'] == true || adj['status'] == 'Reversed' || adj['status'] == 'Corrected';
+                    final adjId = adj['id'] is int ? adj['id'] as int : int.tryParse(adj['id']?.toString() ?? '');
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      color: isRev ? Colors.grey.shade100 : Colors.blue.shade50,
+                      child: Padding(
+                        padding: const EdgeInsets.all(10),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  '${FormatService.formatDate(adj['adjustment_date']?.toString())} • ${adj['status'] ?? 'Active'}',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 12,
+                                    color: isRev ? Colors.grey.shade700 : Colors.blue.shade900,
+                                    decoration: isRev ? TextDecoration.lineThrough : null,
+                                  ),
+                                ),
+                                Text(
+                                  fmtPair(adj['adjustment_primary'], adj['adjustment_secondary'], signed: true),
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: isRev ? Colors.grey : Colors.teal.shade800,
+                                    decoration: isRev ? TextDecoration.lineThrough : null,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Text('Reason: ${adj['reason'] ?? '-'}', style: const TextStyle(fontSize: 12)),
+                            Text(
+                              'Stock: ${fmtPair(adj['previous_stock_primary'], adj['previous_stock_secondary'])} → ${fmtPair(adj['new_stock_primary'], adj['new_stock_secondary'])}',
+                              style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade700),
+                            ),
+                            if (adj['created_by_name'] != null)
+                              Text('By: ${adj['created_by_name']}', style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                            if (isRev && adj['reversal_reason'] != null)
+                              Text('Reversal: ${adj['reversal_reason']}', style: TextStyle(fontSize: 11, color: Colors.red.shade700)),
+                            if (!isRev && canEditAdj && adjId != null)
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.end,
+                                children: [
+                                  TextButton.icon(
+                                    icon: const Icon(Icons.edit, size: 15),
+                                    label: const Text('Correct', style: TextStyle(fontSize: 12)),
+                                    onPressed: () async {
+                                      Navigator.pop(ctx);
+                                      await _showCorrectAdjustmentDialog(product, adj, breakdown: bd);
+                                    },
+                                  ),
+                                  TextButton.icon(
+                                    icon: const Icon(Icons.undo, size: 15, color: Colors.red),
+                                    label: const Text('Reverse', style: TextStyle(fontSize: 12, color: Colors.red)),
+                                    onPressed: () async {
+                                      await api.reverseStockAdjustment(adjId, reason: 'Reversed by user');
+                                      if (!ctx.mounted) return;
+                                      Navigator.pop(ctx);
+                                      _loadData();
+                                    },
+                                  ),
+                                ],
+                              ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }),
+                if (ledger.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  const Text('Recent Inventory Ledger Entries', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  const SizedBox(height: 4),
+                  ...ledger.take(10).map((lr) => Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Text(
+                      '${lr['date'] ?? ''} • ${lr['source_module'] ?? ''} (${lr['transaction_type'] ?? ''}): ${lr['notes'] ?? ''}',
+                      style: const TextStyle(fontSize: 11, color: Colors.black54),
+                    ),
+                  )),
+                ],
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          if (canCreateAdj)
+            ElevatedButton.icon(
+              icon: const Icon(Icons.tune, size: 16),
+              label: const Text('Add Adjustment'),
+              onPressed: () {
+                Navigator.pop(ctx);
+                _showAdjustStockDialog(product);
+              },
+            ),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showCorrectAdjustmentDialog(
+    Map<String, dynamic> product,
+    Map<String, dynamic> existingAdj, {
+    Map<String, dynamic>? breakdown,
+  }) async {
+    final api = Provider.of<ApiService>(context, listen: false);
+    final adjId = existingAdj['id'] is int
+        ? existingAdj['id'] as int
+        : int.parse(existingAdj['id'].toString());
+    final submitted = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AdjustStockDialog(
+        product: product,
+        stockBreakdown: breakdown,
+        initialAdjustment: existingAdj,
+        onSave: ({
+          required double adjustmentPrimary,
+          double? adjustmentSecondary,
+          double? openingStockPrimary,
+          double? openingStockSecondary,
+          required String reason,
+          required String adjustmentDate,
+          required String lastEditedUnit,
+          required String idempotencyKey,
+        }) async {
+          await api.correctStockAdjustment(
+            adjId,
+            adjustmentPrimary: adjustmentPrimary,
+            adjustmentSecondary: adjustmentSecondary,
+            reason: reason,
+            adjustmentDate: adjustmentDate,
+            lastEditedUnit: lastEditedUnit,
+          );
+        },
+      ),
+    );
+    if (submitted == true && mounted) {
+      _loadData();
+    }
+  }
+
+  Future<void> _showCompanyAdjustmentHistoryDialog() async {
+    final api = Provider.of<ApiService>(context, listen: false);
+    final rows = await api.getCompanyStockAdjustments();
+    if (!mounted) return;
+    final prodById = <int, Map<String, dynamic>>{
+      for (final p in _products)
+        if (p['id'] != null) (p['id'] is int ? p['id'] as int : int.parse(p['id'].toString())): Map<String, dynamic>.from(p as Map),
+    };
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Stock Adjustment History'),
+        content: SizedBox(
+          width: 560,
+          child: rows.isEmpty
+              ? const Text('No stock adjustments recorded yet.')
+              : ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: rows.length,
+                  itemBuilder: (_, idx) {
+                    final r = rows[idx];
+                    final pid = r['product_id'] is int ? r['product_id'] as int : int.tryParse(r['product_id']?.toString() ?? '');
+                    final prod = pid != null ? prodById[pid] : null;
+                    final pName = prod != null
+                        ? CalculationService.formatProductDisplayName(prod['name'], product: prod)
+                        : 'Product #${r['product_id']}';
+                    final pUnit = prod?['primary_unit']?.toString() ?? '';
+                    final sUnit = prod?['secondary_unit']?.toString() ?? '';
+                    final adjP = (r['adjustment_primary'] as num?)?.toDouble() ?? 0.0;
+                    final adjS = (r['adjustment_secondary'] as num?)?.toDouble();
+                    final deltaStr = '${adjP > 0 ? '+' : ''}${CalculationService.formatStockQuantity(adjP)} $pUnit' +
+                        (adjS != null && sUnit.isNotEmpty && sUnit.toLowerCase() != 'none'
+                            ? ' / ${adjS > 0 ? '+' : ''}${CalculationService.formatStockQuantity(adjS)} $sUnit'
+                            : '');
+                    final isRev = r['is_reversed'] == true || r['status'] == 'Reversed' || r['status'] == 'Corrected';
+                    return ListTile(
+                      dense: true,
+                      title: Text(
+                        '$pName • $deltaStr',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          decoration: isRev ? TextDecoration.lineThrough : null,
+                        ),
+                      ),
+                      subtitle: Text(
+                        '${FormatService.formatDate(r['adjustment_date']?.toString())} • ${r['reason'] ?? '-'} (${r['status'] ?? 'Active'})',
+                      ),
+                    );
+                  },
+                ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+        ],
+      ),
+    );
+  }
+
+  Widget _detailRow(String label, String value, {bool bold = false}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Flexible(
+            child: Text(label, style: TextStyle(fontSize: 13, fontWeight: bold ? FontWeight.bold : FontWeight.normal)),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: bold ? FontWeight.bold : FontWeight.w600,
+              color: bold ? Colors.blue.shade900 : null,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -213,6 +508,7 @@ class _StockTabState extends State<StockTab> {
               side: isNegative ? BorderSide(color: Colors.red.shade300, width: 1.2) : BorderSide.none,
             ),
             child: ListTile(
+              onTap: () => _showProductStockDetailsDialog(p),
               leading: Icon(
                 isNegative ? Icons.warning : Icons.category,
                 color: isNegative ? Colors.red : Colors.blue,
@@ -291,10 +587,15 @@ class _StockTabState extends State<StockTab> {
                       Provider.of<CompanyProvider>(context, listen: false).hasPermission('inventory', 'update') ||
                       Provider.of<CompanyProvider>(context, listen: false).hasPermission('inventory', 'manage') ||
                       Provider.of<CompanyProvider>(context, listen: false).hasPermission('inventory', 'create')) ...[
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 4),
+                    IconButton(
+                      icon: const Icon(Icons.info_outline, color: Colors.blue),
+                      tooltip: 'Stock Breakdown & History',
+                      onPressed: () => _showProductStockDetailsDialog(p),
+                    ),
                     IconButton(
                       icon: const Icon(Icons.tune, color: Colors.blueGrey),
-                      tooltip: 'Adjust Stock / Reconcile',
+                      tooltip: 'Add Stock Adjustment',
                       onPressed: () => _showAdjustStockDialog(p),
                     ),
                   ],
@@ -319,38 +620,48 @@ class _StockTabState extends State<StockTab> {
                     : "Stock As Of: ${FormatService.formatDate(_selectedDate)}",
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
-              Row(
-                children: [
+              const SizedBox(width: 8),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    alignment: WrapAlignment.end,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.history, size: 18),
+                    label: const Text("History"),
+                    onPressed: _showCompanyAdjustmentHistoryDialog,
+                  ),
                   if (_selectedDate == null &&
                       (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin ||
                           Provider.of<CompanyProvider>(context, listen: false).hasPermission('inventory.adjustments', 'create') ||
                           Provider.of<CompanyProvider>(context, listen: false).hasPermission('inventory.adjustments', 'manage') ||
                           Provider.of<CompanyProvider>(context, listen: false).hasPermission('inventory', 'update') ||
                           Provider.of<CompanyProvider>(context, listen: false).hasPermission('inventory', 'manage')))
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8.0),
-                      child: OutlinedButton.icon(
-                        icon: const Icon(Icons.sync, size: 18),
-                        label: const Text("Sync Stock"),
-                        onPressed: () async {
-                          final api = Provider.of<ApiService>(context, listen: false);
-                          final messenger = ScaffoldMessenger.of(context);
-                          final ok = await api.reconcileStock(forceFromBills: true, notify: false);
-                          if (!mounted) return;
-                          await _loadData();
-                          if (!mounted) return;
-                          messenger.showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                ok
-                                    ? 'Stock recalculated from Purchases, Production & Sales'
-                                    : 'Unable to recalculate stock from server',
-                              ),
-                              backgroundColor: ok ? Colors.green : Colors.orange,
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.sync, size: 18),
+                      label: const Text("Sync Stock"),
+                      onPressed: () async {
+                        final api = Provider.of<ApiService>(context, listen: false);
+                        final messenger = ScaffoldMessenger.of(context);
+                        final ok = await api.reconcileStock(forceFromBills: true, notify: false);
+                        if (!mounted) return;
+                        await _loadData();
+                        if (!mounted) return;
+                        messenger.showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              ok
+                                  ? 'Stock recalculated from Opening, Purchases, Production, Sales & Adjustments'
+                                  : 'Unable to recalculate stock from server',
                             ),
-                          );
-                        },
-                      ),
+                            backgroundColor: ok ? Colors.green : Colors.orange,
+                          ),
+                        );
+                      },
                     ),
                   if (_selectedDate != null)
                     IconButton(
@@ -376,7 +687,9 @@ class _StockTabState extends State<StockTab> {
                       }
                     },
                   ),
-                ],
+                    ],
+                  ),
+                ),
               ),
             ],
           ),
@@ -388,28 +701,29 @@ class _StockTabState extends State<StockTab> {
 }
 
 typedef AdjustStockSaveCallback = Future<void> Function({
-  required double primaryQty,
-  double? secondaryQty,
-  double? openingPrimaryQty,
-  double? openingSecondaryQty,
+  required double adjustmentPrimary,
+  double? adjustmentSecondary,
+  double? openingStockPrimary,
+  double? openingStockSecondary,
   required String reason,
+  required String adjustmentDate,
   required String lastEditedUnit,
   required String idempotencyKey,
 });
 
-/// Dialog allowing physical stock & opening stock adjustment via Primary and Secondary units.
+/// Dialog allowing editable Opening Stock, read-only auto-calculated Current Stock, and signed Stock Adjustment inputs.
 class AdjustStockDialog extends StatefulWidget {
   final Map<String, dynamic> product;
   final AdjustStockSaveCallback onSave;
   final Map<String, dynamic>? stockBreakdown;
-  final ValueChanged<bool>? onOpeningOnlyModeChanged;
+  final Map<String, dynamic>? initialAdjustment;
 
   const AdjustStockDialog({
     super.key,
     required this.product,
     required this.onSave,
     this.stockBreakdown,
-    this.onOpeningOnlyModeChanged,
+    this.initialAdjustment,
   });
 
   @override
@@ -420,124 +734,122 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _openingPrimaryCtrl;
   late final TextEditingController _openingSecondaryCtrl;
-  late final TextEditingController _primaryCtrl;
-  late final TextEditingController _secondaryCtrl;
+  late final TextEditingController _adjPrimaryCtrl;
+  late final TextEditingController _adjSecondaryCtrl;
   late final TextEditingController _reasonCtrl;
 
+  late final String _productName;
+  late final String _productType;
   late final String _primaryUnit;
   late final String _secondaryUnit;
   late final bool _hasSecondary;
   late final double _convFactor;
   late final bool _hasValidConv;
   late final bool _autoSyncUnits;
-  late final double _currentPrimary;
-  late final double? _currentSecondary;
-  late final double _initialOpeningPrimary;
-  late final double? _initialOpeningSecondary;
-  double _prevOpeningPrimary = 0.0;
-  double _prevOpeningSecondary = 0.0;
-  late final double? _netMovementsPrimary;
-  late final double? _netMovementsSecondary;
+
+  late final double _openingPrimary;
+  late final double? _openingSecondary;
+  late final double _baseCurrentPrimary;
+  late final double? _baseCurrentSecondary;
+  late DateTime _adjustmentDate;
   late final String _idempotencyKey;
 
   bool _isUpdating = false;
   bool _isSubmitting = false;
-  bool _currentManuallyEdited = false;
   String _lastEditedUnit = 'primary';
   String? _submitError;
 
   @override
   void initState() {
     super.initState();
+    _productName = CalculationService.formatProductDisplayName(widget.product['name'], product: widget.product);
+    _productType = (widget.product['product_type'] is Map
+            ? widget.product['product_type']['name']
+            : (widget.stockBreakdown?['product_type'] ?? widget.product['type_name']))
+        ?.toString()
+        .trim() ?? 'General';
     _primaryUnit = (widget.product['primary_unit'] ?? 'Primary').toString().trim();
     final rawSec = widget.product['secondary_unit']?.toString().trim();
     _hasSecondary = CalculationService.hasSecondaryUnit(rawSec);
-    _secondaryUnit = _hasSecondary ? rawSec! : '';
+    _secondaryUnit = _hasSecondary ? rawSec! : 'None';
     _convFactor = (widget.product['conversion_factor'] as num?)?.toDouble() ?? 1.0;
     _hasValidConv = CalculationService.isValidConversionFactor(_convFactor);
     final rawAc = widget.product['auto_convert'];
     _autoSyncUnits = rawAc == null ? true : CalculationService.isProductAutoConvert(widget.product);
 
     final bd = widget.stockBreakdown;
-    final bool useBreakdown = bd != null &&
-        bd['has_manual_adjustment'] != true &&
-        bd['computed_stock_primary'] != null;
-
-    final double rawOpenPri = useBreakdown && bd['opening_stock_primary'] != null
-        ? (bd['opening_stock_primary'] as num).toDouble()
-        : ((widget.product['opening_stock_primary'] as num?)?.toDouble() ?? 0.0);
-    _initialOpeningPrimary = rawOpenPri;
-
-    final double? rawOpenSec = useBreakdown && bd['opening_stock_secondary'] != null
-        ? (bd['opening_stock_secondary'] as num).toDouble()
-        : (widget.product['opening_stock_secondary'] as num?)?.toDouble();
-    final double? openSec = _hasSecondary
+    _openingPrimary = (bd?['opening_stock_primary'] as num?)?.toDouble() ??
+        (widget.product['opening_stock_primary'] as num?)?.toDouble() ??
+        0.0;
+    final rawOpenSec = (bd?['opening_stock_secondary'] as num?)?.toDouble() ??
+        (widget.product['opening_stock_secondary'] as num?)?.toDouble();
+    _openingSecondary = _hasSecondary
         ? (_autoSyncUnits && _hasValidConv
-            ? CalculationService.convertPrimaryToSecondary(_initialOpeningPrimary, _convFactor)
+            ? CalculationService.convertPrimaryToSecondary(_openingPrimary, _convFactor)
             : (rawOpenSec ??
                 (_hasValidConv
-                    ? CalculationService.convertPrimaryToSecondary(_initialOpeningPrimary, _convFactor)
+                    ? CalculationService.convertPrimaryToSecondary(_openingPrimary, _convFactor)
                     : 0.0)))
         : null;
-    _initialOpeningSecondary = openSec;
-    _prevOpeningPrimary = _initialOpeningPrimary;
-    _prevOpeningSecondary = openSec ?? 0.0;
 
-    if (bd != null && bd['computed_stock_primary'] != null) {
-      final bdOpen = (bd['opening_stock_primary'] as num?)?.toDouble() ?? _initialOpeningPrimary;
-      final bdComp = (bd['computed_stock_primary'] as num?)?.toDouble() ?? 0.0;
-      _netMovementsPrimary = bdComp - bdOpen;
-      if (_hasSecondary && bd['computed_stock_secondary'] != null) {
-        final bdOpenSec = (bd['opening_stock_secondary'] as num?)?.toDouble() ?? (openSec ?? 0.0);
-        final bdCompSec = (bd['computed_stock_secondary'] as num).toDouble();
-        _netMovementsSecondary = bdCompSec - bdOpenSec;
-      } else {
-        _netMovementsSecondary = null;
-      }
-    } else {
-      _netMovementsPrimary = null;
-      _netMovementsSecondary = null;
-    }
+    final rawCompPri = (bd?['computed_stock_primary'] as num?)?.toDouble() ??
+        (widget.product['stock_primary'] as num?)?.toDouble() ??
+        0.0;
+    final rawCompSec = (bd?['computed_stock_secondary'] as num?)?.toDouble() ??
+        (widget.product['stock_secondary'] as num?)?.toDouble();
+    final initAdj = widget.initialAdjustment;
+    final double initAdjPri = initAdj != null ? ((initAdj['adjustment_primary'] as num?)?.toDouble() ?? 0.0) : 0.0;
+    final double? initAdjSec = initAdj != null && initAdj['adjustment_secondary'] != null
+        ? (initAdj['adjustment_secondary'] as num).toDouble()
+        : (_hasSecondary ? 0.0 : null);
 
-    _currentPrimary = useBreakdown
-        ? (bd['computed_stock_primary'] as num).toDouble()
-        : (widget.product['stock_primary'] as num? ?? 0.0).toDouble();
-    final double? rawCurSec = useBreakdown && bd['computed_stock_secondary'] != null
-        ? (bd['computed_stock_secondary'] as num).toDouble()
-        : (widget.product['stock_secondary'] as num?)?.toDouble();
+    // When correcting an existing active adjustment, base stock excludes the replaced adjustment's delta
+    _baseCurrentPrimary = initAdj != null && initAdj['is_reversed'] != true
+        ? double.parse((rawCompPri - initAdjPri).toStringAsFixed(4))
+        : rawCompPri;
     final double? curSec = _hasSecondary
         ? (_autoSyncUnits && _hasValidConv
-            ? CalculationService.convertPrimaryToSecondary(_currentPrimary, _convFactor)
-            : (rawCurSec ??
-                (_hasValidConv
-                    ? CalculationService.convertPrimaryToSecondary(_currentPrimary, _convFactor)
-                    : null)))
+            ? CalculationService.convertPrimaryToSecondary(_baseCurrentPrimary, _convFactor)
+            : ((rawCompSec ??
+                    (_hasValidConv
+                        ? CalculationService.convertPrimaryToSecondary(rawCompPri, _convFactor)
+                        : 0.0)) -
+                (initAdj != null && initAdj['is_reversed'] != true ? (initAdjSec ?? 0.0) : 0.0)))
         : null;
-    _currentSecondary = curSec;
+    _baseCurrentSecondary = curSec;
 
     _openingPrimaryCtrl = TextEditingController(
-      text: CalculationService.formatStockQuantity(_initialOpeningPrimary),
+      text: CalculationService.formatStockQuantity(_openingPrimary),
     );
     _openingSecondaryCtrl = TextEditingController(
-      text: openSec != null ? CalculationService.formatStockQuantity(openSec) : '',
+      text: _hasSecondary && _openingSecondary != null
+          ? CalculationService.formatStockQuantity(_openingSecondary!)
+          : '',
     );
-    _primaryCtrl = TextEditingController(
-      text: CalculationService.formatStockQuantity(_currentPrimary),
+    _adjPrimaryCtrl = TextEditingController(
+      text: initAdj != null ? CalculationService.formatStockQuantity(initAdjPri) : '0',
     );
-    _secondaryCtrl = TextEditingController(
-      text: curSec != null ? CalculationService.formatStockQuantity(curSec) : '',
+    _adjSecondaryCtrl = TextEditingController(
+      text: _hasSecondary
+          ? (initAdj != null && initAdjSec != null
+              ? CalculationService.formatStockQuantity(initAdjSec)
+              : '0')
+          : '',
     );
-    _reasonCtrl = TextEditingController(text: 'Physical Stock Reconciliation');
-    _idempotencyKey =
-        'adj_${widget.product['id']}_${DateTime.now().microsecondsSinceEpoch}';
+    _reasonCtrl = TextEditingController(
+      text: initAdj?['reason']?.toString() ?? '',
+    );
+    final parsedInitDate = FormatService.tryParseDate(initAdj?['adjustment_date']?.toString());
+    _adjustmentDate = parsedInitDate ?? DateTime.now();
+    _idempotencyKey = 'adj_${widget.product['id']}_${DateTime.now().microsecondsSinceEpoch}';
   }
 
   @override
   void dispose() {
     _openingPrimaryCtrl.dispose();
     _openingSecondaryCtrl.dispose();
-    _primaryCtrl.dispose();
-    _secondaryCtrl.dispose();
+    _adjPrimaryCtrl.dispose();
+    _adjSecondaryCtrl.dispose();
     _reasonCtrl.dispose();
     super.dispose();
   }
@@ -549,111 +861,85 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
     );
   }
 
-  void _onOpeningQuantityChanged(String rawValue, {required bool fromPrimary}) {
-    if (_isUpdating) return;
-    if (_submitError != null) {
-      setState(() => _submitError = null);
-    }
-    final trimmed = rawValue.trim();
-    final parsed = trimmed.isEmpty ? 0.0 : double.tryParse(trimmed);
-    if (parsed == null || !parsed.isFinite || parsed < 0) return;
-
-    _isUpdating = true;
-    try {
-      if (_autoSyncUnits && _hasSecondary && _hasValidConv) {
-        final newOpenPri = fromPrimary
-            ? parsed
-            : CalculationService.convertSecondaryToPrimary(parsed, _convFactor);
-        final newOpenSec = fromPrimary
-            ? CalculationService.convertPrimaryToSecondary(parsed, _convFactor)
-            : parsed;
-        if (trimmed.isEmpty) {
-          (fromPrimary ? _openingSecondaryCtrl : _openingPrimaryCtrl).clear();
-        } else {
-          _setCtrlText(
-            fromPrimary ? _openingSecondaryCtrl : _openingPrimaryCtrl,
-            CalculationService.formatStockQuantity(fromPrimary ? newOpenSec : newOpenPri),
-          );
-        }
-        final deltaPri = newOpenPri - _prevOpeningPrimary;
-        _prevOpeningPrimary = newOpenPri;
-        _prevOpeningSecondary = newOpenSec;
-
-        final double nextCurPri;
-        if (!_currentManuallyEdited && _netMovementsPrimary != null) {
-          nextCurPri = (newOpenPri + _netMovementsPrimary!).clamp(0.0, double.infinity);
-        } else {
-          final oldCurPri = double.tryParse(_primaryCtrl.text.trim()) ?? _currentPrimary;
-          nextCurPri = (oldCurPri + deltaPri).clamp(0.0, double.infinity);
-        }
-        final nextCurSec = CalculationService.convertPrimaryToSecondary(nextCurPri, _convFactor);
-        _setCtrlText(_primaryCtrl, CalculationService.formatStockQuantity(nextCurPri));
-        _setCtrlText(_secondaryCtrl, CalculationService.formatStockQuantity(nextCurSec));
-      } else {
-        if (fromPrimary) {
-          final deltaPri = parsed - _prevOpeningPrimary;
-          _prevOpeningPrimary = parsed;
-          final double nextCurPri;
-          if (!_currentManuallyEdited && _netMovementsPrimary != null) {
-            nextCurPri = (parsed + _netMovementsPrimary!).clamp(0.0, double.infinity);
-          } else {
-            final oldCurPri = double.tryParse(_primaryCtrl.text.trim()) ?? _currentPrimary;
-            nextCurPri = (oldCurPri + deltaPri).clamp(0.0, double.infinity);
-          }
-          _setCtrlText(_primaryCtrl, CalculationService.formatStockQuantity(nextCurPri));
-        } else {
-          final deltaSec = parsed - _prevOpeningSecondary;
-          _prevOpeningSecondary = parsed;
-          final double nextCurSec;
-          if (!_currentManuallyEdited && _netMovementsSecondary != null) {
-            nextCurSec = (parsed + _netMovementsSecondary!).clamp(0.0, double.infinity);
-          } else {
-            final oldCurSec = double.tryParse(_secondaryCtrl.text.trim()) ?? (_currentSecondary ?? 0.0);
-            nextCurSec = (oldCurSec + deltaSec).clamp(0.0, double.infinity);
-          }
-          _setCtrlText(_secondaryCtrl, CalculationService.formatStockQuantity(nextCurSec));
-        }
-      }
-    } finally {
-      _isUpdating = false;
-    }
+  double _parseSignedOrZero(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty || trimmed == '-' || trimmed == '+') return 0.0;
+    final parsed = double.tryParse(trimmed);
+    return (parsed != null && parsed.isFinite) ? parsed : 0.0;
   }
 
-  void _onQuantityChanged(String rawValue, {required bool fromPrimary}) {
+  double _parseNonNegOr(String text, double fallback) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return 0.0;
+    final parsed = double.tryParse(trimmed);
+    return (parsed != null && parsed.isFinite && parsed >= 0) ? parsed : fallback;
+  }
+
+  void _onOpeningChanged(String rawValue, {required bool fromPrimary}) {
     if (_isUpdating) return;
-    _currentManuallyEdited = true;
-    _lastEditedUnit = fromPrimary ? 'primary' : 'secondary';
-    if (_submitError != null) {
-      setState(() => _submitError = null);
-    }
+    setState(() => _submitError = null);
     if (!_autoSyncUnits || !_hasSecondary || !_hasValidConv) return;
 
-    final targetCtrl = fromPrimary ? _secondaryCtrl : _primaryCtrl;
+    final targetCtrl = fromPrimary ? _openingSecondaryCtrl : _openingPrimaryCtrl;
     _isUpdating = true;
     try {
       final trimmed = rawValue.trim();
       if (trimmed.isEmpty) {
-        targetCtrl.clear();
+        _setCtrlText(targetCtrl, '0');
         return;
       }
       final parsed = double.tryParse(trimmed);
       if (parsed == null || !parsed.isFinite || parsed < 0) return;
       final converted = fromPrimary
-          ? CalculationService.convertPrimaryToSecondary(parsed, _convFactor)
-          : CalculationService.convertSecondaryToPrimary(parsed, _convFactor);
-      final formatted = CalculationService.formatStockQuantity(converted);
-      _setCtrlText(targetCtrl, formatted);
+          ? CalculationService.roundStockQuantity(parsed / _convFactor)
+          : CalculationService.roundStockQuantity(parsed * _convFactor);
+      _setCtrlText(targetCtrl, CalculationService.formatStockQuantity(converted));
     } finally {
       _isUpdating = false;
     }
   }
 
-  String? _validateQuantity(String? value, String unitLabel) {
+  String? _validateOpeningQuantity(String? value, String unitLabel) {
     final trimmed = value?.trim() ?? '';
-    if (trimmed.isEmpty) return 'Enter $unitLabel quantity';
+    if (trimmed.isEmpty) return 'Enter Opening $unitLabel';
     final parsed = double.tryParse(trimmed);
-    if (parsed == null || !parsed.isFinite) return 'Enter a valid number';
-    if (parsed < 0) return 'Quantity cannot be negative';
+    if (parsed == null || !parsed.isFinite) return 'Enter a valid number for Opening $unitLabel';
+    if (parsed < 0) return 'Opening quantity cannot be negative';
+    return null;
+  }
+
+  void _onAdjustmentChanged(String rawValue, {required bool fromPrimary}) {
+    if (_isUpdating) return;
+    _lastEditedUnit = fromPrimary ? 'primary' : 'secondary';
+    setState(() => _submitError = null);
+
+    if (!_autoSyncUnits || !_hasSecondary || !_hasValidConv) return;
+
+    final targetCtrl = fromPrimary ? _adjSecondaryCtrl : _adjPrimaryCtrl;
+    _isUpdating = true;
+    try {
+      final trimmed = rawValue.trim();
+      if (trimmed.isEmpty) {
+        _setCtrlText(targetCtrl, '0');
+        return;
+      }
+      if (trimmed == '-' || trimmed == '+') return;
+      final parsed = double.tryParse(trimmed);
+      if (parsed == null || !parsed.isFinite) return;
+      final converted = fromPrimary
+          ? CalculationService.roundStockQuantity(parsed / _convFactor)
+          : CalculationService.roundStockQuantity(parsed * _convFactor);
+      _setCtrlText(targetCtrl, CalculationService.formatStockQuantity(converted));
+    } finally {
+      _isUpdating = false;
+    }
+  }
+
+  String? _validateSignedQuantity(String? value, String unitLabel) {
+    final trimmed = value?.trim() ?? '';
+    if (trimmed.isEmpty) return null; // treated as 0
+    final parsed = double.tryParse(trimmed);
+    if (parsed == null || !parsed.isFinite) return 'Enter a valid number for $unitLabel';
     return null;
   }
 
@@ -668,48 +954,57 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
     }
     if (!(_formKey.currentState?.validate() ?? false)) return;
 
-    final rawOpenPri = double.tryParse(_openingPrimaryCtrl.text.trim()) ?? 0.0;
-    final rawOpenSec = _hasSecondary ? (double.tryParse(_openingSecondaryCtrl.text.trim()) ?? 0.0) : null;
-    final rawPri = double.parse(_primaryCtrl.text.trim());
-    double finalPrimary;
-    double? finalSecondary;
+    final double newOpenPri = CalculationService.roundStockQuantity(
+      _parseNonNegOr(_openingPrimaryCtrl.text, _openingPrimary),
+    );
+    final double? newOpenSec = _hasSecondary
+        ? CalculationService.roundStockQuantity(
+            _parseNonNegOr(_openingSecondaryCtrl.text, _openingSecondary ?? 0.0),
+          )
+        : null;
+    final bool openingChanged = (newOpenPri - _openingPrimary).abs() > 1e-6 ||
+        (_hasSecondary &&
+            newOpenSec != null &&
+            (newOpenSec - (_openingSecondary ?? 0.0)).abs() > 1e-6);
 
-    if (_hasSecondary) {
-      final rawSec = double.parse(_secondaryCtrl.text.trim());
-      if (_autoSyncUnits) {
-        if (!CalculationService.areStockQuantitiesConsistent(
-          primaryQty: rawPri,
-          secondaryQty: rawSec,
-          conversionFactor: _convFactor,
-        )) {
-          setState(() {
-            _submitError =
-                'Primary and Secondary quantities do not match the configured conversion ratio.';
-          });
-          return;
-        }
-        if (_lastEditedUnit == 'secondary') {
-          finalSecondary = CalculationService.roundStockQuantity(rawSec);
-          finalPrimary = CalculationService.convertSecondaryToPrimary(rawSec, _convFactor);
-        } else {
-          finalPrimary = CalculationService.roundStockQuantity(rawPri);
-          finalSecondary = CalculationService.convertPrimaryToSecondary(rawPri, _convFactor);
-        }
+    final rawPriText = _adjPrimaryCtrl.text.trim();
+    final rawSecText = _adjSecondaryCtrl.text.trim();
+    final double parsedPri = rawPriText.isEmpty ? 0.0 : (double.tryParse(rawPriText) ?? 0.0);
+    final double? parsedSec = _hasSecondary
+        ? (rawSecText.isEmpty ? 0.0 : (double.tryParse(rawSecText) ?? 0.0))
+        : null;
+
+    double adjPri;
+    double? adjSec;
+    if (_hasSecondary && _autoSyncUnits) {
+      if (_lastEditedUnit == 'secondary') {
+        adjSec = CalculationService.roundStockQuantity(parsedSec ?? 0.0);
+        adjPri = CalculationService.roundStockQuantity(adjSec * _convFactor);
       } else {
-        finalPrimary = CalculationService.roundStockQuantity(rawPri);
-        finalSecondary = CalculationService.roundStockQuantity(rawSec);
+        adjPri = CalculationService.roundStockQuantity(parsedPri);
+        adjSec = CalculationService.roundStockQuantity(adjPri / _convFactor);
       }
     } else {
-      finalPrimary = CalculationService.roundStockQuantity(rawPri);
-      finalSecondary = null;
+      adjPri = CalculationService.roundStockQuantity(parsedPri);
+      adjSec = _hasSecondary ? CalculationService.roundStockQuantity(parsedSec ?? 0.0) : null;
     }
 
-    final bool openingChanged = (rawOpenPri - _initialOpeningPrimary).abs() > 1e-6 ||
-        (rawOpenSec != null &&
-            _initialOpeningSecondary != null &&
-            (rawOpenSec - _initialOpeningSecondary!).abs() > 1e-6);
-    final bool isOpeningOnlyMode = !_currentManuallyEdited && openingChanged;
-    widget.onOpeningOnlyModeChanged?.call(isOpeningOnlyMode);
+    final bool hasDelta = adjPri.abs() >= 1e-9 || (adjSec != null && adjSec.abs() >= 1e-9);
+    if (!hasDelta && !openingChanged) {
+      setState(() {
+        _submitError = 'Enter a non-zero adjustment quantity or change Opening Stock.';
+      });
+      return;
+    }
+
+    final reason = _reasonCtrl.text.trim();
+    if (hasDelta && reason.isEmpty) {
+      setState(() {
+        _submitError = 'Adjustment Reason is required.';
+      });
+      return;
+    }
+    final effectiveReason = reason.isNotEmpty ? reason : 'Opening Stock Update';
 
     setState(() {
       _isSubmitting = true;
@@ -718,13 +1013,12 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
 
     try {
       await widget.onSave(
-        primaryQty: finalPrimary,
-        secondaryQty: finalSecondary,
-        openingPrimaryQty: CalculationService.roundStockQuantity(rawOpenPri),
-        openingSecondaryQty: rawOpenSec != null ? CalculationService.roundStockQuantity(rawOpenSec) : null,
-        reason: _reasonCtrl.text.trim().isEmpty
-            ? 'Physical Stock Reconciliation'
-            : _reasonCtrl.text.trim(),
+        adjustmentPrimary: adjPri,
+        adjustmentSecondary: adjSec,
+        openingStockPrimary: openingChanged ? newOpenPri : null,
+        openingStockSecondary: openingChanged ? newOpenSec : null,
+        reason: effectiveReason,
+        adjustmentDate: FormatService.toIsoDate(_adjustmentDate),
         lastEditedUnit: _lastEditedUnit,
         idempotencyKey: _idempotencyKey,
       );
@@ -738,203 +1032,239 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
     }
   }
 
+  Widget _readOnlyBox(String label, String value, {Key? fieldKey, Color? fillColor, Color? textColor}) {
+    return InputDecorator(
+      key: fieldKey,
+      decoration: InputDecoration(
+        labelText: label,
+        border: const OutlineInputBorder(),
+        filled: true,
+        fillColor: fillColor ?? Colors.grey.shade100,
+        isDense: true,
+      ),
+      child: Text(
+        value,
+        style: TextStyle(
+          fontWeight: FontWeight.w600,
+          color: textColor ?? Colors.black87,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final isNegativeCurrent = _currentPrimary < 0;
-    final currentPriStr = CalculationService.formatStockQuantity(_currentPrimary);
-    final curSec = _currentSecondary;
-    final currentText = curSec != null
-        ? '$currentPriStr $_primaryUnit (${CalculationService.formatStockQuantity(curSec)} $_secondaryUnit)'
-        : '$currentPriStr $_primaryUnit';
+    final double curOpenPri = _parseNonNegOr(_openingPrimaryCtrl.text, _openingPrimary);
+    final double? curOpenSec = _hasSecondary
+        ? _parseNonNegOr(_openingSecondaryCtrl.text, _openingSecondary ?? 0.0)
+        : null;
+    final double openDeltaPri = curOpenPri - _openingPrimary;
+    final double openDeltaSec = _hasSecondary ? ((curOpenSec ?? 0.0) - (_openingSecondary ?? 0.0)) : 0.0;
+
+    final double adjPri = _parseSignedOrZero(_adjPrimaryCtrl.text);
+    final double adjSec = _hasSecondary ? _parseSignedOrZero(_adjSecondaryCtrl.text) : 0.0;
+    final double previewPri = CalculationService.roundStockQuantity(_baseCurrentPrimary + openDeltaPri + adjPri);
+    final double? previewSec = _hasSecondary
+        ? (_autoSyncUnits && _hasValidConv
+            ? CalculationService.roundStockQuantity(previewPri / _convFactor)
+            : CalculationService.roundStockQuantity((_baseCurrentSecondary ?? 0.0) + openDeltaSec + adjSec))
+        : null;
+
+    final String baseCurrentText = _hasSecondary && _baseCurrentSecondary != null
+        ? '${CalculationService.formatStockQuantity(_baseCurrentPrimary)} $_primaryUnit / ${CalculationService.formatStockQuantity(_baseCurrentSecondary!)} $_secondaryUnit'
+        : '${CalculationService.formatStockQuantity(_baseCurrentPrimary)} $_primaryUnit';
+    final String previewCurrentText = _hasSecondary && previewSec != null
+        ? '${CalculationService.formatStockQuantity(previewPri)} $_primaryUnit / ${CalculationService.formatStockQuantity(previewSec)} $_secondaryUnit'
+        : '${CalculationService.formatStockQuantity(previewPri)} $_primaryUnit';
+
+    final bool isEditingExisting = widget.initialAdjustment != null;
+    final bd = widget.stockBreakdown;
 
     return AlertDialog(
-      title: Text('Adjust Stock: ${CalculationService.formatProductDisplayName(widget.product['name'], product: widget.product)}'),
-      content: SingleChildScrollView(
-        child: Form(
-          key: _formKey,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: isNegativeCurrent ? Colors.red.shade50 : Colors.blue.shade50,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Row(
+      title: Text(isEditingExisting ? 'Correct Stock Adjustment' : 'Adjust Stock / Opening Balance'),
+      content: SizedBox(
+        width: 480,
+        child: SingleChildScrollView(
+          child: Form(
+            key: _formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // 1. Product Name
+                _readOnlyBox('1. Product Name', _productName, fieldKey: const Key('adjust_product_name_readonly')),
+                const SizedBox(height: 10),
+                // 2. Product Type
+                _readOnlyBox('2. Product Type', _productType, fieldKey: const Key('adjust_product_type_readonly')),
+                const SizedBox(height: 10),
+                // 3. Primary Unit & 4. Secondary Unit
+                Row(
                   children: [
-                    Icon(
-                      isNegativeCurrent ? Icons.warning_amber : Icons.info_outline,
-                      color: isNegativeCurrent ? Colors.red.shade800 : Colors.blue.shade800,
-                      size: 20,
-                    ),
-                    const SizedBox(width: 8),
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Current Stock: $currentText',
-                            style: TextStyle(
-                              color: isNegativeCurrent ? Colors.red.shade900 : Colors.blue.shade900,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            _hasSecondary
-                                ? 'Conversion: 1 $_secondaryUnit = ${CalculationService.formatStockQuantity(_convFactor)} $_primaryUnit'
-                                : 'No secondary unit configured',
-                            style: TextStyle(
-                              color: isNegativeCurrent ? Colors.red.shade700 : Colors.blue.shade700,
-                              fontSize: 12,
-                            ),
-                          ),
-                          if (widget.stockBreakdown != null) ...[
-                            const SizedBox(height: 4),
-                            Text(
-                              () {
-                                final bd = widget.stockBreakdown!;
-                                final p = (bd['purchases_primary'] as num?)?.toDouble() ?? 0.0;
-                                final pr = (bd['production_primary'] as num?)?.toDouble() ?? 0.0;
-                                final rm = (bd['rm_consumption_primary'] as num?)?.toDouble() ?? 0.0;
-                                final s = (bd['sales_primary'] as num?)?.toDouble() ?? 0.0;
-                                return 'Bills: +${CalculationService.formatStockQuantity(p)} Pur, +${CalculationService.formatStockQuantity(pr)} Prod, -${CalculationService.formatStockQuantity(rm)} Used, -${CalculationService.formatStockQuantity(s)} Sales';
-                              }(),
-                              style: TextStyle(
-                                color: Colors.blueGrey.shade700,
-                                fontSize: 11,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
+                      child: _readOnlyBox('3. Primary Unit', _primaryUnit, fieldKey: const Key('adjust_primary_unit_readonly')),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: _readOnlyBox('4. Secondary Unit', _secondaryUnit, fieldKey: const Key('adjust_secondary_unit_readonly')),
                     ),
                   ],
                 ),
-              ),
-              if (_hasSecondary && !_hasValidConv) ...[
                 const SizedBox(height: 10),
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: Colors.orange.shade50,
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: Colors.orange.shade300),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.error_outline, color: Colors.orange.shade900, size: 18),
-                      const SizedBox(width: 8),
+                // 5. Opening Stock (Editable)
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextFormField(
+                        key: const Key('adjust_opening_primary_field'),
+                        controller: _openingPrimaryCtrl,
+                        enabled: !_isSubmitting && !isEditingExisting,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        decoration: InputDecoration(
+                          labelText: '5. Opening ($_primaryUnit)',
+                          border: const OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        onChanged: (val) => _onOpeningChanged(val, fromPrimary: true),
+                        validator: (val) => _validateOpeningQuantity(val, _primaryUnit),
+                      ),
+                    ),
+                    if (_hasSecondary) ...[
+                      const SizedBox(width: 10),
                       Expanded(
-                        child: Text(
-                          'Invalid conversion ratio ($_convFactor). Update product configuration first.',
-                          style: TextStyle(color: Colors.orange.shade900, fontSize: 12),
+                        child: TextFormField(
+                          key: const Key('adjust_opening_secondary_field'),
+                          controller: _openingSecondaryCtrl,
+                          enabled: !_isSubmitting && !isEditingExisting && (!_autoSyncUnits || _hasValidConv),
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          decoration: InputDecoration(
+                            labelText: '5. Opening ($_secondaryUnit)',
+                            border: const OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                          onChanged: (val) => _onOpeningChanged(val, fromPrimary: false),
+                          validator: (val) => _validateOpeningQuantity(val, _secondaryUnit),
                         ),
                       ),
                     ],
-                  ),
+                  ],
                 ),
-              ],
-              const SizedBox(height: 16),
-              const Text(
-                'Opening Stock (Editable)',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-              ),
-              const SizedBox(height: 8),
-              TextFormField(
-                key: const Key('adjust_opening_primary_field'),
-                controller: _openingPrimaryCtrl,
-                enabled: !_isSubmitting,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: InputDecoration(
-                  labelText: 'Opening Primary Stock ($_primaryUnit)',
-                  border: const OutlineInputBorder(),
-                  isDense: true,
-                  helperText: 'Updates Current Stock automatically when changed',
-                ),
-                onChanged: (val) => _onOpeningQuantityChanged(val, fromPrimary: true),
-                validator: (val) => _validateQuantity(val, 'Opening $_primaryUnit'),
-              ),
-              if (_hasSecondary) ...[
                 const SizedBox(height: 10),
+                // 6. Current Stock – Read Only (with live preview & formula)
+                _readOnlyBox(
+                  '6. Current Stock (Read Only)',
+                  'Current: $baseCurrentText\nPreview After Adjustment: $previewCurrentText',
+                  fieldKey: const Key('adjust_current_stock_readonly'),
+                  fillColor: previewPri < 0 ? Colors.red.shade50 : Colors.blue.shade50,
+                  textColor: previewPri < 0 ? Colors.red.shade900 : Colors.blue.shade900,
+                ),
+                if (bd != null) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    () {
+                      final p = (bd['purchases_primary'] as num?)?.toDouble() ?? 0.0;
+                      final pr = (bd['production_primary'] as num?)?.toDouble() ?? 0.0;
+                      final rm = (bd['rm_consumption_primary'] as num?)?.toDouble() ?? 0.0;
+                      final s = (bd['sales_primary'] as num?)?.toDouble() ?? 0.0;
+                      final a = (bd['adjustments_primary'] as num?)?.toDouble() ?? 0.0;
+                      return 'Formula: Opening (${CalculationService.formatStockQuantity(curOpenPri)}) + Pur (${CalculationService.formatStockQuantity(p)}) + Prod (${CalculationService.formatStockQuantity(pr)}) − Cons (${CalculationService.formatStockQuantity(rm)}) − Sales (${CalculationService.formatStockQuantity(s)}) + Adj (${CalculationService.formatStockQuantity(a)})';
+                    }(),
+                    style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade700),
+                  ),
+                ],
+                if (_hasSecondary && !_hasValidConv) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    'Invalid conversion ratio ($_convFactor). Update product configuration first.',
+                    style: TextStyle(color: Colors.orange.shade900, fontSize: 12),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                // 7. Primary Unit Adjustment
                 TextFormField(
-                  key: const Key('adjust_opening_secondary_field'),
-                  controller: _openingSecondaryCtrl,
-                  enabled: !_isSubmitting && (!_autoSyncUnits || _hasValidConv),
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  key: const Key('adjust_primary_field'),
+                  controller: _adjPrimaryCtrl,
+                  enabled: !_isSubmitting,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
                   decoration: InputDecoration(
-                    labelText: 'Opening Secondary Stock ($_secondaryUnit)',
+                    labelText: '7. Primary Unit Adjustment ($_primaryUnit)',
                     border: const OutlineInputBorder(),
-                    isDense: true,
+                    helperText: _hasSecondary && _autoSyncUnits
+                        ? 'Auto Convert ON: + add or − deduct $_primaryUnit (auto-updates $_secondaryUnit)'
+                        : 'Enter positive (+10) or negative (-5) $_primaryUnit adjustment independently',
                   ),
-                  onChanged: (val) => _onOpeningQuantityChanged(val, fromPrimary: false),
-                  validator: (val) => _validateQuantity(val, 'Opening $_secondaryUnit'),
+                  onChanged: (val) => _onAdjustmentChanged(val, fromPrimary: true),
+                  validator: (val) => _validateSignedQuantity(val, _primaryUnit),
                 ),
-              ],
-              const SizedBox(height: 16),
-              const Text(
-                'Current Stock (Editable)',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-              ),
-              const SizedBox(height: 8),
-              TextFormField(
-                key: const Key('adjust_primary_field'),
-                controller: _primaryCtrl,
-                enabled: !_isSubmitting,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: InputDecoration(
-                  labelText: 'Primary Quantity ($_primaryUnit)',
-                  border: const OutlineInputBorder(),
-                  helperText: _hasSecondary && _autoSyncUnits
-                      ? 'Enter $_primaryUnit count to auto-calculate $_secondaryUnit'
-                      : 'Enter physical warehouse stock count',
-                ),
-                onChanged: (val) => _onQuantityChanged(val, fromPrimary: true),
-                validator: (val) => _validateQuantity(val, _primaryUnit),
-              ),
-              if (_hasSecondary) ...[
+                // 8. Secondary Unit Adjustment
+                if (_hasSecondary) ...[
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    key: const Key('adjust_secondary_field'),
+                    controller: _adjSecondaryCtrl,
+                    enabled: !_isSubmitting && (!_autoSyncUnits || _hasValidConv),
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+                    decoration: InputDecoration(
+                      labelText: '8. Secondary Unit Adjustment ($_secondaryUnit)',
+                      border: const OutlineInputBorder(),
+                      helperText: _autoSyncUnits
+                          ? 'Auto Convert ON: + add or − deduct $_secondaryUnit (1 $_secondaryUnit = ${CalculationService.formatStockQuantity(_convFactor)} $_primaryUnit)'
+                          : 'Auto Convert OFF: independent $_secondaryUnit adjustment (+1 or -1)',
+                    ),
+                    onChanged: (val) => _onAdjustmentChanged(val, fromPrimary: false),
+                    validator: (val) => _validateSignedQuantity(val, _secondaryUnit),
+                  ),
+                ],
                 const SizedBox(height: 12),
+                // 9. Adjustment Reason
                 TextFormField(
-                  key: const Key('adjust_secondary_field'),
-                  controller: _secondaryCtrl,
-                  enabled: !_isSubmitting && (!_autoSyncUnits || _hasValidConv),
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: InputDecoration(
-                    labelText: 'Secondary Quantity ($_secondaryUnit)',
-                    border: const OutlineInputBorder(),
-                    helperText: _autoSyncUnits
-                        ? 'Enter $_secondaryUnit count to auto-calculate $_primaryUnit'
-                        : 'Enter manual $_secondaryUnit count',
+                  key: const Key('adjust_reason_field'),
+                  controller: _reasonCtrl,
+                  enabled: !_isSubmitting,
+                  decoration: const InputDecoration(
+                    labelText: '9. Adjustment Reason *',
+                    border: OutlineInputBorder(),
+                    helperText: 'Required for Stock Adjustments (e.g. Shrinkage, Damage, Physical Count)',
                   ),
-                  onChanged: (val) => _onQuantityChanged(val, fromPrimary: false),
-                  validator: (val) => _validateQuantity(val, _secondaryUnit),
                 ),
-              ],
-              const SizedBox(height: 12),
-              TextFormField(
-                key: const Key('adjust_reason_field'),
-                controller: _reasonCtrl,
-                enabled: !_isSubmitting,
-                decoration: const InputDecoration(
-                  labelText: 'Reason for Adjustment',
-                  border: OutlineInputBorder(),
-                  helperText: 'e.g. Opening Balance, Physical Count Reconciliation',
-                ),
-              ),
-              if (_submitError != null) ...[
                 const SizedBox(height: 12),
-                Text(
-                  _submitError!,
-                  style: TextStyle(
-                    color: Colors.red.shade700,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
+                // 10. Adjustment Date
+                InkWell(
+                  key: const Key('adjust_date_field'),
+                  onTap: _isSubmitting
+                      ? null
+                      : () async {
+                          final picked = await showDatePicker(
+                            context: context,
+                            initialDate: _adjustmentDate,
+                            firstDate: DateTime(2000),
+                            lastDate: DateTime(2100),
+                          );
+                          if (picked != null && mounted) {
+                            setState(() => _adjustmentDate = picked);
+                          }
+                        },
+                  child: InputDecorator(
+                    decoration: const InputDecoration(
+                      labelText: '10. Adjustment Date',
+                      border: OutlineInputBorder(),
+                      suffixIcon: Icon(Icons.calendar_today, size: 18),
+                    ),
+                    child: Text(FormatService.formatDate(_adjustmentDate)),
                   ),
                 ),
+                if (_submitError != null) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    _submitError!,
+                    style: TextStyle(
+                      color: Colors.red.shade700,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
       ),
@@ -944,6 +1274,7 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
           onPressed: _isSubmitting ? null : () => Navigator.pop(context, false),
           child: const Text('Cancel'),
         ),
+        // 11. Save Adjustment button
         ElevatedButton(
           key: const Key('adjust_save_button'),
           onPressed: _isSubmitting ? null : _handleSave,
@@ -957,7 +1288,7 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
                   height: 18,
                   child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                 )
-              : const Text('Save Stock'),
+              : const Text('Save Adjustment'),
         ),
       ],
     );

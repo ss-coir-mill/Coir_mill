@@ -71,14 +71,15 @@ void main() {
 
       // Find the HR & Payroll ExpansionTile
       expect(hrCardFinder, findsOneWidget);
-      expect(find.text('Wage types, base rates, and payroll master data'), findsOneWidget);
+      expect(find.text('Wage types, job work types, base rates, and payroll master data'), findsOneWidget);
 
       // Tap on HR & Payroll to expand it
       await tester.tap(hrCardFinder);
       await tester.pumpAndSettle();
 
-      // Verify Wage-Based Pay entry is present under HR & Payroll
+      // Verify Wage-Based Pay & Job Work Types entries are present under HR & Payroll
       expect(find.text('Wage-Based Pay'), findsOneWidget);
+      expect(find.text('Job Work Types'), findsOneWidget);
     });
 
     testWidgets('3. Tapping Wage-Based Pay opens WageBasedPayTab with lookup master configuration', (WidgetTester tester) async {

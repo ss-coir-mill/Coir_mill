@@ -204,6 +204,9 @@ class CompanyProvider extends ChangeNotifier {
     } else if (clean == 'payment_account_type' || clean == 'payment_account') {
       if (hasPermission('ledger.accounts', 'manage')) return true;
       if ((aLower == 'view' || aLower == 'read') && hasPermission('ledger.accounts', 'view')) return true;
+    } else if (clean == 'job_work_type' || clean == 'job_type') {
+      if (hasPermission('hr.job_work', 'manage')) return true;
+      if ((aLower == 'view' || aLower == 'read') && hasPermission('hr.job_work', 'view')) return true;
     } else if (clean == 'payment_mode' ||
         clean == 'general_expense_category' ||
         clean == 'general_income_category' ||

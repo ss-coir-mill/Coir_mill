@@ -274,12 +274,6 @@ class ConfigScreen extends StatelessWidget {
             MaterialPageRoute(builder: (_) => const ProductScreen()),
           ),
         ),
-      if (isSys || company.hasPermission('hr.job_work', 'view') || company.hasPermission('hr.job_work', 'manage') || company.hasLookupPermission('Job Type', 'view') || company.hasLookupPermission('Job Type', 'manage'))
-        _buildConfigItem(
-          'Job Types',
-          Icons.work_history,
-          () => _push(context, 'Job Types', const JobTypesTab()),
-        ),
       if (isSys || company.hasPermission('inventory.ratios', 'configure') || company.hasPermission('production.ratios', 'view') || company.hasPermission('production.batches', 'manage'))
         _buildConfigItem(
           'Production Ratios',
@@ -412,6 +406,18 @@ class ConfigScreen extends StatelessWidget {
             const WageBasedPayTab(),
           ),
         ),
+      if (isSys ||
+          company.hasPermission('hr.job_work', 'view') ||
+          company.hasPermission('hr.job_work', 'manage') ||
+          company.hasLookupPermission('Job Work Type', 'view') ||
+          company.hasLookupPermission('Job Work Type', 'manage') ||
+          company.hasLookupPermission('Job Type', 'view') ||
+          company.hasLookupPermission('Job Type', 'manage'))
+        _buildConfigItem(
+          'Job Work Types',
+          Icons.work_history,
+          () => _push(context, 'Job Work Types', const JobTypesTab()),
+        ),
     ];
 
     final hasAnyVisibleSection = systemItems.isNotEmpty ||
@@ -488,7 +494,7 @@ class ConfigScreen extends StatelessWidget {
             _buildCategoryCard(
               context,
               'HR & Payroll',
-              'Wage types, base rates, and payroll master data',
+              'Wage types, job work types, base rates, and payroll master data',
               Icons.badge_outlined,
               hrItems,
             ),
@@ -2592,7 +2598,7 @@ class _JobTypesTabState extends State<JobTypesTab> {
       barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(isEdit ? "Edit Job Type" : "Add Job Type"),
+          title: Text(isEdit ? "Edit Job Work Type" : "Add Job Work Type"),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -2626,7 +2632,7 @@ class _JobTypesTabState extends State<JobTypesTab> {
                 autofocus: true,
                 enabled: !isSaving,
                 decoration: const InputDecoration(
-                  labelText: "Job Type Name",
+                  labelText: "Job Work Type Name",
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -2693,8 +2699,8 @@ class _JobTypesTabState extends State<JobTypesTab> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text("Delete Job Type?"),
-        content: const Text("Are you sure you want to delete this job type?"),
+        title: const Text("Delete Job Work Type?"),
+        content: const Text("Are you sure you want to delete this job work type?"),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -2715,13 +2721,13 @@ class _JobTypesTabState extends State<JobTypesTab> {
         await api.deleteJobType(id);
         if (mounted) {
           messenger.showSnackBar(
-            const SnackBar(content: Text('Job type deleted successfully'), backgroundColor: Colors.teal),
+            const SnackBar(content: Text('Job work type deleted successfully'), backgroundColor: Colors.teal),
           );
         }
       } catch (e) {
         if (mounted) {
           messenger.showSnackBar(
-            SnackBar(content: Text('Failed to delete job type: $e'), backgroundColor: Colors.red),
+            SnackBar(content: Text('Failed to delete job work type: $e'), backgroundColor: Colors.red),
           );
         }
       } finally {
@@ -2737,6 +2743,9 @@ class _JobTypesTabState extends State<JobTypesTab> {
     if (_isLoading) return const Center(child: CircularProgressIndicator());
     final company = Provider.of<CompanyProvider>(context);
     final canManage = company.isSuperAdmin ||
+        company.hasPermission('hr.job_work', 'manage') ||
+        company.hasLookupPermission('Job Work Type', 'manage') ||
+        company.hasLookupPermission('Job Type', 'manage') ||
         company.hasPermission('settings.lookups', 'manage') ||
         company.hasPermission('settings', 'manage') ||
         company.hasPermission('config', 'manage');
@@ -2749,14 +2758,14 @@ class _JobTypesTabState extends State<JobTypesTab> {
             child: ElevatedButton.icon(
               onPressed: () => _showAddEditDialog(),
               icon: const Icon(Icons.add),
-              label: const Text("Add New Job Type"),
+              label: const Text("Add New Job Work Type"),
             ),
           ),
         Expanded(
           child: _types.isEmpty
               ? const Center(
                   child: Text(
-                    "No Job Types configured. Add one to get started.",
+                    "No Job Work Types configured. Add one to get started.",
                   ),
                 )
               : ListView.builder(

@@ -13,6 +13,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 import models
 from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
+from services.rounding_service import apply_round_off, ROUND_OFF_DEFAULTS
 
 
 WEEKDAY_NAME_TO_INDEX: Dict[str, int] = {
@@ -216,11 +217,12 @@ def resolve_payroll_payment_settlement(
     adv_ded: float,
     paid_amt: float,
     net_salary_override: Optional[float] = None,
+    final_net_round_mode: Optional[str] = None,
 ) -> Tuple[float, float, float, str]:
     """
     Computes net salary, total deductions, balance, and status for payroll settlement.
     Respects an explicit editable `net_salary_override` when supplied, and treats paying
-    either exact 2-decimal net, UI whole-rupee rounded net, or 5s/10s-ceiled net as Paid.
+    either exact 2-decimal net, configured rounded net, UI whole-rupee net, or 5s/10s-ceiled net as Paid.
     """
     applied_perm = 0.0 if is_final_att_sal else float(perm_ded or 0.0)
     total_deductions = round(float(adv_ded or 0.0) + applied_perm, 2)
@@ -234,16 +236,20 @@ def resolve_payroll_payment_settlement(
         return effective_net, total_deductions, raw_balance, status_val
 
     unrounded_net = round(float(gross or 0.0) - float(adv_ded or 0.0) - applied_perm, 2)
+    configured_net = apply_round_off(unrounded_net, final_net_round_mode) if final_net_round_mode else unrounded_net
     ceiled_net = ceil_to_10(unrounded_net)
     ceiled_5_net = ceil_to_5_and_10(unrounded_net)
     rounded_net = round_half_up_rupee(unrounded_net)
 
     raw_balance = round(unrounded_net - float(paid_amt or 0.0), 2)
+    configured_balance = round(configured_net - float(paid_amt or 0.0), 2)
     ceiled_balance = round(ceiled_net - float(paid_amt or 0.0), 2)
     ceiled_5_balance = round(ceiled_5_net - float(paid_amt or 0.0), 2)
     rounded_balance = round(rounded_net - float(paid_amt or 0.0), 2)
     if abs(raw_balance) <= 0.01:
         return unrounded_net, total_deductions, 0.0, "Paid"
+    if final_net_round_mode and abs(configured_balance) <= 0.01:
+        return configured_net, total_deductions, 0.0, "Paid"
     if abs(ceiled_balance) <= 0.01:
         return ceiled_net, total_deductions, 0.0, "Paid"
     if abs(ceiled_5_balance) <= 0.01:
@@ -252,7 +258,7 @@ def resolve_payroll_payment_settlement(
         return rounded_net, total_deductions, 0.0, "Paid"
 
     status_val = "Overpaid" if raw_balance < -0.01 else ("Partial" if paid_amt > 0 else "Unpaid")
-    return unrounded_net, total_deductions, raw_balance, status_val
+    return configured_net if final_net_round_mode else unrounded_net, total_deductions, configured_balance if final_net_round_mode else raw_balance, status_val
 
 
 def compute_auto_conversion_rate(
@@ -262,6 +268,7 @@ def compute_auto_conversion_rate(
     working_days_per_week: float = 6.0,
     reference_date: Optional[dt.date] = None,
     off_weekdays: Optional[Set[int]] = None,
+    round_off_mode: str = "normal",
 ) -> Tuple[float, Dict[str, Any]]:
     """
     Computes standard hourly Conversion Rate (Permission Rate):
@@ -310,7 +317,7 @@ def compute_auto_conversion_rate(
         app_days = 1.0
         period_days = 1
 
-    conv_rounded = round_half_up_rupee(conv)
+    conv_rounded = apply_round_off(conv, round_off_mode)
     return conv_rounded, {
         "wage_type": wt,
         "daily_working_hours": hours,
@@ -318,6 +325,7 @@ def compute_auto_conversion_rate(
         "calendar_days_in_period": period_days,
         "reference_month": f"{ref.year:04d}-{ref.month:02d}",
         "auto_conversion_rate": conv_rounded,
+        "round_off_mode": round_off_mode,
     }
 
 
@@ -325,6 +333,7 @@ def resolve_effective_conversion_rate(
     emp: Any,
     settings: HrScheduleSettings,
     reference_date: Optional[dt.date] = None,
+    round_off_mode: str = "normal",
 ) -> Tuple[float, float, str, Dict[str, Any]]:
     """
     Returns (effective_rate, auto_rate, mode, meta).
@@ -345,6 +354,7 @@ def resolve_effective_conversion_rate(
         working_days_per_week=settings.working_days_per_week,
         reference_date=reference_date,
         off_weekdays=settings.off_weekdays,
+        round_off_mode=round_off_mode,
     )
 
     if mode == "manual":
@@ -437,6 +447,7 @@ def calculate_daily_attendance_compensation(
     salary_adjustment: float,
     is_holiday: bool,
     settings: HrScheduleSettings,
+    conversion_round_mode: str = "normal",
 ) -> Dict[str, Any]:
     """Calculates authoritative single-day earnings, permission deduction, holiday pay, and final payable salary."""
     wt = normalize_wage_type(emp.get("wage_type") if isinstance(emp, dict) else getattr(emp, "wage_type", "Daily"))
@@ -458,7 +469,9 @@ def calculate_daily_attendance_compensation(
     else:
         actual_hours = float(hours_worked or 0.0) if float(hours_worked or 0.0) > 0 else emp_dh
 
-    eff_conv_rate, auto_conv_rate, rate_mode, conv_meta = resolve_effective_conversion_rate(emp, settings, att_date)
+    eff_conv_rate, auto_conv_rate, rate_mode, conv_meta = resolve_effective_conversion_rate(
+        emp, settings, att_date, round_off_mode=conversion_round_mode
+    )
 
     # Daily unit base pay
     month_working_days = get_month_working_days(att_date.year, att_date.month, settings.working_days_per_week, offs)
@@ -552,6 +565,7 @@ def resolve_attendance_day_financials(
     is_holiday: bool,
     settings: HrScheduleSettings,
     is_permission_rejected: bool = False,
+    conversion_round_mode: str = "normal",
 ) -> Dict[str, Any]:
     """
     Reconciles stored Attendance salary fields with authoritative calculation rules:
@@ -574,6 +588,7 @@ def resolve_attendance_day_financials(
         salary_adjustment=0.0,
         is_holiday=is_holiday,
         settings=settings,
+        conversion_round_mode=conversion_round_mode,
     )
 
     hol_saved = round(float(saved_holiday_additional_pay or 0.0), 2)
@@ -598,6 +613,7 @@ def resolve_attendance_day_financials(
                 salary_adjustment=0.0,
                 is_holiday=is_holiday,
                 settings=settings,
+                conversion_round_mode=conversion_round_mode,
             )
         legacy_net = round(max(0.0, float(comp_with_perm["calculated_daily_salary"]) - float(comp_with_perm["permission_deduction"])), 2)
         if float(comp_with_perm["permission_deduction"]) > 0 and saved_val < float(comp_with_perm["calculated_daily_salary"]) - 0.01 and abs(saved_val - legacy_net) <= 0.05:
@@ -658,13 +674,20 @@ def calculate_employee_period_payroll(
     advance_deduction_rows: Sequence[models.WageRecord] = (),
     payment_rows: Sequence[models.WageRecord] = (),
     rejected_attendance_ids: Iterable[int] = (),
+    round_settings: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """
     Calculates transparent, date-range-exact payroll for a single employee over [from_date .. to_date]:
       - Respects actual calendar months (28/29/30/31) & weekly off schedules across single or cross-month spans
       - Excludes already-closed (already payrolled) attendance rows to prevent double counting
       - Tracks daily adjustments, permission deductions (monthly rate per month or manual override), and holiday pay
+      - Applies configured Global / Organisation Round-Off modes without modifying historical closed records
     """
+    cfg = {**ROUND_OFF_DEFAULTS, **(round_settings or {})}
+    conv_round_mode = cfg["round_off_conversion_rate"]
+    perm_round_mode = cfg["round_off_permission_deduction"]
+    net_round_mode = cfg["round_off_final_net_salary"]
+
     wt = normalize_wage_type(getattr(emp, "wage_type", "Daily"))
     wr = float(getattr(emp, "wage_rate", 0.0) or 0.0)
     emp_dh = resolve_employee_daily_hours(emp, settings)
@@ -745,7 +768,7 @@ def calculate_employee_period_payroll(
                 "salary_adjustment": 0.0,
             }
 
-        eff_conv, _, _, _ = resolve_effective_conversion_rate(emp, settings, cur)
+        eff_conv, _, _, _ = resolve_effective_conversion_rate(emp, settings, cur, round_off_mode=conv_round_mode)
         if wt == "Monthly":
             day_unit = wr / max(1, m_work_days)
         elif wt == "Weekly":
@@ -840,6 +863,7 @@ def calculate_employee_period_payroll(
                     is_holiday=is_hol,
                     settings=settings,
                     is_permission_rejected=is_day_perm_rejected,
+                    conversion_round_mode=conv_round_mode,
                 )
                 day_perm_hrs = 0.0 if is_day_perm_rejected else float(resolved["permission_hours"])
                 day_perm_ded = float(resolved["permission_deduction"])
@@ -908,17 +932,21 @@ def calculate_employee_period_payroll(
 
     base_wage_rounded = round(total_base_wage, 2)
     hol_add_rounded = round(holiday_add_pay, 2)
-    perm_ded_rounded = round(total_perm_deduction, 2)
+    raw_perm_ded_total = round(total_perm_deduction, 2)
+    perm_ded_rounded = apply_round_off(total_perm_deduction, perm_round_mode)
+    perm_round_delta = round(perm_ded_rounded - raw_perm_ded_total, 2)
     adj_rounded = round(total_adjustments, 2)
-    # Attendance Salary = sum of saved daily Final Payable Salaries (permission & adjustments already inside)
-    attendance_salary = round(total_attendance_final_payable, 2)
+    # Attendance Salary = sum of saved daily Final Payable Salaries aligned with any configured permission deduction rounding
+    attendance_salary = round(total_attendance_final_payable - perm_round_delta, 2)
     other_allowances = round(jobwork_salary + float(previous_unpaid_balance or 0.0), 2)
     other_deductions = 0.0
     gross_salary = round(attendance_salary + other_allowances, 2)
-    net_salary = round(attendance_salary + other_allowances - other_deductions - advance_deduction, 2)
+    raw_net_salary = round(attendance_salary + other_allowances - other_deductions - advance_deduction, 2)
+    net_salary = apply_round_off(raw_net_salary, net_round_mode)
+    net_round_off = round(net_salary - raw_net_salary, 2)
     balance_amount = round(net_salary - paid_amount, 2)
 
-    eff_conv_ref, auto_conv_ref, conv_mode, _ = resolve_effective_conversion_rate(emp, settings, to_date)
+    eff_conv_ref, auto_conv_ref, conv_mode, _ = resolve_effective_conversion_rate(emp, settings, to_date, round_off_mode=conv_round_mode)
     payable_hours = round(total_worked_hours, 2) if wt == "Hourly" else round(total_eligible_days * emp_dh, 2)
     hourly_based_salary = round(base_wage_rounded if wt == "Hourly" else 0.0, 2)
 
@@ -955,7 +983,10 @@ def calculate_employee_period_payroll(
         "permission_deduction": perm_ded_rounded,
         "daily_salary_adjustments": adj_rounded,
         "gross_salary": gross_salary,
+        "raw_net_salary": raw_net_salary,
+        "round_off": net_round_off,
         "net_salary": net_salary,
+        "round_off_settings": cfg,
         "missing_attendance_dates": missing_attendance_dates,
         "has_missing_attendance": len(missing_attendance_dates) > 0,
         "month_segments": list(month_segments.values()),

@@ -474,6 +474,8 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
   // GST
   double _gstRate = 18.0;
   String _companyState = '';
+  double? _manualGrandTotal;
+  final _manualGrandTotalCtrl = TextEditingController();
 
   // Remarks / Bank & Mode-Specific Payment Details
   final _remarksCtrl = TextEditingController();
@@ -712,6 +714,10 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       final dAmt = (inv['discount'] as num?)?.toDouble() ?? 0.0;
       _discountCtrl.text = dAmt > 0 ? dAmt.toStringAsFixed(2) : '';
       final grandTotVal = (inv['grand_total'] as num?)?.toDouble() ?? 0.0;
+      if (FormatService.salesTotalRoundOff == 'editable' && grandTotVal > 0) {
+        _manualGrandTotal = grandTotVal;
+        _manualGrandTotalCtrl.text = grandTotVal.toStringAsFixed(grandTotVal == grandTotVal.roundToDouble() ? 0 : 2);
+      }
       final bAmt = (inv['balance_amount'] as num?)?.toDouble() ?? (grandTotVal - pAmt - dAmt).clamp(0.0, double.infinity);
       _balanceAmountCtrl.text = bAmt > 0 ? bAmt.toStringAsFixed(2) : '0';
       _declarationCtrl.text = (inv['declaration'] ?? '').toString();
@@ -1290,6 +1296,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       itemIgst: igst,
       freightGstRate: _gstRate,
       isInterState: isInter,
+      manualGrandTotal: FormatService.salesTotalRoundOff == 'editable' ? _manualGrandTotal : null,
     );
   }
 
@@ -2534,7 +2541,8 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                           ),
                         ),
                         Text(
-                          '${FormatService.currencySymbol}${gstResult['grand_total']!.toStringAsFixed(0)}',
+                          '${FormatService.currencySymbol}${gstResult['grand_total']!.toStringAsFixed(gstResult['grand_total']! == gstResult['grand_total']!.roundToDouble() ? 0 : 2)}',
+                          key: const Key('ginv_grand_total_text'),
                           style: TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 18,
@@ -2543,6 +2551,28 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                         ),
                       ],
                     ),
+                    if (FormatService.salesTotalRoundOff == 'editable') ...[
+                      const SizedBox(height: 8),
+                      TextFormField(
+                        key: const Key('ginv_grand_total_editable'),
+                        controller: _manualGrandTotalCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        decoration: InputDecoration(
+                          labelText: 'Override Grand Total (Editable)',
+                          prefixText: '${FormatService.currencySymbol} ',
+                          border: const OutlineInputBorder(),
+                          isDense: true,
+                          helperText: 'Leave blank for auto (${FormatService.currencySymbol}${(gstResult['raw_total'] ?? gstResult['grand_total']!).toStringAsFixed(2)})',
+                        ),
+                        onChanged: (v) {
+                          setState(() {
+                            final t = v.trim();
+                            _manualGrandTotal = t.isEmpty ? null : double.tryParse(t);
+                            _recalculateBalanceFromInputs();
+                          });
+                        },
+                      ),
+                    ],
                     if (_previousPaid > 0) ...[
                       const SizedBox(height: 6),
                       _sumRow('Previous Paid Amount', -_previousPaid),

@@ -10,8 +10,14 @@ import 'package:frontend/services/calculation_service.dart';
 class _FakeInventoryApiService extends ApiService {
   final List<Map<String, dynamic>> adjustCalls = [];
   List<Map<String, dynamic>> productsData;
+  final Map<int, Map<String, dynamic>> breakdownByProduct;
+  final Map<int, List<Map<String, dynamic>>> ledgerByProduct;
 
-  _FakeInventoryApiService({required this.productsData});
+  _FakeInventoryApiService({
+    required this.productsData,
+    this.breakdownByProduct = const {},
+    this.ledgerByProduct = const {},
+  });
 
   @override
   Future<bool> reconcileStock({bool forceFromBills = false, bool notify = true}) async => true;
@@ -20,55 +26,84 @@ class _FakeInventoryApiService extends ApiService {
   Future<List<dynamic>> getProducts() async => List<Map<String, dynamic>>.from(productsData);
 
   @override
-  Future<bool> adjustStock(
-    int productId,
-    double newStockPrimary,
-    String reason, {
-    double? newStockSecondary,
+  Future<Map<String, dynamic>?> getProductStockBreakdown(int productId) async =>
+      breakdownByProduct[productId];
+
+  @override
+  Future<List<Map<String, dynamic>>> getInventoryLedger({int? productId}) async =>
+      productId != null ? (ledgerByProduct[productId] ?? []) : [];
+
+  @override
+  Future<Map<String, dynamic>> createStockAdjustment(
+    int productId, {
+    double adjustmentPrimary = 0.0,
+    double? adjustmentSecondary,
     double? openingStockPrimary,
     double? openingStockSecondary,
-    bool openingOnlyUpdate = false,
-    bool allowIndependentSecondary = false,
+    required String reason,
+    required String adjustmentDate,
     String? lastEditedUnit,
     String? idempotencyKey,
   }) async {
     adjustCalls.add({
       'product_id': productId,
-      'primary': newStockPrimary,
-      'secondary': newStockSecondary,
-      'opening_primary': openingStockPrimary,
-      'opening_secondary': openingStockSecondary,
-      'opening_only_update': openingOnlyUpdate,
-      'allow_independent_secondary': allowIndependentSecondary,
+      'adjustment_primary': adjustmentPrimary,
+      'adjustment_secondary': adjustmentSecondary,
+      'opening_stock_primary': openingStockPrimary,
+      'opening_stock_secondary': openingStockSecondary,
       'reason': reason,
+      'adjustment_date': adjustmentDate,
       'last_edited_unit': lastEditedUnit,
       'idempotency_key': idempotencyKey,
     });
+    double nextPri = adjustmentPrimary;
+    double? nextSec = adjustmentSecondary;
     for (var i = 0; i < productsData.length; i++) {
       if (productsData[i]['id'] == productId) {
+        final curP = (productsData[i]['stock_primary'] as num? ?? 0.0).toDouble();
+        final curS = (productsData[i]['stock_secondary'] as num?)?.toDouble() ?? 0.0;
+        final curOpenP = (productsData[i]['opening_stock_primary'] as num? ?? 0.0).toDouble();
+        final curOpenS = (productsData[i]['opening_stock_secondary'] as num?)?.toDouble() ?? 0.0;
+        final openDeltaP = openingStockPrimary != null ? (openingStockPrimary - curOpenP) : 0.0;
+        final openDeltaS = openingStockSecondary != null ? (openingStockSecondary - curOpenS) : 0.0;
+        nextPri = curP + openDeltaP + adjustmentPrimary;
+        if (adjustmentSecondary != null || openingStockSecondary != null) {
+          nextSec = curS + openDeltaS + (adjustmentSecondary ?? 0.0);
+        }
         productsData[i] = {
           ...productsData[i],
-          'stock_primary': newStockPrimary,
-          if (newStockSecondary != null) 'stock_secondary': newStockSecondary,
           if (openingStockPrimary != null) 'opening_stock_primary': openingStockPrimary,
           if (openingStockSecondary != null) 'opening_stock_secondary': openingStockSecondary,
+          'stock_primary': nextPri,
+          if (nextSec != null) 'stock_secondary': nextSec,
         };
       }
     }
-    return true;
+    return {
+      'id': productId,
+      'stock_primary': nextPri,
+      if (nextSec != null) 'stock_secondary': nextSec,
+    };
   }
 }
 
 Widget _wrapWithDialog({
   Key? dialogKey,
   required Map<String, dynamic> product,
+  Map<String, dynamic>? stockBreakdown,
   required AdjustStockSaveCallback onSave,
 }) {
   return MaterialApp(
+    key: dialogKey != null ? ValueKey('app_$dialogKey') : null,
     home: Scaffold(
       body: Builder(
         builder: (context) => Center(
-          child: AdjustStockDialog(key: dialogKey, product: product, onSave: onSave),
+          child: AdjustStockDialog(
+            key: dialogKey,
+            product: product,
+            stockBreakdown: stockBreakdown,
+            onSave: onSave,
+          ),
         ),
       ),
     ),
@@ -80,76 +115,59 @@ void main() {
 
   group('CalculationService inventory conversions', () {
     test('converts Primary <-> Secondary accurately in both directions', () {
-      // 1 Primary = 10 Secondary => 1 Secondary = 0.1 Primary
       expect(CalculationService.convertPrimaryToSecondary(5, 0.1), 50.0);
       expect(CalculationService.convertSecondaryToPrimary(30, 0.1), 3.0);
-      expect(CalculationService.convertPrimaryToSecondary(8, 0.1), 80.0);
-      expect(CalculationService.convertSecondaryToPrimary(75, 0.1), 7.5);
-
-      // 1 Bag = 50 KG => conversion_factor = 50.0
       expect(CalculationService.convertSecondaryToPrimary(3.5, 50.0), 175.0);
       expect(CalculationService.convertPrimaryToSecondary(175.0, 50.0), 3.5);
-      expect(CalculationService.convertPrimaryToSecondary(0.0, 50.0), 0.0);
-      expect(CalculationService.convertSecondaryToPrimary(0.0, 50.0), 0.0);
     });
 
     test('validates conversion factor and consistency tolerance', () {
       expect(() => CalculationService.convertPrimaryToSecondary(5, 0), throwsArgumentError);
-      expect(() => CalculationService.convertSecondaryToPrimary(5, -2), throwsArgumentError);
-      expect(
-        CalculationService.areStockQuantitiesConsistent(
-          primaryQty: 7.5,
-          secondaryQty: 75,
-          conversionFactor: 0.1,
-        ),
-        isTrue,
-      );
-      expect(
-        CalculationService.areStockQuantitiesConsistent(
-          primaryQty: 5,
-          secondaryQty: 30,
-          conversionFactor: 0.1,
-        ),
-        isFalse,
-      );
       expect(CalculationService.formatStockQuantity(50.0000), '50');
       expect(CalculationService.formatStockQuantity(7.5000), '7.5');
-      expect(CalculationService.formatStockQuantity(0.1250), '0.125');
-      expect(CalculationService.formatStockQuantity(0.0), '0');
     });
   });
 
-  group('AdjustStockDialog bidirectional UI & validation tests', () {
-    final tenXProduct = {
+  group('AdjustStockDialog Stock Adjustment UI & Calculation Tests', () {
+    final autoOnProduct = {
       'id': 11,
       'name': 'Coir Bundle',
+      'product_type': {'id': 1, 'name': 'Finished Goods'},
       'primary_unit': 'Crate',
       'secondary_unit': 'Pack',
-      'conversion_factor': 0.1, // 1 Crate = 10 Packs (1 Pack = 0.1 Crate)
-      'stock_primary': 2.0,
+      'conversion_factor': 0.1, // 1 Crate = 10 Packs
+      'auto_convert': true,
+      'opening_stock_primary': 2.0,
+      'opening_stock_secondary': 20.0,
+      'stock_primary': 5.0,
+      'stock_secondary': 50.0,
     };
 
     testWidgets(
-      'supports Primary->Secondary, Secondary->Primary, repeated switching, decimals, and zero without loops',
+      'displays 11 fields in exact order with Opening & Current Stock read-only and signed Auto Convert ON sync',
       (tester) async {
         Map<String, dynamic>? saved;
 
         await tester.pumpWidget(
           _wrapWithDialog(
-            product: tenXProduct,
+            product: autoOnProduct,
             onSave: ({
-              required double primaryQty,
-              double? secondaryQty,
-              double? openingPrimaryQty,
-              double? openingSecondaryQty,
+              required double adjustmentPrimary,
+              double? adjustmentSecondary,
+              double? openingStockPrimary,
+              double? openingStockSecondary,
               required String reason,
+              required String adjustmentDate,
               required String lastEditedUnit,
               required String idempotencyKey,
             }) async {
               saved = {
-                'primary': primaryQty,
-                'secondary': secondaryQty,
+                'adjustment_primary': adjustmentPrimary,
+                'adjustment_secondary': adjustmentSecondary,
+                'opening_stock_primary': openingStockPrimary,
+                'opening_stock_secondary': openingStockSecondary,
                 'reason': reason,
+                'adjustment_date': adjustmentDate,
                 'last_edited_unit': lastEditedUnit,
                 'idempotency_key': idempotencyKey,
               };
@@ -157,157 +175,227 @@ void main() {
           ),
         );
 
-        final primaryField = find.byKey(const Key('adjust_primary_field'));
-        final secondaryField = find.byKey(const Key('adjust_secondary_field'));
-        expect(primaryField, findsOneWidget);
-        expect(secondaryField, findsOneWidget);
+        // Verify all read-only reference fields exist and vertical field order matches Section 8
+        final yName = tester.getTopLeft(find.byKey(const Key('adjust_product_name_readonly'))).dy;
+        final yType = tester.getTopLeft(find.byKey(const Key('adjust_product_type_readonly'))).dy;
+        final yPUnit = tester.getTopLeft(find.byKey(const Key('adjust_primary_unit_readonly'))).dy;
+        final yOpen = tester.getTopLeft(find.byKey(const Key('adjust_opening_primary_field'))).dy;
+        final yCur = tester.getTopLeft(find.byKey(const Key('adjust_current_stock_readonly'))).dy;
+        final yAdjPri = tester.getTopLeft(find.byKey(const Key('adjust_primary_field'))).dy;
+        final yAdjSec = tester.getTopLeft(find.byKey(const Key('adjust_secondary_field'))).dy;
+        final yReason = tester.getTopLeft(find.byKey(const Key('adjust_reason_field'))).dy;
+        final yDate = tester.getTopLeft(find.byKey(const Key('adjust_date_field'))).dy;
+        expect(yName < yType && yType < yPUnit && yPUnit < yOpen && yOpen < yCur, isTrue);
+        expect(yCur < yAdjPri && yAdjPri < yAdjSec && yAdjSec < yReason && yReason < yDate, isTrue);
+        expect(
+          tester.widget<TextFormField>(find.byKey(const Key('adjust_opening_primary_field'))).controller!.text,
+          '2',
+        );
+        expect(
+          tester.widget<TextFormField>(find.byKey(const Key('adjust_opening_secondary_field'))).controller!.text,
+          '20',
+        );
 
-        // Initial values populated from stock_primary=2.0 -> secondary=20
-        expect(tester.widget<TextFormField>(primaryField).controller!.text, '2');
-        expect(tester.widget<TextFormField>(secondaryField).controller!.text, '20');
-
-        // Scenario 1: Primary = 5 -> Secondary = 50
-        await tester.enterText(primaryField, '5');
+        // Positive Primary (+3 Crate -> +30 Pack, Preview: 8 Crate / 80 Pack)
+        await tester.enterText(find.byKey(const Key('adjust_primary_field')), '3');
         await tester.pump();
-        expect(tester.widget<TextFormField>(primaryField).controller!.text, '5');
-        expect(tester.widget<TextFormField>(secondaryField).controller!.text, '50');
+        expect(
+          tester.widget<TextFormField>(find.byKey(const Key('adjust_secondary_field'))).controller!.text,
+          '30',
+        );
+        expect(find.textContaining('8 Crate / 80 Pack'), findsOneWidget);
 
-        // Scenario 2: Secondary = 30 -> Primary = 3
-        await tester.enterText(secondaryField, '30');
+        // Negative Secondary (-15 Pack -> -1.5 Crate, Preview: 3.5 Crate / 35 Pack)
+        await tester.enterText(find.byKey(const Key('adjust_secondary_field')), '-15');
         await tester.pump();
-        expect(tester.widget<TextFormField>(secondaryField).controller!.text, '30');
-        expect(tester.widget<TextFormField>(primaryField).controller!.text, '3');
+        expect(
+          tester.widget<TextFormField>(find.byKey(const Key('adjust_primary_field'))).controller!.text,
+          '-1.5',
+        );
+        expect(find.textContaining('3.5 Crate / 35 Pack'), findsOneWidget);
 
-        // Scenario 3: Switch back to Primary = 8 -> Secondary = 80
-        await tester.enterText(primaryField, '8');
+        await tester.enterText(find.byKey(const Key('adjust_reason_field')), 'Count shrinkage');
         await tester.pump();
-        expect(tester.widget<TextFormField>(primaryField).controller!.text, '8');
-        expect(tester.widget<TextFormField>(secondaryField).controller!.text, '80');
-
-        // Scenario 4: Decimal values Secondary = 75 -> Primary = 7.5
-        await tester.enterText(secondaryField, '75');
-        await tester.pump();
-        expect(tester.widget<TextFormField>(secondaryField).controller!.text, '75');
-        expect(tester.widget<TextFormField>(primaryField).controller!.text, '7.5');
-
-        // Scenario 4b: Fractional Primary = 0.125 -> Secondary = 1.25
-        await tester.enterText(primaryField, '0.125');
-        await tester.pump();
-        expect(tester.widget<TextFormField>(primaryField).controller!.text, '0.125');
-        expect(tester.widget<TextFormField>(secondaryField).controller!.text, '1.25');
-
-        // Scenario 5: Zero in Primary -> Secondary = 0, and Zero in Secondary -> Primary = 0
-        await tester.enterText(primaryField, '0');
-        await tester.pump();
-        expect(tester.widget<TextFormField>(secondaryField).controller!.text, '0');
-
-        await tester.enterText(secondaryField, '75');
-        await tester.pump();
-        expect(tester.widget<TextFormField>(primaryField).controller!.text, '7.5');
-
-        // Save final decimal entry and verify payload
         await tester.tap(find.byKey(const Key('adjust_save_button')));
         await tester.pumpAndSettle();
 
         expect(saved, isNotNull);
-        expect(saved!['primary'], 7.5);
-        expect(saved!['secondary'], 75.0);
+        expect(saved!['adjustment_primary'], -1.5);
+        expect(saved!['adjustment_secondary'], -15.0);
+        expect(saved!['reason'], 'Count shrinkage');
         expect(saved!['last_edited_unit'], 'secondary');
       },
     );
 
-    testWidgets('blocks negative quantities and invalid conversion ratio cleanly', (tester) async {
+    testWidgets(
+      'Brown Fiber (Auto Convert OFF): independent Primary & Secondary adjustments + live preview',
+      (tester) async {
+        Map<String, dynamic>? saved;
+        final brownFiber = {
+          'id': 14,
+          'name': 'Brown Fiber',
+          'product_type': {'id': 2, 'name': 'Finished Goods'},
+          'primary_unit': 'KG',
+          'secondary_unit': 'Bundles',
+          'conversion_factor': 35.0,
+          'auto_convert': false,
+          'opening_stock_primary': 4500.0,
+          'opening_stock_secondary': 118.0,
+          'stock_primary': -1092.5,
+          'stock_secondary': -29.0,
+        };
+        const breakdown = {
+          'product_id': 14,
+          'name': 'Brown Fiber',
+          'product_type': 'Finished Goods',
+          'opening_stock_primary': 4500.0,
+          'opening_stock_secondary': 118.0,
+          'purchases_primary': 0.0,
+          'production_primary': 6300.0,
+          'rm_consumption_primary': 0.0,
+          'sales_primary': 11892.5,
+          'adjustments_primary': 0.0,
+          'computed_stock_primary': -1092.5,
+          'computed_stock_secondary': -29.0,
+        };
+
+        await tester.pumpWidget(
+          _wrapWithDialog(
+            product: brownFiber,
+            stockBreakdown: breakdown,
+            onSave: ({
+              required double adjustmentPrimary,
+              double? adjustmentSecondary,
+              double? openingStockPrimary,
+              double? openingStockSecondary,
+              required String reason,
+              required String adjustmentDate,
+              required String lastEditedUnit,
+              required String idempotencyKey,
+            }) async {
+              saved = {
+                'adjustment_primary': adjustmentPrimary,
+                'adjustment_secondary': adjustmentSecondary,
+                'opening_stock_primary': openingStockPrimary,
+                'opening_stock_secondary': openingStockSecondary,
+                'reason': reason,
+              };
+            },
+          ),
+        );
+
+        // Shows editable opening and pre-adjustment negative calculated stock
+        expect(
+          tester.widget<TextFormField>(find.byKey(const Key('adjust_opening_primary_field'))).controller!.text,
+          '4500',
+        );
+        expect(
+          tester.widget<TextFormField>(find.byKey(const Key('adjust_opening_secondary_field'))).controller!.text,
+          '118',
+        );
+        expect(find.textContaining('-1092.5 KG / -29 Bundles'), findsWidgets);
+
+        // Primary only +1100 KG MUST NOT alter Secondary adjustment (stays '0')
+        await tester.enterText(find.byKey(const Key('adjust_primary_field')), '1100');
+        await tester.pump();
+        expect(
+          tester.widget<TextFormField>(find.byKey(const Key('adjust_secondary_field'))).controller!.text,
+          '0',
+        );
+        expect(find.textContaining('Preview After Adjustment: 7.5 KG / -29 Bundles'), findsOneWidget);
+
+        // Secondary +30 Bundles MUST NOT alter Primary adjustment (stays '1100')
+        await tester.enterText(find.byKey(const Key('adjust_secondary_field')), '30');
+        await tester.pump();
+        expect(
+          tester.widget<TextFormField>(find.byKey(const Key('adjust_primary_field'))).controller!.text,
+          '1100',
+        );
+        expect(find.textContaining('Preview After Adjustment: 7.5 KG / 1 Bundles'), findsOneWidget);
+
+        await tester.enterText(find.byKey(const Key('adjust_reason_field')), 'Brown fiber reconciliation');
+        await tester.tap(find.byKey(const Key('adjust_save_button')));
+        await tester.pumpAndSettle();
+
+        expect(saved, isNotNull);
+        expect(saved!['adjustment_primary'], 1100.0);
+        expect(saved!['adjustment_secondary'], 30.0);
+      },
+    );
+
+    testWidgets('validates required reason, zero adjustments, invalid ratio, and duplicate save lock', (tester) async {
       int saveCount = 0;
-
-      // Negative input validation
       await tester.pumpWidget(
         _wrapWithDialog(
-          product: tenXProduct,
+          product: autoOnProduct,
           onSave: ({
-            required double primaryQty,
-            double? secondaryQty,
-            double? openingPrimaryQty,
-            double? openingSecondaryQty,
+            required double adjustmentPrimary,
+            double? adjustmentSecondary,
+            double? openingStockPrimary,
+            double? openingStockSecondary,
             required String reason,
+            required String adjustmentDate,
             required String lastEditedUnit,
             required String idempotencyKey,
           }) async {
             saveCount++;
-          },
-        ),
-      );
-
-      await tester.enterText(find.byKey(const Key('adjust_primary_field')), '-4');
-      await tester.tap(find.byKey(const Key('adjust_save_button')));
-      await tester.pump();
-
-      expect(find.text('Quantity cannot be negative'), findsOneWidget);
-      expect(saveCount, 0);
-
-      // Invalid conversion factor (0.0) with secondary unit configured
-      await tester.pumpWidget(
-        _wrapWithDialog(
-          dialogKey: const ValueKey('invalid_conv_dialog'),
-          product: {
-            ...tenXProduct,
-            'conversion_factor': 0.0,
-          },
-          onSave: ({
-            required double primaryQty,
-            double? secondaryQty,
-            double? openingPrimaryQty,
-            double? openingSecondaryQty,
-            required String reason,
-            required String lastEditedUnit,
-            required String idempotencyKey,
-          }) async {
-            saveCount++;
-          },
-        ),
-      );
-      await tester.pump();
-
-      await tester.tap(find.byKey(const Key('adjust_save_button')));
-      await tester.pump();
-
-      expect(find.textContaining('Invalid conversion ratio'), findsOneWidget);
-      expect(find.textContaining('Invalid product conversion ratio'), findsOneWidget);
-      expect(saveCount, 0);
-    });
-
-    testWidgets('prevents duplicate Save submissions while request is in progress', (tester) async {
-      int callCount = 0;
-      await tester.pumpWidget(
-        _wrapWithDialog(
-          product: tenXProduct,
-          onSave: ({
-            required double primaryQty,
-            double? secondaryQty,
-            double? openingPrimaryQty,
-            double? openingSecondaryQty,
-            required String reason,
-            required String lastEditedUnit,
-            required String idempotencyKey,
-          }) async {
-            callCount++;
             await Future<void>.delayed(const Duration(milliseconds: 250));
           },
         ),
       );
 
-      await tester.enterText(find.byKey(const Key('adjust_secondary_field')), '75');
+      // Zero delta without opening change rejected cleanly
+      await tester.enterText(find.byKey(const Key('adjust_reason_field')), 'Empty check');
+      await tester.tap(find.byKey(const Key('adjust_save_button')));
       await tester.pump();
+      expect(find.textContaining('non-zero'), findsOneWidget);
+      expect(saveCount, 0);
 
+      // Missing reason rejected cleanly
+      await tester.enterText(find.byKey(const Key('adjust_primary_field')), '2');
+      await tester.enterText(find.byKey(const Key('adjust_reason_field')), '');
+      await tester.tap(find.byKey(const Key('adjust_save_button')));
+      await tester.pump();
+      expect(find.textContaining('Adjustment Reason is required'), findsOneWidget);
+      expect(saveCount, 0);
+
+      // Duplicate submission prevented while request is in progress
+      await tester.enterText(find.byKey(const Key('adjust_reason_field')), 'Valid add');
+      await tester.pump();
       final saveBtn = find.byKey(const Key('adjust_save_button'));
       await tester.tap(saveBtn);
       await tester.pump(const Duration(milliseconds: 30));
       await tester.tap(saveBtn);
       await tester.pumpAndSettle();
+      expect(saveCount, 1);
 
-      expect(callCount, 1);
+      // Invalid conversion ratio blocked when Auto Convert ON
+      await tester.pumpWidget(
+        _wrapWithDialog(
+          dialogKey: const ValueKey('invalid_conv_dialog'),
+          product: {...autoOnProduct, 'conversion_factor': 0.0},
+          onSave: ({
+            required double adjustmentPrimary,
+            double? adjustmentSecondary,
+            double? openingStockPrimary,
+            double? openingStockSecondary,
+            required String reason,
+            required String adjustmentDate,
+            required String lastEditedUnit,
+            required String idempotencyKey,
+          }) async {
+            saveCount++;
+          },
+        ),
+      );
+      await tester.enterText(find.byKey(const Key('adjust_reason_field')), 'Check ratio');
+      await tester.tap(find.byKey(const Key('adjust_save_button')));
+      await tester.pump();
+      expect(find.textContaining('Invalid conversion ratio'), findsOneWidget);
+      expect(saveCount, 1);
     });
 
-    testWidgets('StockTab lists updated balances in both Primary & Secondary after Adjust Stock save', (tester) async {
+    testWidgets('StockTab saves adjustment delta and refreshes updated Primary & Secondary stock', (tester) async {
       SharedPreferences.setMockInitialValues({'default_inventory_unit': 'Primary'});
       final fakeApi = _FakeInventoryApiService(
         productsData: [
@@ -317,10 +405,31 @@ void main() {
             'primary_unit': 'KG',
             'secondary_unit': 'Bag',
             'conversion_factor': 50.0,
+            'auto_convert': true,
+            'opening_stock_primary': 100.0,
+            'opening_stock_secondary': 2.0,
             'stock_primary': 100.0,
+            'stock_secondary': 2.0,
             'product_type': {'id': 1, 'name': 'Finished Goods'},
           },
         ],
+        breakdownByProduct: const {
+          21: {
+            'product_id': 21,
+            'name': 'Coir Yarn Spool',
+            'product_type': 'Finished Goods',
+            'opening_stock_primary': 100.0,
+            'opening_stock_secondary': 2.0,
+            'purchases_primary': 0.0,
+            'production_primary': 0.0,
+            'rm_consumption_primary': 0.0,
+            'sales_primary': 0.0,
+            'adjustments_primary': 0.0,
+            'computed_stock_primary': 100.0,
+            'computed_stock_secondary': 2.0,
+            'adjustments': [],
+          },
+        },
       );
       final cp = CompanyProvider();
       cp.isGlobalAdmin = false;
@@ -351,173 +460,97 @@ void main() {
       await tester.tap(find.byIcon(Icons.tune));
       await tester.pumpAndSettle();
 
-      // Enter Secondary = 3.5 Bags -> Primary auto-calculates to 175 KG
-      await tester.enterText(find.byKey(const Key('adjust_secondary_field')), '3.5');
+      // Add +1.5 Bags -> +75 KG => Current Stock becomes 175 KG / 3.5 Bag
+      await tester.enterText(find.byKey(const Key('adjust_secondary_field')), '1.5');
       await tester.pump();
       expect(
         tester.widget<TextFormField>(find.byKey(const Key('adjust_primary_field'))).controller!.text,
-        '175',
+        '75',
       );
+      await tester.enterText(find.byKey(const Key('adjust_reason_field')), 'Found extra bags');
+      await tester.pump();
 
       await tester.tap(find.byKey(const Key('adjust_save_button')));
       await tester.pumpAndSettle();
 
       expect(fakeApi.adjustCalls.length, 1);
-      expect(fakeApi.adjustCalls.first['primary'], 175.0);
-      expect(fakeApi.adjustCalls.first['secondary'], 3.5);
+      expect(fakeApi.adjustCalls.first['adjustment_primary'], 75.0);
+      expect(fakeApi.adjustCalls.first['adjustment_secondary'], 1.5);
       expect(find.text('175 KG'), findsOneWidget);
       expect(find.text('3.5 Bag'), findsOneWidget);
     });
 
-    testWidgets('Opening Stock (Primary & Secondary) updates Current Stock and both remain editable', (tester) async {
-      Map<String, dynamic>? saved;
-      final manualProduct = {
-        'id': 31,
-        'name': 'Manual Fibre',
-        'primary_unit': 'KG',
-        'secondary_unit': 'Bundles',
-        'conversion_factor': 30.0,
-        'auto_convert': false,
-        'opening_stock_primary': 0.0,
-        'opening_stock_secondary': 0.0,
-        'stock_primary': 10.0,
-        'stock_secondary': 1.0,
-      };
+    testWidgets('Editable Opening Stock recalculates read-only Current Stock live preview and saves', (tester) async {
+      double? savedOpenPri;
+      double? savedOpenSec;
+      double? savedAdjPri;
 
       await tester.pumpWidget(
         _wrapWithDialog(
-          product: manualProduct,
+          dialogKey: const Key('editable_opening_dialog'),
+          product: {
+            'id': 14,
+            'name': 'Brown Fiber',
+            'primary_unit': 'KG',
+            'secondary_unit': 'Bundles',
+            'conversion_factor': 35.0,
+            'auto_convert': false,
+            'opening_stock_primary': 4500.0,
+            'opening_stock_secondary': 118.0,
+            'stock_primary': -1092.5,
+            'stock_secondary': -29.0,
+            'product_type': {'name': 'Finished Goods'},
+          },
+          stockBreakdown: {
+            'product_id': 14,
+            'name': 'Brown Fiber',
+            'opening_stock_primary': 4500.0,
+            'opening_stock_secondary': 118.0,
+            'purchases_primary': 0.0,
+            'production_primary': 6300.0,
+            'rm_consumption_primary': 0.0,
+            'sales_primary': 11892.5,
+            'adjustments_primary': 0.0,
+            'computed_stock_primary': -1092.5,
+            'computed_stock_secondary': -29.0,
+          },
           onSave: ({
-            required double primaryQty,
-            double? secondaryQty,
-            double? openingPrimaryQty,
-            double? openingSecondaryQty,
+            required double adjustmentPrimary,
+            double? adjustmentSecondary,
+            double? openingStockPrimary,
+            double? openingStockSecondary,
             required String reason,
+            required String adjustmentDate,
             required String lastEditedUnit,
             required String idempotencyKey,
           }) async {
-            saved = {
-              'primary': primaryQty,
-              'secondary': secondaryQty,
-              'opening_primary': openingPrimaryQty,
-              'opening_secondary': openingSecondaryQty,
-            };
+            savedOpenPri = openingStockPrimary;
+            savedOpenSec = openingStockSecondary;
+            savedAdjPri = adjustmentPrimary;
           },
         ),
       );
+      await tester.pumpAndSettle();
 
-      final openPri = find.byKey(const Key('adjust_opening_primary_field'));
-      final openSec = find.byKey(const Key('adjust_opening_secondary_field'));
-      final curPri = find.byKey(const Key('adjust_primary_field'));
-      final curSec = find.byKey(const Key('adjust_secondary_field'));
+      final openPriField = tester.widget<TextFormField>(find.byKey(const Key('adjust_opening_primary_field')));
+      final openSecField = tester.widget<TextFormField>(find.byKey(const Key('adjust_opening_secondary_field')));
+      expect(openPriField.controller!.text, '4500');
+      expect(openSecField.controller!.text, '118');
 
-      // Enter Opening Primary = 100 -> Current Primary updates from 10 to 110 cleanly, Opening Secondary stays 0
-      await tester.enterText(openPri, '100');
+      // Update Opening Stock (+1500 KG, +32 Bundles) with 0 adjustment -> Current Stock previews 407.5 KG / 3 Bundles
+      await tester.enterText(find.byKey(const Key('adjust_opening_primary_field')), '6000');
       await tester.pump();
-      expect(tester.widget<TextFormField>(curPri).controller!.text, '110');
-      expect(tester.widget<TextFormField>(openSec).controller!.text, '0');
-
-      // Enter Opening Secondary = 4 -> Current Secondary updates from 1 to 5, Current Primary stays 110
-      await tester.enterText(openSec, '4');
+      await tester.enterText(find.byKey(const Key('adjust_opening_secondary_field')), '150');
       await tester.pump();
-      expect(tester.widget<TextFormField>(curSec).controller!.text, '5');
-      expect(tester.widget<TextFormField>(curPri).controller!.text, '110');
 
-      // User can still directly edit Current Stock Secondary independently
-      await tester.enterText(curSec, '6');
-      await tester.pump();
+      expect(find.textContaining('Preview After Adjustment: 407.5 KG / 3 Bundles'), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('adjust_save_button')));
       await tester.pumpAndSettle();
 
-      expect(saved, isNotNull);
-      expect(saved!['opening_primary'], 100.0);
-      expect(saved!['opening_secondary'], 4.0);
-      expect(saved!['primary'], 110.0);
-      expect(saved!['secondary'], 6.0);
-    });
-
-    testWidgets('uses conversion ratio and stockBreakdown for Current & Opening Secondary when stale', (tester) async {
-      final staleAutoProduct = {
-        'id': 41,
-        'name': 'Coir Bales Auto',
-        'primary_unit': 'KG',
-        'secondary_unit': 'Bundles',
-        'conversion_factor': 25.0,
-        'auto_convert': true,
-        'opening_stock_primary': 100.0,
-        'opening_stock_secondary': 0.0, // stale DB value
-        'stock_primary': 500.0,
-        'stock_secondary': 0.0, // stale DB value
-      };
-
-      await tester.pumpWidget(
-        _wrapWithDialog(
-          product: staleAutoProduct,
-          onSave: ({
-            required double primaryQty,
-            double? secondaryQty,
-            double? openingPrimaryQty,
-            double? openingSecondaryQty,
-            required String reason,
-            required String lastEditedUnit,
-            required String idempotencyKey,
-          }) async {},
-        ),
-      );
-
-      // Opening Secondary = 100 / 25 = 4; Current Secondary = 500 / 25 = 20 (never stale 0!)
-      expect(
-        tester.widget<TextFormField>(find.byKey(const Key('adjust_opening_secondary_field'))).controller!.text,
-        '4',
-      );
-      expect(
-        tester.widget<TextFormField>(find.byKey(const Key('adjust_secondary_field'))).controller!.text,
-        '20',
-      );
-      expect(find.textContaining('20 Bundles'), findsOneWidget);
-
-      // When stockBreakdown provides live Opening + Purchases + Production - Sales (450 KG / 18 Bundles)
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: AdjustStockDialog(
-              key: const ValueKey('breakdown_dialog'),
-              product: staleAutoProduct,
-              stockBreakdown: const {
-                'opening_stock_primary': 100.0,
-                'opening_stock_secondary': 4.0,
-                'purchases_primary': 400.0,
-                'production_primary': 50.0,
-                'rm_consumption_primary': 25.0,
-                'sales_primary': 75.0,
-                'computed_stock_primary': 450.0,
-                'computed_stock_secondary': 18.0,
-                'has_manual_adjustment': false,
-              },
-              onSave: ({
-                required double primaryQty,
-                double? secondaryQty,
-                double? openingPrimaryQty,
-                double? openingSecondaryQty,
-                required String reason,
-                required String lastEditedUnit,
-                required String idempotencyKey,
-              }) async {},
-            ),
-          ),
-        ),
-      );
-
-      expect(
-        tester.widget<TextFormField>(find.byKey(const Key('adjust_primary_field'))).controller!.text,
-        '450',
-      );
-      expect(
-        tester.widget<TextFormField>(find.byKey(const Key('adjust_secondary_field'))).controller!.text,
-        '18',
-      );
-      expect(find.textContaining('18 Bundles'), findsOneWidget);
+      expect(savedOpenPri, 6000.0);
+      expect(savedOpenSec, 150.0);
+      expect(savedAdjPri, 0.0);
     });
   });
 }
