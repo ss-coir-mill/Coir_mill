@@ -2336,8 +2336,17 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
   int? _selectedEmpId;
   int? _selectedVendorId;
   late DateTime _selectedDateTime;
+  double? _manualGrandTotal;
+  final _manualGrandTotalCtrl = TextEditingController();
   bool _saving = false;
   String? _errorMessage;
+
+  void _resetManualGrandTotal() {
+    _manualGrandTotal = null;
+    if (_manualGrandTotalCtrl.text.isNotEmpty) {
+      _manualGrandTotalCtrl.clear();
+    }
+  }
 
   bool get _isEdit => widget.item != null;
 
@@ -2476,6 +2485,14 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
           initialSecPrice: initSecPrice,
         ),
       );
+      if (FormatService.isPurchaseTotalEditable) {
+        final double rawInitAmt = _computeItemAmount(_items.last);
+        final double? savedCost = (item['cost'] as num?)?.toDouble();
+        if (savedCost != null && (savedCost - rawInitAmt).abs() > 0.01) {
+          _manualGrandTotal = savedCost;
+          _manualGrandTotalCtrl.text = savedCost.toStringAsFixed(savedCost == savedCost.roundToDouble() ? 0 : 2);
+        }
+      }
     } else {
       _items.add(_createNewDraft());
     }
@@ -2515,6 +2532,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
 
   @override
   void dispose() {
+    _manualGrandTotalCtrl.dispose();
     for (final it in _items) {
       it.dispose();
     }
@@ -2560,6 +2578,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
   void _onProductSelected(_PurchaseItemDraft item, int? productId) {
     setState(() {
       _errorMessage = null;
+      _resetManualGrandTotal();
       item.productId = productId;
       final prod = _findProduct(productId);
       if (prod == null) return;
@@ -2631,6 +2650,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
     if (item.isUpdating) return;
     setState(() {
       _errorMessage = null;
+      _resetManualGrandTotal();
       if (isQuantity) {
         item.qtySource = fromPrimary ? 'primary' : 'secondary';
       } else {
@@ -2765,6 +2785,27 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
       });
     }
 
+    double rawSubtotal = 0.0;
+    for (final p in payloads) {
+      rawSubtotal += (p['cost'] as num?)?.toDouble() ?? 0.0;
+    }
+    rawSubtotal = CalculationService.roundStockQuantity(rawSubtotal, decimals: 2);
+    final double autoRoundedTotal = CalculationService.applyRoundOff(
+      rawSubtotal,
+      FormatService.purchaseTotalRoundOffRule,
+    );
+    final double effectiveGrandTotal = (FormatService.isPurchaseTotalEditable && _manualGrandTotal != null)
+        ? CalculationService.roundStockQuantity(_manualGrandTotal!, decimals: 2)
+        : autoRoundedTotal;
+    final double roundOffDelta = CalculationService.roundStockQuantity(
+      effectiveGrandTotal - rawSubtotal,
+      decimals: 2,
+    );
+    if (payloads.isNotEmpty && roundOffDelta.abs() > 0.001) {
+      final lastCost = (payloads.last['cost'] as num?)?.toDouble() ?? 0.0;
+      payloads.last['cost'] = CalculationService.roundStockQuantity(lastCost + roundOffDelta, decimals: 2);
+    }
+
     setState(() {
       _saving = true;
       _errorMessage = null;
@@ -2809,10 +2850,22 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
       _selectedEmpId = widget.employees.isNotEmpty ? _toInt(widget.employees.first['id']) : null;
     }
 
-    double grandTotal = 0.0;
+    double rawSubtotal = 0.0;
     for (final it in _items) {
-      grandTotal += _computeItemAmount(it);
+      rawSubtotal += _computeItemAmount(it);
     }
+    rawSubtotal = CalculationService.roundStockQuantity(rawSubtotal, decimals: 2);
+    final double autoRoundedTotal = CalculationService.applyRoundOff(
+      rawSubtotal,
+      FormatService.purchaseTotalRoundOffRule,
+    );
+    final double grandTotal = (FormatService.isPurchaseTotalEditable && _manualGrandTotal != null)
+        ? CalculationService.roundStockQuantity(_manualGrandTotal!, decimals: 2)
+        : autoRoundedTotal;
+    final double roundOffDelta = CalculationService.roundStockQuantity(
+      grandTotal - rawSubtotal,
+      decimals: 2,
+    );
 
     return AlertDialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
@@ -2948,7 +3001,10 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                           label: const Text('Add Item'),
                           onPressed: _saving
                               ? null
-                              : () => setState(() => _items.add(_createNewDraft())),
+                              : () => setState(() {
+                                    _resetManualGrandTotal();
+                                    _items.add(_createNewDraft());
+                                  }),
                         ),
                     ],
                   ),
@@ -3014,6 +3070,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                                   onPressed: _saving
                                       ? null
                                       : () => setState(() {
+                                            _resetManualGrandTotal();
                                             _items.removeAt(i).dispose();
                                           }),
                                 ),
@@ -3279,26 +3336,75 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                     color: Colors.blue.withValues(alpha: 0.06),
                     borderRadius: BorderRadius.circular(8),
                   ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const Expanded(
-                        child: Text(
-                          'Total Purchase Amount',
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                      if (roundOffDelta.abs() > 0.001) ...[
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text('Subtotal', style: TextStyle(fontSize: 12)),
+                            Text('${FormatService.currencySymbol}${rawSubtotal.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
+                          ],
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '${FormatService.currencySymbol}${grandTotal.toStringAsFixed(2)}',
-                        key: const Key('pur_total_text'),
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 15,
-                          color: Colors.blue.shade900,
+                        const SizedBox(height: 4),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text('Round-Off', style: TextStyle(fontSize: 12)),
+                            Text(
+                              '${roundOffDelta >= 0 ? '+' : ''}${FormatService.currencySymbol}${roundOffDelta.toStringAsFixed(2)}',
+                              key: const Key('pur_round_off_text'),
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ],
                         ),
+                        const Divider(height: 10),
+                      ],
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Total Purchase Amount',
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            '${FormatService.currencySymbol}${grandTotal.toStringAsFixed(2)}',
+                            key: const Key('pur_total_text'),
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 15,
+                              color: Colors.blue.shade900,
+                            ),
+                          ),
+                        ],
                       ),
+                      if (FormatService.isPurchaseTotalEditable) ...[
+                        const SizedBox(height: 8),
+                        TextFormField(
+                          key: const Key('pur_total_editable'),
+                          enabled: !_saving,
+                          controller: _manualGrandTotalCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          decoration: InputDecoration(
+                            labelText: 'Override Total Purchase Amount (Editable)',
+                            prefixText: '${FormatService.currencySymbol} ',
+                            border: const OutlineInputBorder(),
+                            isDense: true,
+                            helperText: 'Leave blank for auto (${FormatService.currencySymbol}${autoRoundedTotal.toStringAsFixed(2)} • raw: ${FormatService.currencySymbol}${rawSubtotal.toStringAsFixed(2)})',
+                          ),
+                          onChanged: (v) {
+                            setState(() {
+                              final t = v.trim();
+                              _manualGrandTotal = t.isEmpty ? null : double.tryParse(t);
+                            });
+                          },
+                        ),
+                      ],
                     ],
                   ),
                 ),

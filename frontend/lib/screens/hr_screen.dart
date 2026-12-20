@@ -4221,31 +4221,8 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
   }
 
   double _resolveBatchRowFinalNetSalary(Map<String, dynamic> emp) {
-    final double gross = (emp['gross_salary'] as num?)?.toDouble() ?? 0.0;
-    final double advDed = (emp['advance_deduction'] as num?)?.toDouble() ?? 0.0;
-    final double rawPerm = (emp['permission_deduction'] as num?)?.toDouble() ?? 0.0;
-    final double? savedNet = (emp['net_salary'] as num?)?.toDouble();
-
-    bool attIncl = false;
-    final rawBd = emp['calculation_breakdown'];
-    if (rawBd is String && rawBd.trim().isNotEmpty) {
-      try {
-        final dec = jsonDecode(rawBd);
-        if (dec is Map) attIncl = dec['attendance_salary_is_final_payable'] == true;
-      } catch (_) {}
-    } else if (rawBd is Map) {
-      attIncl = rawBd['attendance_salary_is_final_payable'] == true;
-    }
-
-    final double unroundedFormulaNet = gross - advDed - (attIncl ? 0.0 : rawPerm);
-    final double autoRoundedNet = CalculationService.applyRoundOff(
-      unroundedFormulaNet,
-      FormatService.finalNetSalaryRoundOffRule,
-    );
-    if (savedNet != null && (savedNet - unroundedFormulaNet).abs() > 0.01) {
-      return savedNet;
-    }
-    return autoRoundedNet;
+    final resolved = CalculationService.resolvePayrollDisplayTotals(emp);
+    return (resolved['final_net_salary'] as num).toDouble();
   }
 
   void _openPayslip(Map<String, dynamic> payroll) {
@@ -4531,26 +4508,31 @@ class _PayslipScreenState extends State<PayslipScreen> {
   late double grossSalary;
   late double advanceReceived;
 
-  bool _isAttendanceIncludesPermAndAdj() {
+  Map<String, dynamic> _bdMap() {
     final rawBd = widget.payroll['calculation_breakdown'];
     if (rawBd is String && rawBd.trim().isNotEmpty) {
       try {
         final dec = jsonDecode(rawBd);
-        if (dec is Map) return dec['attendance_salary_is_final_payable'] == true;
+        if (dec is Map) return Map<String, dynamic>.from(dec);
       } catch (_) {}
     } else if (rawBd is Map) {
-      return rawBd['attendance_salary_is_final_payable'] == true;
+      return Map<String, dynamic>.from(rawBd);
     }
-    return false;
+    return {};
   }
 
-  double _rawPermissionDeduction() =>
+  bool _isAttendanceIncludesPermAndAdj() =>
+      _bdMap()['attendance_salary_is_final_payable'] == true;
+
+  double _savedPermissionDeduction() =>
       ((widget.payroll['permission_deduction'] as num?) ?? 0).toDouble();
 
+  double _rawPermissionDeduction() =>
+      (_bdMap()['raw_permission_deduction'] as num?)?.toDouble() ?? _savedPermissionDeduction();
+
   double _configuredPermissionDeduction() {
-    final raw = _rawPermissionDeduction();
-    if (widget.payroll['status'] == 'Paid') return raw;
-    return CalculationService.applyRoundOff(raw, FormatService.permissionDeductionRoundOffRule);
+    final resolved = CalculationService.resolvePayrollDisplayTotals(widget.payroll);
+    return (resolved['permission_deduction'] as num).toDouble();
   }
 
   double _effectivePermDeduction() {
@@ -4562,11 +4544,11 @@ class _PayslipScreenState extends State<PayslipScreen> {
 
   double _computeAutoNetSalary(double advanceDeduction, [double? permOverride]) {
     final bool attIncl = _isAttendanceIncludesPermAndAdj();
-    final double rawPerm = _rawPermissionDeduction();
+    final double savedPerm = _savedPermissionDeduction();
     final double effPerm = permOverride ?? _effectivePermDeduction();
-    // If attendanceSalary already deducted rawPerm, adjust by delta when permission deduction changes/rounds
+    // grossSalary already reflects savedPerm when attendance_salary_is_final_payable is true
     final double netBeforeRounding = attIncl
-        ? (grossSalary + rawPerm - effPerm - advanceDeduction)
+        ? (grossSalary + savedPerm - effPerm - advanceDeduction)
         : (grossSalary - effPerm - advanceDeduction);
     return CalculationService.applyRoundOff(
       netBeforeRounding,
@@ -4591,17 +4573,15 @@ class _PayslipScreenState extends State<PayslipScreen> {
 
     final deduction = ((widget.payroll['advance_deduction'] as num?) ?? 0).toDouble();
     final paid = ((widget.payroll['paid_amount'] as num?) ?? 0).toDouble();
-    final bool attIncl = _isAttendanceIncludesPermAndAdj();
-    final double initialPerm = _configuredPermissionDeduction();
-    final double unroundedFormulaNet = grossSalary - deduction - (attIncl ? 0.0 : _rawPermissionDeduction());
+    final resolved = CalculationService.resolvePayrollDisplayTotals(widget.payroll);
+    final double initialPerm = (resolved['permission_deduction'] as num).toDouble();
+    _permDedManuallyEdited = resolved['manual_perm_override'] == true;
     final double autoInitialNet = _computeAutoNetSalary(deduction, initialPerm);
     final double? savedNet = (widget.payroll['net_salary'] as num?)?.toDouble();
+    final bool useSavedNet = (resolved['is_locked_status'] == true || resolved['manual_net_override'] == true) && savedNet != null;
 
-    double initialNet = autoInitialNet;
-    if (savedNet != null && (savedNet - unroundedFormulaNet).abs() > 0.01) {
-      initialNet = savedNet;
-      _netSalaryManuallyEdited = (savedNet - autoInitialNet).abs() > 0.01;
-    }
+    double initialNet = useSavedNet ? savedNet : autoInitialNet;
+    _netSalaryManuallyEdited = useSavedNet && (savedNet - autoInitialNet).abs() > 0.01;
 
     _deductionCtrl = TextEditingController(
       text: deduction > 0 ? deduction.toStringAsFixed(deduction == deduction.roundToDouble() ? 0 : 2) : '',
@@ -4940,7 +4920,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
         return double.parse((bw + ha + adj + oa).toStringAsFixed(2));
       }
       if (attendanceIncludesPermAndAdj) {
-        return double.parse((grossSalary + _rawPermissionDeduction()).toStringAsFixed(2));
+        return double.parse((grossSalary + _savedPermissionDeduction()).toStringAsFixed(2));
       }
       return grossSalary;
     }();
@@ -4951,7 +4931,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
                 ((bdMap['daily_salary_adjustments'] as num?)?.toDouble() ??
                     (widget.payroll['daily_salary_adjustments'] as num?)?.toDouble() ??
                     0.0))
-            : double.parse((attendanceSalary + _rawPermissionDeduction()).toStringAsFixed(2)))
+            : double.parse((attendanceSalary + _savedPermissionDeduction()).toStringAsFixed(2)))
         : attendanceSalary;
 
     final currentDeduction = double.tryParse(_deductionCtrl.text) ?? 0;
@@ -5351,7 +5331,9 @@ class _PayslipScreenState extends State<PayslipScreen> {
                                   ? (_netSalaryManuallyEdited
                                       ? 'Manual override (auto: ${FormatService.currencySymbol}${_formatEditableNetSalary(autoNetSalary)})'
                                       : 'Editable • Auto initial: ${FormatService.currencySymbol}${_formatEditableNetSalary(autoNetSalary)}')
-                                  : 'Auto-rounded (${FormatService.finalNetSalaryRoundOff}) via Global Round-Off Settings',
+                                  : (FormatService.isRoundOffEnabledRule(FormatService.finalNetSalaryRoundOffRule)
+                                      ? 'Auto-rounded (${FormatService.finalNetSalaryRoundOff}) via Global Round-Off Settings'
+                                      : 'Round-Off: None (exact calculated amount)'),
                               suffixIcon: (_netSalaryManuallyEdited && FormatService.isFinalNetSalaryEditable)
                                   ? IconButton(
                                       icon: const Icon(Icons.refresh, size: 18),

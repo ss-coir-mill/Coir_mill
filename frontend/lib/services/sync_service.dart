@@ -2,6 +2,8 @@ import 'dart:async';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'api_service.dart';
+import 'format_service.dart';
 
 enum SyncStatus { idle, syncing, success, error, offline }
 
@@ -91,6 +93,7 @@ class SyncService {
     syncStatusMessage.value = 'Connecting to Cloud Backend...';
 
     try {
+      await _refreshActiveFormatSettings();
       syncStatus.value = SyncStatus.success;
       lastSyncTime.value = DateTime.now();
       syncStatusMessage.value = 'Cloud Backend Connected';
@@ -109,6 +112,40 @@ class SyncService {
     } finally {
       _isSyncing = false;
     }
+  }
+
+  /// Refreshes global/organization format & round-off settings on sync.
+  static Future<void> _refreshActiveFormatSettings() async {
+    try {
+      final api = ApiService();
+      if (!await api.hasToken()) return;
+      final prefs = await SharedPreferences.getInstance();
+      final rawOrg = prefs.get('organisation_id');
+      final int? orgId = rawOrg is int ? rawOrg : int.tryParse(rawOrg?.toString() ?? '');
+      final g = await api.getGlobalFormatSettings();
+      if (g['global_enforced'] == true) {
+        await FormatService.instance.applyGlobalSettings(g, orgId: orgId);
+        return;
+      }
+      if (orgId != null && orgId > 0) {
+        final remote = await api.getOrganizationFormatSettings(orgId);
+        final remotePrefs = remote['preferences'] is Map
+            ? Map<String, dynamic>.from(remote['preferences'] as Map)
+            : null;
+        if (remote['global_enforced'] == true) {
+          await FormatService.instance.applyGlobalSettings(remote, orgId: orgId);
+        } else {
+          await FormatService.instance.applySettings(
+            orgId: orgId,
+            dateFormat: remote['date_format']?.toString() ?? FormatService.dateFormat,
+            currencySymbol: remote['currency_symbol']?.toString() ?? FormatService.currencySymbol,
+            currencyCode: remote['currency_code']?.toString() ?? FormatService.currencyCode,
+            preferences: remotePrefs,
+            globalEnforced: false,
+          );
+        }
+      }
+    } catch (_) {}
   }
 
   Future<bool> syncDailyLedger() async {

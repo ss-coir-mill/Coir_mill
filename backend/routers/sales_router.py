@@ -730,6 +730,24 @@ def update_gst_invoice_detail(
         elif raw_freight_by == "buyer":
             gi.freight_paid_by = "Buyer"
 
+        if payload.get("apply_round_off") is True or ("grand_total" not in payload and ("taxable_amount" in payload or "raw_total" in payload)):
+            from services.rounding_service import resolve_invoice_total_with_rule
+            fallback_raw = (
+                float(gi.taxable_amount or 0.0)
+                + float(gi.cgst_amount or 0.0)
+                + float(gi.sgst_amount or 0.0)
+                + float(gi.igst_amount or 0.0)
+            )
+            resolved_gt, resolved_ro = resolve_invoice_total_with_rule(
+                reg_db,
+                gi.company_id or company_id,
+                is_purchase=False,
+                payload=payload,
+                fallback_raw_total=fallback_raw,
+            )
+            gi.grand_total = resolved_gt
+            gi.round_off = resolved_ro
+
         new_paid = float(gi.paid_amount or 0.0)
         new_disc = float(gi.discount or 0.0)
         new_grand = float(gi.grand_total or 0.0)

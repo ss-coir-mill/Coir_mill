@@ -909,7 +909,13 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     );
   }
 
-  void _recalculateBalanceFromInputs({double fallbackGrandTotal = 0.0}) {
+  void _recalculateBalanceFromInputs({double fallbackGrandTotal = 0.0, bool clearManualTotal = false}) {
+    if (clearManualTotal) {
+      _manualGrandTotal = null;
+      if (_manualGrandTotalCtrl.text.isNotEmpty) {
+        _manualGrandTotalCtrl.clear();
+      }
+    }
     final gstGrand = _gst['grand_total'] ?? 0.0;
     final origGrand = gstGrand > 0 ? gstGrand : fallbackGrandTotal;
     final curPaid = double.tryParse(_paidAmountCtrl.text) ?? 0.0;
@@ -1946,7 +1952,8 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                   key: const Key('gst_add_item_btn'),
                   onPressed: () {
                     _addItem();
-                    _recalculateBalanceFromInputs();
+                    _recalculateBalanceFromInputs(clearManualTotal: true);
+                    setState(() {});
                   },
                   icon: const Icon(Icons.add_circle_outline, size: 18),
                   label: const Text('Add Item'),
@@ -1984,7 +1991,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                               icon: const Icon(Icons.delete_outline, color: Colors.red, size: 18),
                               onPressed: () => setState(() {
                                 _items.removeAt(i);
-                                _recalculateBalanceFromInputs();
+                                _recalculateBalanceFromInputs(clearManualTotal: true);
                               }),
                             ),
                         ],
@@ -2053,7 +2060,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                                       CalculationService.formatStockQuantity(pq / c);
                                 }
                               }
-                              _recalculateBalanceFromInputs();
+                              _recalculateBalanceFromInputs(clearManualTotal: true);
                             });
                           },
                         ),
@@ -2167,7 +2174,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                                     secCtrl?.text = CalculationService.formatStockQuantity(pq / conv);
                                   }
                                 }
-                                _recalculateBalanceFromInputs();
+                                _recalculateBalanceFromInputs(clearManualTotal: true);
                               }),
                             ),
                           ),
@@ -2198,7 +2205,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                                           CalculationService.formatStockQuantity(sq * conv);
                                     }
                                   }
-                                  _recalculateBalanceFromInputs();
+                                  _recalculateBalanceFromInputs(clearManualTotal: true);
                                 }),
                               ),
                             ),
@@ -2237,7 +2244,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                                     );
                                   }
                                 }
-                                _recalculateBalanceFromInputs();
+                                _recalculateBalanceFromInputs(clearManualTotal: true);
                               }),
                             ),
                           ),
@@ -2270,7 +2277,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                                       );
                                     }
                                   }
-                                  _recalculateBalanceFromInputs();
+                                  _recalculateBalanceFromInputs(clearManualTotal: true);
                                 }),
                               ),
                             ),
@@ -2288,7 +2295,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                                 isDense: true,
                                 contentPadding: EdgeInsets.all(10),
                               ),
-                              onChanged: (_) => setState(() => _recalculateBalanceFromInputs()),
+                              onChanged: (_) => setState(() => _recalculateBalanceFromInputs(clearManualTotal: true)),
                             ),
                           ),
                           const SizedBox(width: 6),
@@ -2419,7 +2426,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                     groupValue: _freightPaidBy,
                     onChanged: (v) => setState(() {
                       _freightPaidBy = v!;
-                      _recalculateBalanceFromInputs();
+                      _recalculateBalanceFromInputs(clearManualTotal: true);
                     }),
                   ),
                 ),
@@ -2434,7 +2441,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                     groupValue: _freightPaidBy,
                     onChanged: (v) => setState(() {
                       _freightPaidBy = v!;
-                      _recalculateBalanceFromInputs();
+                      _recalculateBalanceFromInputs(clearManualTotal: true);
                     }),
                   ),
                 ),
@@ -2453,7 +2460,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                         _loadingCtrl.text = '';
                         _freightCtrl.text = '';
                       }
-                      _recalculateBalanceFromInputs();
+                      _recalculateBalanceFromInputs(clearManualTotal: true);
                     }),
                   ),
                 ),
@@ -2473,7 +2480,10 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                       _loadingCtrl,
                       'Loading Charges ${FormatService.currencySymbol}',
                       keyboard: TextInputType.number,
-                      onChanged: (_) => _recalculateBalanceFromInputs(),
+                      onChanged: (_) {
+                        _recalculateBalanceFromInputs(clearManualTotal: true);
+                        setState(() {});
+                      },
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -2482,7 +2492,10 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                       _freightCtrl,
                       'Freight Charges ${FormatService.currencySymbol}',
                       keyboard: TextInputType.number,
-                      onChanged: (_) => _recalculateBalanceFromInputs(),
+                      onChanged: (_) {
+                        _recalculateBalanceFromInputs(clearManualTotal: true);
+                        setState(() {});
+                      },
                     ),
                   ),
                 ],

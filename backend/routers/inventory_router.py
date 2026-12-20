@@ -20,6 +20,7 @@ from services.governance_guard import (
     GovernanceAuditHook,
     IdempotencyGuard
 )
+from services.rounding_service import resolve_invoice_total_with_rule
 
 router = APIRouter(prefix="/inventory", tags=["inventory"])
 
@@ -2709,7 +2710,17 @@ def create_purchase_invoice(
     try:
         paid_amt = float(inv_fields.get("paid_amount") or 0.0)
         disc_amt = float(inv_fields.get("discount") or 0.0)
-        grand_tot = float(inv_fields.get("grand_total") or 0.0)
+        if "grand_total" not in payload or payload.get("apply_round_off") is True:
+            grand_tot, comp_ro = resolve_invoice_total_with_rule(
+                reg_db,
+                company_id,
+                is_purchase=True,
+                payload=payload,
+            )
+            inv_fields["grand_total"] = grand_tot
+            inv_fields["round_off"] = comp_ro
+        else:
+            grand_tot = float(inv_fields.get("grand_total") or 0.0)
     except (TypeError, ValueError):
         if x_idempotency_key:
             IdempotencyGuard.record_failed(x_idempotency_key, current_user.id, tenant_id=company_id)
@@ -2933,6 +2944,23 @@ def update_purchase_invoice(
             db_inv.freight_paid_by = "Buyer"
         if "payment_account" in payload and "payment_account_id" not in payload:
             db_inv.payment_account_id = None
+
+        if payload.get("apply_round_off") is True or ("grand_total" not in payload and ("taxable_amount" in payload or "raw_total" in payload)):
+            fallback_raw = (
+                float(db_inv.taxable_amount or 0.0)
+                + float(db_inv.cgst_amount or 0.0)
+                + float(db_inv.sgst_amount or 0.0)
+                + float(db_inv.igst_amount or 0.0)
+            )
+            resolved_gt, resolved_ro = resolve_invoice_total_with_rule(
+                reg_db,
+                db_inv.company_id or company_id,
+                is_purchase=True,
+                payload=payload,
+                fallback_raw_total=fallback_raw,
+            )
+            db_inv.grand_total = resolved_gt
+            db_inv.round_off = resolved_ro
 
         new_paid = float(db_inv.paid_amount or 0.0)
         new_disc = float(db_inv.discount or 0.0)

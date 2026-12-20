@@ -680,9 +680,11 @@ class _EmployeesTabState extends State<EmployeesTab> {
                             recomputeAddAutoRate(setDialogState);
                           },
                         ),
-                        helperText: canOverrideRate
-                            ? 'Auto = ${FormatService.currencySymbol}${autoConversionRate.toStringAsFixed(2)}/hr (0 or custom override allowed)'
-                            : 'Auto = ${FormatService.currencySymbol}${autoConversionRate.toStringAsFixed(2)}/hr (enter 0 for ${FormatService.currencySymbol}0/hr)',
+                        helperText: FormatService.isConversionRateEditable
+                            ? 'Auto = ${FormatService.currencySymbol}${autoConversionRate.toStringAsFixed(2)}/hr (Editable mode active)'
+                            : (canOverrideRate
+                                ? 'Auto = ${FormatService.currencySymbol}${autoConversionRate.toStringAsFixed(2)}/hr (0 or custom override allowed)'
+                                : 'Auto = ${FormatService.currencySymbol}${autoConversionRate.toStringAsFixed(2)}/hr (enter 0 for ${FormatService.currencySymbol}0/hr)'),
                       ),
                     ),
                   ],
@@ -737,6 +739,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
                       return;
                     }
                     if (!canOverrideRate &&
+                        !FormatService.isConversionRateEditable &&
                         conversionMode == 'manual' &&
                         parsedConv > 0 &&
                         (parsedConv - autoConversionRate).abs() > 0.01) {
@@ -1422,6 +1425,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     }
     if (canEditComp &&
         !canOverrideConv &&
+        !FormatService.isConversionRateEditable &&
         _permissionRateMode == 'manual' &&
         (parsedConv ?? 0.0) > 0 &&
         ((parsedConv ?? 0.0) - _autoCalculatedRate).abs() > 0.01) {
@@ -1442,7 +1446,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
             ((rate ?? oldWr) - oldWr).abs() > 0.01 ||
             ((dailyHours ?? oldDh) - oldDh).abs() > 0.01);
     if (sourceChanged && _permissionRateMode == 'manual' && mounted) {
-      final canResetOrKeep = canOverrideConv || ((parsedConv ?? 0.0) == 0);
+      final canResetOrKeep = canOverrideConv || FormatService.isConversionRateEditable || ((parsedConv ?? 0.0) == 0);
       if (canResetOrKeep) {
         final choice = await showDialog<String>(
           context: context,
@@ -2868,7 +2872,8 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         final fromDate = payroll['from_date'] ?? '';
         final toDate = payroll['to_date'] ?? '';
         final createDate = payroll['create_date'] ?? '';
-        final netSalary = (payroll['net_salary'] as num?)?.toDouble() ?? 0.0;
+        final resolvedNet = CalculationService.resolvePayrollDisplayTotals(payroll);
+        final netSalary = (resolvedNet['final_net_salary'] as num).toDouble();
         final id = payroll['id'];
 
         return ListTile(
@@ -3325,34 +3330,15 @@ class _EmployeePayrollDetailScreenState
   Future<void> _generatePdfPayslip() async {
     final pdf = pw.Document();
 
-    final gross = (widget.payroll['gross_salary'] as num?)?.toDouble() ?? 0.0;
     final ded =
         (widget.payroll['advance_deduction'] as num?)?.toDouble() ?? 0.0;
     final paid = (widget.payroll['paid_amount'] as num?)?.toDouble() ?? 0.0;
     final permHours = (widget.payroll['permission_hours'] as num?)?.toDouble() ?? 0.0;
-    final rawPerm = (widget.payroll['permission_deduction'] as num?)?.toDouble() ?? 0.0;
-    final permDeduction = rawPerm;
     final jobworkSalary = (widget.payroll['jobwork_salary'] as num?)?.toDouble() ?? 0.0;
-
-    double preDedGross = gross;
-    final rawBd = widget.payroll['calculation_breakdown'];
-    Map<String, dynamic> bdMap = {};
-    if (rawBd is String && rawBd.trim().isNotEmpty) {
-      try {
-        final dec = jsonDecode(rawBd);
-        if (dec is Map) bdMap = Map<String, dynamic>.from(dec);
-      } catch (_) {}
-    } else if (rawBd is Map) {
-      bdMap = Map<String, dynamic>.from(rawBd);
-    }
-    if (bdMap['base_wage'] != null) {
-      preDedGross = ((bdMap['base_wage'] as num).toDouble()) +
-          ((bdMap['holiday_additional_pay'] as num?)?.toDouble() ?? (widget.payroll['holiday_additional_pay'] as num?)?.toDouble() ?? 0.0) +
-          ((bdMap['daily_salary_adjustments'] as num?)?.toDouble() ?? (widget.payroll['daily_salary_adjustments'] as num?)?.toDouble() ?? 0.0) +
-          ((bdMap['other_allowances'] as num?)?.toDouble() ?? ((widget.payroll['allowances'] as num?)?.toDouble() ?? jobworkSalary));
-    } else if (bdMap['attendance_salary_is_final_payable'] == true) {
-      preDedGross = gross + rawPerm;
-    }
+    final resolvedPdf = CalculationService.resolvePayrollDisplayTotals(widget.payroll);
+    final permDeduction = (resolvedPdf['permission_deduction'] as num).toDouble();
+    final pdfFinalNet = (resolvedPdf['final_net_salary'] as num).toDouble();
+    final preDedGross = (resolvedPdf['pre_deduction_gross'] as num).toDouble();
 
     pdf.addPage(
       pw.Page(
@@ -3484,17 +3470,7 @@ class _EmployeePayrollDetailScreenState
                 children: [
                   pw.Text('4. Final Net Salary', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 16, color: PdfColors.green800)),
                   pw.Text(
-                    'Rs ${(() {
-                      final unrounded = preDedGross - permDeduction - ded;
-                      final saved = (widget.payroll['net_salary'] as num?)?.toDouble();
-                      if (saved != null && (saved - unrounded).abs() >= 0.01) {
-                        return saved;
-                      }
-                      return CalculationService.applyRoundOff(
-                        unrounded,
-                        FormatService.finalNetSalaryRoundOffRule,
-                      );
-                    })().toStringAsFixed(0)}',
+                    'Rs ${pdfFinalNet.toStringAsFixed(0)}',
                     style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 16, color: PdfColors.green800),
                   ),
                 ],
@@ -3543,55 +3519,17 @@ class _EmployeePayrollDetailScreenState
         (widget.payroll['advance_received'] as num?)?.toDouble() ?? 0.0;
     final advanceDeduction =
         (widget.payroll['advance_deduction'] as num?)?.toDouble() ?? 0.0;
-    final rawPermDed = (widget.payroll['permission_deduction'] as num?)?.toDouble() ?? 0.0;
-    final permDeduction = widget.payroll['status'] == 'Paid'
-        ? rawPermDed
-        : CalculationService.applyRoundOff(rawPermDed, FormatService.permissionDeductionRoundOffRule);
+    final resolvedDetail = CalculationService.resolvePayrollDisplayTotals(widget.payroll);
+    final permDeduction = (resolvedDetail['permission_deduction'] as num).toDouble();
     final roundOff = (widget.payroll['round_off'] as num?)?.toDouble() ?? 0.0;
     final paidAmount =
         (widget.payroll['paid_amount'] as num?)?.toDouble() ?? 0.0;
     final balance = (widget.payroll['balance'] as num?)?.toDouble() ?? 0.0;
 
-    bool attendanceIncludesPerm = false;
-    double preDeductionGrossSalary = grossSalary;
-    double preDeductionAttendanceSalary = attendanceSalary;
-    final rawBd = widget.payroll['calculation_breakdown'];
-    Map<String, dynamic> bdMap = {};
-    if (rawBd is String && rawBd.trim().isNotEmpty) {
-      try {
-        final dec = jsonDecode(rawBd);
-        if (dec is Map) bdMap = Map<String, dynamic>.from(dec);
-      } catch (_) {}
-    } else if (rawBd is Map) {
-      bdMap = Map<String, dynamic>.from(rawBd);
-    }
-    attendanceIncludesPerm = bdMap['attendance_salary_is_final_payable'] == true;
-    if (bdMap['base_wage'] != null) {
-      final double bw = (bdMap['base_wage'] as num).toDouble();
-      final double ha = (bdMap['holiday_additional_pay'] as num?)?.toDouble() ??
-          (widget.payroll['holiday_additional_pay'] as num?)?.toDouble() ??
-          0.0;
-      final double adj = (bdMap['daily_salary_adjustments'] as num?)?.toDouble() ??
-          (widget.payroll['daily_salary_adjustments'] as num?)?.toDouble() ??
-          0.0;
-      final double oa = (bdMap['other_allowances'] as num?)?.toDouble() ??
-          ((widget.payroll['allowances'] as num?)?.toDouble() ?? jobworkSalary);
-      preDeductionGrossSalary = double.parse((bw + ha + adj + oa).toStringAsFixed(2));
-      preDeductionAttendanceSalary = double.parse((bw + ha + adj).toStringAsFixed(2));
-    } else if (attendanceIncludesPerm) {
-      preDeductionGrossSalary = double.parse((grossSalary + rawPermDed).toStringAsFixed(2));
-      preDeductionAttendanceSalary = double.parse((attendanceSalary + rawPermDed).toStringAsFixed(2));
-    }
-
-    final unroundedNet = preDeductionGrossSalary - permDeduction - advanceDeduction;
-    final savedNet = (widget.payroll['net_salary'] as num?)?.toDouble();
-    final autoRoundedNet = CalculationService.applyRoundOff(
-      unroundedNet,
-      FormatService.finalNetSalaryRoundOffRule,
-    );
-    final roundedNet = (savedNet != null && (savedNet - unroundedNet).abs() >= 0.01)
-        ? savedNet
-        : autoRoundedNet;
+    final bool attendanceIncludesPerm = resolvedDetail['att_incl'] == true;
+    final double preDeductionGrossSalary = (resolvedDetail['pre_deduction_gross'] as num).toDouble();
+    final double preDeductionAttendanceSalary = (resolvedDetail['pre_deduction_attendance'] as num).toDouble();
+    final double roundedNet = (resolvedDetail['final_net_salary'] as num).toDouble();
 
     return Scaffold(
       appBar: AppBar(

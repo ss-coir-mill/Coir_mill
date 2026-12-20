@@ -260,6 +260,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
     _paidAmountCtrl.dispose();
     _discountCtrl.dispose();
     _balanceAmountCtrl.dispose();
+    _manualGrandTotalCtrl.dispose();
     _remarksCtrl.dispose();
     _bankNameCtrl.dispose();
     _bankAcNoCtrl.dispose();
@@ -982,7 +983,13 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
     );
   }
 
-  void _recalculateBalanceFromInputs({double fallbackGrandTotal = 0.0}) {
+  void _recalculateBalanceFromInputs({double fallbackGrandTotal = 0.0, bool clearManualTotal = false}) {
+    if (clearManualTotal) {
+      _manualGrandTotal = null;
+      if (_manualGrandTotalCtrl.text.isNotEmpty) {
+        _manualGrandTotalCtrl.clear();
+      }
+    }
     final summaryGrand = _summary['grand_total'] ?? 0.0;
     final origGrand = summaryGrand > 0 ? summaryGrand : fallbackGrandTotal;
     final curPaid = double.tryParse(_paidAmountCtrl.text.trim()) ?? 0.0;
@@ -1794,7 +1801,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                             filled: _isPurchaseLinked,
                             fillColor: _isPurchaseLinked ? Colors.grey.shade100 : null,
                           ),
-                          onChanged: (_) => setState(() => _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal)),
+                          onChanged: (_) => setState(() => _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal, clearManualTotal: true)),
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -1921,7 +1928,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                     icon: const Icon(Icons.delete_outline, color: Colors.red, size: 18),
                                     onPressed: () => setState(() {
                                       _items.removeAt(i).dispose();
-                                      _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                                      _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal, clearManualTotal: true);
                                     }),
                                   ),
                               ],
@@ -1973,7 +1980,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                             _syncItemDualUnit(it, 'pri_qty');
                                           }
                                         }
-                                        _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                                        _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal, clearManualTotal: true);
                                       });
                                     },
                                   ),
@@ -2049,7 +2056,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                     ),
                                     onChanged: (_) => setState(() {
                                       _syncItemDualUnit(it, 'pri_qty');
-                                      _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                                      _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal, clearManualTotal: true);
                                     }),
                                   ),
                                 ),
@@ -2072,7 +2079,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                         ? null
                                         : (_) => setState(() {
                                               _syncItemDualUnit(it, 'sec_qty');
-                                              _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                                              _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal, clearManualTotal: true);
                                             }),
                                   ),
                                 ),
@@ -2093,7 +2100,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                     ),
                                     onChanged: (_) => setState(() {
                                       _syncItemDualUnit(it, 'pri_price');
-                                      _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                                      _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal, clearManualTotal: true);
                                     }),
                                   ),
                                 ),
@@ -2116,7 +2123,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                         ? null
                                         : (_) => setState(() {
                                               _syncItemDualUnit(it, 'sec_price');
-                                              _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                                              _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal, clearManualTotal: true);
                                             }),
                                   ),
                                 ),
@@ -2132,7 +2139,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                       border: OutlineInputBorder(),
                                       isDense: true,
                                     ),
-                                    onChanged: (_) => setState(() => _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal)),
+                                    onChanged: (_) => setState(() => _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal, clearManualTotal: true)),
                                   ),
                                 ),
                               ],
@@ -2262,7 +2269,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                           groupValue: _freightPaidBy,
                           onChanged: (v) => setState(() {
                             _freightPaidBy = v!;
-                            _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                            _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal, clearManualTotal: true);
                           }),
                         ),
                       ),
@@ -2277,7 +2284,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                           groupValue: _freightPaidBy,
                           onChanged: (v) => setState(() {
                             _freightPaidBy = v!;
-                            _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                            _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal, clearManualTotal: true);
                           }),
                         ),
                       ),
@@ -2296,7 +2303,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                               _loadingCtrl.text = '';
                               _freightCtrl.text = '';
                             }
-                            _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                            _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal, clearManualTotal: true);
                           }),
                         ),
                       ),
@@ -2314,7 +2321,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                             controller: _loadingCtrl,
                             keyboardType: const TextInputType.numberWithOptions(decimal: true),
                             decoration: InputDecoration(labelText: 'Loading Charges (${FormatService.currencySymbol})', hintText: '0', border: const OutlineInputBorder(), isDense: true),
-                            onChanged: (_) => setState(() => _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal)),
+                            onChanged: (_) => setState(() => _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal, clearManualTotal: true)),
                           ),
                         ),
                         const SizedBox(width: 8),
@@ -2324,7 +2331,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                             controller: _freightCtrl,
                             keyboardType: const TextInputType.numberWithOptions(decimal: true),
                             decoration: InputDecoration(labelText: 'Freight Charges (${FormatService.currencySymbol})', hintText: '0', border: const OutlineInputBorder(), isDense: true),
-                            onChanged: (_) => setState(() => _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal)),
+                            onChanged: (_) => setState(() => _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal, clearManualTotal: true)),
                           ),
                         ),
                       ],

@@ -392,3 +392,50 @@ def get_company_round_off_settings(
         company_id=company_id,
         organisation_id=organisation_id,
     )
+
+
+def resolve_invoice_total_with_rule(
+    reg_db: Optional[Session],
+    company_id: Optional[int],
+    *,
+    is_purchase: bool,
+    payload: dict,
+    fallback_raw_total: Optional[float] = None,
+) -> tuple[float, float]:
+    """
+    Resolves (grand_total, round_off) for Purchase / Sales invoices using the company's
+    configured Round-Off rule when grand_total is omitted or apply_round_off is explicitly requested.
+    Explicit grand_total payloads (e.g., from editable manual overrides) are preserved cleanly.
+    """
+    rule_key = "round_off_purchase_total" if is_purchase else "round_off_sales_total"
+    cfg = get_company_round_off_settings(reg_db, company_id)
+    rule = cfg[rule_key]
+
+    has_explicit_grand = payload.get("grand_total") is not None
+    force_round = payload.get("apply_round_off") is True
+
+    raw_tot = payload.get("raw_total")
+    if raw_tot is None:
+        if payload.get("taxable_amount") is not None:
+            raw_tot = (
+                float(payload.get("taxable_amount") or 0.0)
+                + float(payload.get("cgst_amount") or 0.0)
+                + float(payload.get("sgst_amount") or 0.0)
+                + float(payload.get("igst_amount") or 0.0)
+            )
+        elif fallback_raw_total is not None:
+            raw_tot = float(fallback_raw_total)
+        elif has_explicit_grand:
+            raw_tot = float(payload.get("grand_total") or 0.0) - float(payload.get("round_off") or 0.0)
+        else:
+            raw_tot = 0.0
+    else:
+        raw_tot = float(raw_tot)
+
+    if force_round or (not has_explicit_grand and raw_tot > 0):
+        rounded = apply_round_off(raw_tot, rule)
+        return rounded, round(rounded - raw_tot, 2)
+
+    grand = float(payload.get("grand_total") or 0.0)
+    ro = float(payload.get("round_off") or 0.0)
+    return grand, ro

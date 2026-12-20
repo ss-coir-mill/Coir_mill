@@ -115,6 +115,12 @@ class ApiService {
 
   }
 
+  Future<bool> hasToken() async {
+    final saved = await _getToken();
+    if (saved != null && saved.trim().isNotEmpty) return true;
+    return token != null && token!.trim().isNotEmpty;
+  }
+
 
 
   Future<int?> _getCompanyId() async {

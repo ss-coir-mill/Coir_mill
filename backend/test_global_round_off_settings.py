@@ -102,6 +102,13 @@ def ro_env():
         db.add_all([sys_user, pref_only_user, basic_hr])
         db.flush()
 
+        sys_role = models.Role(
+            name="RO System Admin",
+            code="RO_SYS_ADMIN",
+            scope="system",
+            is_active=True,
+            status="Active",
+        )
         hr_role = models.Role(
             name="RO HR Clerk",
             code="RO_HR_CLERK",
@@ -118,8 +125,9 @@ def ro_env():
             is_active=True,
             status="Active",
         )
-        db.add_all([hr_role, pref_only_role])
+        db.add_all([sys_role, hr_role, pref_only_role])
         db.flush()
+        db.add(models.UserRole(user_id=9901, role_id=sys_role.id, is_active=True))
         for code in ("hr.employees.view", "hr.employees.create", "hr.employees.edit", "hr.payroll.view", "hr.payroll.calculate", "hr.payroll.disburse"):
             p = db.query(models.Permission).filter(models.Permission.permission_code == code).first()
             if p:
@@ -406,3 +414,164 @@ def test_round_off_rbac_and_permission_isolation(ro_env):
             assert expected in codes, f"Missing permission: {expected}"
     finally:
         db.close()
+
+
+def test_live_conversion_rate_payroll_settlement_and_invoice_round_off(ro_env):
+    sys_h = ro_env["sys"]
+
+    # 1. Configure live Global Round-Off Settings across all 5 sections
+    cfg_res = client.put(
+        "/global-format-settings",
+        json={
+            "date_format": "dd/MM/yyyy",
+            "currency_symbol": "₹",
+            "currency_code": "INR",
+            "preferences": {
+                "round_off_rules": {
+                    "round_off_conversion_rate": {"mode": "round_off", "precision": "10", "method": "up"},
+                    "round_off_permission_deduction": {"mode": "round_off", "precision": "5", "method": "down"},
+                    "round_off_final_net_salary": {"mode": "round_off", "precision": "10", "method": "up"},
+                    "round_off_purchase_total": {"mode": "round_off", "precision": "5", "method": "normal"},
+                    "round_off_sales_total": {"mode": "round_off", "precision": "10", "method": "up"},
+                },
+            },
+        },
+        headers=sys_h,
+    )
+    assert cfg_res.status_code == 200, cfg_res.text
+
+    # 2. Verify GET /hr/employees & GET /hr/employees/{id} compute LIVE conversion rate for existing auto employees
+    emp_auto_res = client.post(
+        "/hr/employees",
+        json={"name": "Live Auto Emp", "wage_type": "Daily", "wage_rate": 1000.0, "daily_working_hours": 8.0},
+        headers=sys_h,
+    )
+    assert emp_auto_res.status_code in (200, 201), emp_auto_res.text
+    emp_auto = emp_auto_res.json()
+    assert emp_auto["permission_rate"] == 130.0  # 1000/8=125 -> ceil 10 = 130
+
+    # Change conversion rate rule to Floor 10 (125 -> 120) WITHOUT re-saving employee
+    cfg_res2 = client.put(
+        "/global-format-settings",
+        json={
+            "date_format": "dd/MM/yyyy",
+            "currency_symbol": "₹",
+            "currency_code": "INR",
+            "preferences": {
+                "round_off_rules": {
+                    "round_off_conversion_rate": {"mode": "round_off", "precision": "10", "method": "down"},
+                    "round_off_permission_deduction": {"mode": "round_off", "precision": "5", "method": "down"},
+                    "round_off_final_net_salary": {"mode": "round_off", "precision": "10", "method": "up"},
+                    "round_off_purchase_total": {"mode": "round_off", "precision": "5", "method": "normal"},
+                    "round_off_sales_total": {"mode": "round_off", "precision": "10", "method": "up"},
+                },
+            },
+        },
+        headers=sys_h,
+    )
+    assert cfg_res2.status_code == 200, cfg_res2.text
+
+    list_emps = client.get("/hr/employees", headers=sys_h).json()
+    matched_list = [e for e in list_emps if e["id"] == emp_auto["id"]][0]
+    assert matched_list["permission_rate"] == 120.0
+    assert matched_list["calculated_permission_rate"] == 120.0
+    single_emp = client.get(f"/hr/employees/{emp_auto['id']}", headers=sys_h).json()
+    assert single_emp["permission_rate"] == 120.0
+
+    # 3. Payroll settlement updates attendance_salary/gross_salary when permission_deduction changes (is_final_att_sal=True)
+    att_res = client.post(
+        "/hr/attendance",
+        json={
+            "employee_id": emp_auto["id"],
+            "date": "2026-08-12",
+            "status": "Present",
+            "hours_worked": 8.0,
+            "permission_hours": 1.0,
+            "permission_reason": "Personal",
+        },
+        headers=sys_h,
+    )
+    assert att_res.status_code in (200, 201), att_res.text
+
+    calc_res = client.post(
+        "/hr/payroll/calculate",
+        json={"from_date": "2026-08-12", "to_date": "2026-08-12", "employee_ids": [emp_auto["id"]], "allow_duplicate_period": True},
+        headers=sys_h,
+    )
+    assert calc_res.status_code in (200, 201), calc_res.text
+    payroll = calc_res.json()[0]
+    # Base=1000, live rate=120 -> perm=120, gross=880 -> ceil10=880
+    assert payroll["permission_deduction"] == 120.0
+    assert payroll["net_salary"] == 880.0
+
+    # Update permission_deduction during payment to 105 without manual net_salary override:
+    # Base=1000 - 105 = 895 -> ceil 10 = 900.0
+    pay_res = client.post(
+        f"/hr/payroll/{payroll['id']}/payment",
+        json={"advance_deduction": 0.0, "paid_amount": 0.0, "payment_date": "2026-08-12", "permission_deduction": 105.0},
+        headers=sys_h,
+    )
+    assert pay_res.status_code == 200, pay_res.text
+    db = _RoSessionLocal()
+    try:
+        updated_p = db.query(models.Payroll).filter(models.Payroll.id == payroll["id"]).first()
+        assert updated_p.permission_deduction == 105.0
+        assert updated_p.gross_salary == 895.0
+        assert updated_p.net_salary == 900.0
+        bd = json.loads(updated_p.calculation_breakdown)
+        assert bd["manual_net_salary_override"] is False
+        assert bd["manual_permission_deduction_override"] is True
+    finally:
+        db.close()
+
+    # 4. Purchase Invoice & GST Invoice Round-Off calculation & historical preservation
+    db = _RoSessionLocal()
+    try:
+        vend = models.Vendor(company_id=9801, name="RO Vendor", phone="99999")
+        cust = models.GstCustomer(company_id=9801, name_board="RO Client")
+        db.add_all([vend, cust])
+        db.flush()
+        vend_id = vend.id
+        gi = models.GstInvoice(
+            company_id=9801,
+            invoice_no="RO-GINV-1",
+            date="12/08/2026",
+            customer_id=cust.id,
+            taxable_amount=1002.40,
+            cgst_amount=0.0,
+            sgst_amount=0.0,
+            igst_amount=0.0,
+            grand_total=1002.40,
+            status="Unpaid",
+        )
+        db.add(gi)
+        db.commit()
+        gi_id = gi.id
+    finally:
+        db.close()
+
+    pinv_res = client.post(
+        "/inventory/purchase-invoices",
+        json={
+            "invoice_no": "RO-PINV-1",
+            "invoice_date": "12/08/2026",
+            "vendor_id": vend_id,
+            "taxable_amount": 1002.40,
+            "apply_round_off": True,
+            "items": [{"description": "Fiber", "qty": 1, "rate": 1002.40, "amount": 1002.40, "taxable_amount": 1002.40, "item_total": 1002.40}],
+        },
+        headers=sys_h,
+    )
+    assert pinv_res.status_code in (200, 201), pinv_res.text
+    pinv_data = pinv_res.json()
+    assert pinv_data["grand_total"] == 1000.0  # nearest 5 normal: 1002.40 -> 1000.0
+    assert pinv_data["round_off"] == -2.4
+
+    ginv_upd = client.put(
+        f"/sales/gst-invoices/{gi_id}",
+        json={"taxable_amount": 1002.40, "apply_round_off": True},
+        headers=sys_h,
+    )
+    assert ginv_upd.status_code == 200, ginv_upd.text
+    assert ginv_upd.json()["grand_total"] == 1010.0  # ceil 10: 1002.40 -> 1010.0
+    assert ginv_upd.json()["round_off"] == 7.6

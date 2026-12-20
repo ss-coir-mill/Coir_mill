@@ -1330,7 +1330,26 @@ class _SalesInvoicesTabState extends State<SalesInvoicesTab> {
 
   /// Per-item GST -> subtotal -> freight (if buyer) -> CGST/SGST/IGST -> round-off.
   /// Matches exactly the same logic used in Create GST Invoice form.
-  Map<String, double> _computeTotals(dynamic inv, {bool isInter = false}) {
+  Map<String, double> _computeTotals(dynamic inv, {bool isInter = false, Map<String, dynamic>? savedGst}) {
+    if (savedGst != null && (savedGst['grand_total'] as num?) != null && (savedGst['grand_total'] as num).toDouble() > 0) {
+      final sgSub = (savedGst['subtotal'] as num?)?.toDouble() ?? 0.0;
+      final sgTaxable = (savedGst['taxable_amount'] as num?)?.toDouble() ?? sgSub;
+      final sgCgst = (savedGst['cgst_amount'] as num?)?.toDouble() ?? 0.0;
+      final sgSgst = (savedGst['sgst_amount'] as num?)?.toDouble() ?? 0.0;
+      final sgIgst = (savedGst['igst_amount'] as num?)?.toDouble() ?? 0.0;
+      return {
+        'subtotal': sgSub,
+        'taxable_amount': sgTaxable,
+        'cgst': sgCgst,
+        'sgst': sgSgst,
+        'igst': sgIgst,
+        'gst_amount': sgCgst + sgSgst + sgIgst,
+        'loading': (savedGst['loading_charges'] as num?)?.toDouble() ?? 0.0,
+        'freight': (savedGst['freight_charges'] as num?)?.toDouble() ?? 0.0,
+        'round_off': (savedGst['round_off'] as num?)?.toDouble() ?? 0.0,
+        'grand_total': (savedGst['grand_total'] as num).toDouble(),
+      };
+    }
     final items = (inv['items'] as List?) ?? [];
     double subtotal = 0.0;
     double cgst = 0.0;
@@ -1418,7 +1437,7 @@ class _SalesInvoicesTabState extends State<SalesInvoicesTab> {
         final gstInv = tabSummary['latestGst'] as Map<String, dynamic>? ?? _linkedGst(inv);
         final bool isInter =
             gstInv != null ? ((gstInv['is_inter_state'] ?? 0) == 1) : false;
-        final totals = _computeTotals(inv, isInter: isInter);
+        final totals = _computeTotals(inv, isInter: isInter, savedGst: gstInv);
         final double origGrandTotal =
             (tabSummary['originalGrandTotal'] as num).toDouble() > 0 && hasInvoice
                 ? (tabSummary['originalGrandTotal'] as num).toDouble()
@@ -2709,8 +2728,17 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
   late final TextEditingController _bankDetailsCtrl;
   final List<_SalesOrderItemDraft> _items = [];
   List<Map<String, dynamic>> _allSubTypes = [];
+  double? _manualGrandTotal;
+  final _manualGrandTotalCtrl = TextEditingController();
   bool _isSaving = false;
   String? _errorMessage;
+
+  void _resetManualGrandTotal() {
+    _manualGrandTotal = null;
+    if (_manualGrandTotalCtrl.text.isNotEmpty) {
+      _manualGrandTotalCtrl.clear();
+    }
+  }
 
   bool get _isEdit => widget.invoice != null;
 
@@ -2814,6 +2842,17 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
         _populateMissingSecondaryValues(draft);
         _items.add(draft);
       }
+      if (FormatService.isSalesTotalEditable) {
+        double rawSum = 0.0;
+        for (final it in _items) {
+          rawSum += _computeItemAmount(it);
+        }
+        final savedTot = (inv['total_amount'] as num?)?.toDouble();
+        if (savedTot != null && (savedTot - rawSum).abs() > 0.01) {
+          _manualGrandTotal = savedTot;
+          _manualGrandTotalCtrl.text = savedTot.toStringAsFixed(savedTot == savedTot.roundToDouble() ? 0 : 2);
+        }
+      }
     } else {
       _items.add(_SalesOrderItemDraft());
     }
@@ -2829,6 +2868,7 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
     _freightChargesCtrl.dispose();
     _freightGstCtrl.dispose();
     _bankDetailsCtrl.dispose();
+    _manualGrandTotalCtrl.dispose();
     for (final it in _items) {
       it.dispose();
     }
@@ -2906,6 +2946,7 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
   void _onProductSelected(_SalesOrderItemDraft item, int? productId) {
     setState(() {
       _errorMessage = null;
+      _resetManualGrandTotal();
       item.productId = productId;
       final prod = _findProduct(productId);
       if (prod == null) return;
@@ -2978,6 +3019,7 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
     if (item.isUpdating) return;
     setState(() {
       _errorMessage = null;
+      _resetManualGrandTotal();
       if (isQuantity) {
         item.qtySource = fromPrimary ? 'primary' : 'secondary';
       } else {
@@ -3098,7 +3140,14 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
       });
     }
 
-    grandTotal = CalculationService.roundStockQuantity(grandTotal, decimals: 2);
+    final double rawSubtotal = CalculationService.roundStockQuantity(grandTotal, decimals: 2);
+    final double autoRoundedTotal = CalculationService.applyRoundOff(
+      rawSubtotal,
+      FormatService.salesTotalRoundOffRule,
+    );
+    grandTotal = (FormatService.isSalesTotalEditable && _manualGrandTotal != null)
+        ? CalculationService.roundStockQuantity(_manualGrandTotal!, decimals: 2)
+        : autoRoundedTotal;
 
     final payload = <String, dynamic>{
       'client_id': _selectedClientId,
@@ -3143,11 +3192,22 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
 
   @override
   Widget build(BuildContext context) {
-    double total = 0.0;
+    double rawSubtotal = 0.0;
     for (final it in _items) {
-      total += _computeItemAmount(it);
+      rawSubtotal += _computeItemAmount(it);
     }
-    total = CalculationService.roundStockQuantity(total, decimals: 2);
+    rawSubtotal = CalculationService.roundStockQuantity(rawSubtotal, decimals: 2);
+    final double autoRoundedTotal = CalculationService.applyRoundOff(
+      rawSubtotal,
+      FormatService.salesTotalRoundOffRule,
+    );
+    final double total = (FormatService.isSalesTotalEditable && _manualGrandTotal != null)
+        ? CalculationService.roundStockQuantity(_manualGrandTotal!, decimals: 2)
+        : autoRoundedTotal;
+    final double roundOffDelta = CalculationService.roundStockQuantity(
+      total - rawSubtotal,
+      decimals: 2,
+    );
 
     final clientItems = () {
       final list = List<dynamic>.from(widget.clients);
@@ -3218,7 +3278,10 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
                     ),
                     onPressed: _isSaving
                         ? null
-                        : () => setState(() => _items.add(_SalesOrderItemDraft())),
+                        : () => setState(() {
+                              _resetManualGrandTotal();
+                              _items.add(_SalesOrderItemDraft());
+                            }),
                   ),
                 ],
               ),
@@ -3305,6 +3368,7 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
                                     ? null
                                     : () {
                                         setState(() {
+                                          _resetManualGrandTotal();
                                           final removed = _items.removeAt(i);
                                           removed.dispose();
                                         });
@@ -3548,6 +3612,28 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
                 ),
               ],
               const SizedBox(height: 12),
+              if (roundOffDelta.abs() > 0.001) ...[
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text("Subtotal", style: TextStyle(fontSize: 13)),
+                    Text("${FormatService.currencySymbol}${rawSubtotal.toStringAsFixed(2)}", style: const TextStyle(fontSize: 13)),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text("Round-Off", style: TextStyle(fontSize: 13)),
+                    Text(
+                      "${roundOffDelta >= 0 ? '+' : ''}${FormatService.currencySymbol}${roundOffDelta.toStringAsFixed(2)}",
+                      key: const Key('so_round_off_text'),
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+              ],
               Text(
                 "Total: ${FormatService.currencySymbol}${total.toStringAsFixed(2)}",
                 key: const Key('so_total_text'),
@@ -3557,6 +3643,28 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
                   color: Colors.green,
                 ),
               ),
+              if (FormatService.isSalesTotalEditable) ...[
+                const SizedBox(height: 8),
+                TextFormField(
+                  key: const Key('so_total_editable'),
+                  enabled: !_isSaving,
+                  controller: _manualGrandTotalCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: InputDecoration(
+                    labelText: 'Override Sales Total (Editable)',
+                    prefixText: '${FormatService.currencySymbol} ',
+                    border: const OutlineInputBorder(),
+                    isDense: true,
+                    helperText: 'Leave blank for auto (${FormatService.currencySymbol}${autoRoundedTotal.toStringAsFixed(2)} • raw: ${FormatService.currencySymbol}${rawSubtotal.toStringAsFixed(2)})',
+                  ),
+                  onChanged: (v) {
+                    setState(() {
+                      final t = v.trim();
+                      _manualGrandTotal = t.isEmpty ? null : double.tryParse(t);
+                    });
+                  },
+                ),
+              ],
             ],
           ),
         ),

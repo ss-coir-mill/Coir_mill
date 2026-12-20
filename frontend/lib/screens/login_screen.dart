@@ -87,6 +87,10 @@ class _LoginScreenState extends State<LoginScreen> {
             userId: profile['id'] is int ? profile['id'] as int : int.tryParse(profile['id']?.toString() ?? ''),
           );
 
+          companyProvider.globalFormatSettings = profile['global_format_settings'] is Map
+              ? Map<String, dynamic>.from(profile['global_format_settings'] as Map)
+              : null;
+
           if (companyProvider.isSystemLevelScope && companyProvider.hasSuperAdminAuthority) {
             // For System-Level SuperAdmin, ensure context starts in clean Global state
             await companyProvider.clearActiveContext(apiService);
@@ -94,6 +98,7 @@ class _LoginScreenState extends State<LoginScreen> {
             // Organization-Level and Company-Level users always land on Select Company first
             await companyProvider.clearActiveCompany(apiService);
           }
+          await companyProvider.syncActiveFormatSettings(apiService);
         } else if (!isSuperUser) {
           await companyProvider.clearActiveCompany(apiService);
         }

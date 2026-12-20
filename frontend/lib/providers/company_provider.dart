@@ -580,7 +580,7 @@ class CompanyProvider extends ChangeNotifier {
       return;
     }
 
-    if (api != null && globalFormatSettings == null && api.token != null) {
+    if (api != null && globalFormatSettings == null && await api.hasToken()) {
       try {
         final g = await api.getGlobalFormatSettings();
         if (g['global_enforced'] == true) {
@@ -596,6 +596,7 @@ class CompanyProvider extends ChangeNotifier {
       return;
     }
 
+    bool appliedFromCache = false;
     final matches = availableOrganisations.where((o) {
       final rawId = o['id'] ?? o['organization_id'] ?? o['organisation_id'];
       final parsed = rawId is int ? rawId : int.tryParse(rawId?.toString() ?? '');
@@ -616,11 +617,13 @@ class CompanyProvider extends ChangeNotifier {
           preferences: orgPrefs,
           globalEnforced: gEnf,
         );
-        return;
+        appliedFromCache = true;
       }
     }
-    await FormatService.instance.loadForOrg(orgId);
-    if (api != null) {
+    if (!appliedFromCache) {
+      await FormatService.instance.loadForOrg(orgId);
+    }
+    if (api != null && await api.hasToken()) {
       try {
         final remote = await api.getOrganizationFormatSettings(orgId);
         final remotePrefs = remote['preferences'] is Map
@@ -631,6 +634,21 @@ class CompanyProvider extends ChangeNotifier {
           globalFormatSettings = remote;
           await FormatService.instance.applyGlobalSettings(remote, orgId: orgId);
         } else {
+          final idx = availableOrganisations.indexWhere((o) {
+            final rawId = o['id'] ?? o['organization_id'] ?? o['organisation_id'];
+            final parsed = rawId is int ? rawId : int.tryParse(rawId?.toString() ?? '');
+            return parsed == orgId;
+          });
+          if (idx >= 0) {
+            availableOrganisations[idx] = {
+              ...availableOrganisations[idx],
+              if (remote['date_format'] != null) 'date_format': remote['date_format'],
+              if (remote['currency_symbol'] != null) 'currency_symbol': remote['currency_symbol'],
+              if (remote['currency_code'] != null) 'currency_code': remote['currency_code'],
+              if (remotePrefs != null) 'format_preferences': remotePrefs,
+              'global_format_enforced': false,
+            };
+          }
           await FormatService.instance.applySettings(
             orgId: orgId,
             dateFormat: remote['date_format']?.toString() ?? FormatService.dateFormat,
@@ -642,6 +660,23 @@ class CompanyProvider extends ChangeNotifier {
         }
       } catch (_) {}
     }
+  }
+
+  /// Refreshes global and organization format + round-off settings from server.
+  Future<void> syncActiveFormatSettings(ApiService api) async {
+    if (!await api.hasToken()) return;
+    try {
+      final g = await api.getGlobalFormatSettings();
+      if (g['global_enforced'] == true) {
+        globalFormatSettings = g;
+        await FormatService.instance.applyGlobalSettings(g, orgId: currentOrgId);
+        notifyListeners();
+        return;
+      }
+      globalFormatSettings = null;
+    } catch (_) {}
+    await _applyOrgFormatFromAvailable(currentOrgId, api);
+    notifyListeners();
   }
 
   Future<bool> updateOrgFormatSettings(
@@ -1027,6 +1062,7 @@ class CompanyProvider extends ChangeNotifier {
     logoFilename = null;
     _permissions.clear();
     await api.clearActiveCompany();
+    await _applyOrgFormatFromAvailable(currentOrgId, api);
     notifyListeners();
   }
 

@@ -32,7 +32,7 @@ from services.hr_calculation_service import (
     resolve_employee_daily_hours,
     resolve_payroll_payment_settlement,
 )
-from services.rounding_service import get_company_round_off_settings, is_round_off_editable
+from services.rounding_service import apply_round_off, get_company_round_off_settings, is_round_off_editable
 
 router = APIRouter(prefix="/hr", tags=["hr"])
 
@@ -348,12 +348,42 @@ def create_employee(
     return db_emp
 
 
+def _apply_live_conversion_rate(db: Session, reg_db: Session, company_id: int, rows: list[models.Employee]) -> None:
+    """Computes live auto Conversion Rate on read using current company HR & Round-Off settings."""
+    if not rows:
+        return
+    _ensure_default_working_hours(db, company_id)
+    settings = load_hr_schedule_settings(db, company_id)
+    round_cfg = get_company_round_off_settings(reg_db, company_id)
+    conv_rule = round_cfg["round_off_conversion_rate"]
+    today = date.today()
+    for e in rows:
+        if e.is_active is None:
+            e.is_active = True
+        db.expunge(e)
+        eff_dh = resolve_employee_daily_hours(e, settings)
+        auto_rate, _ = compute_auto_conversion_rate(
+            wage_type=e.wage_type,
+            wage_rate=float(e.wage_rate if e.wage_rate is not None else 0.0),
+            daily_working_hours=eff_dh,
+            working_days_per_week=settings.working_days_per_week,
+            reference_date=today,
+            off_weekdays=settings.off_weekdays,
+            round_off_mode=conv_rule,
+        )
+        e.calculated_permission_rate = auto_rate
+        mode_l = (getattr(e, "permission_rate_mode", None) or "auto").strip().lower()
+        if mode_l != "manual":
+            e.permission_rate = auto_rate
+
+
 @router.get("/employees", response_model=list[schemas.Employee])
 def get_employees(
     active_only: Optional[bool] = Query(None),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(require_permission("hr.employees", "view")),
     db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
 ):
     _ensure_employee_active_column(db)
     q = db.query(models.Employee).filter(models.Employee.company_id == company_id)
@@ -362,9 +392,7 @@ def get_employees(
     elif active_only is False:
         q = q.filter(models.Employee.is_active == False)
     rows = q.all()
-    for e in rows:
-        if e.is_active is None:
-            e.is_active = True
+    _apply_live_conversion_rate(db, reg_db, company_id, rows)
     return rows
 
 
@@ -390,13 +418,18 @@ def get_employee_advance_ledger(
 
 
 @router.get("/employees/{employee_id}", response_model=schemas.Employee)
-def get_employee(employee_id: int, company_id: int = Depends(auth.get_current_company_id), current_user: models.User = Depends(require_permission("hr.employees", "view")), db: Session = Depends(get_tenant_db)):
+def get_employee(
+    employee_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("hr.employees", "view")),
+    db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
+):
     _ensure_employee_active_column(db)
     emp = db.query(models.Employee).filter(models.Employee.company_id == company_id, models.Employee.id == employee_id).first()
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
-    if emp.is_active is None:
-        emp.is_active = True
+    _apply_live_conversion_rate(db, reg_db, company_id, [emp])
     return emp
 
 
@@ -2334,31 +2367,63 @@ def record_payroll_payment(
             bd = {}
             is_final_att_sal = False
 
-    bd.setdefault("original_calculated_permission_deduction", bd.get("auto_permission_deduction", float(p.permission_deduction or 0.0)))
+    round_cfg_pay = get_company_round_off_settings(reg_db, company.id)
+    old_perm_ded = float(p.permission_deduction or 0.0)
+    raw_perm_base = float(bd.get("raw_permission_deduction", old_perm_ded) or 0.0)
+    auto_perm_ded = apply_round_off(raw_perm_base, round_cfg_pay["round_off_permission_deduction"])
+
+    bd.setdefault("original_calculated_permission_deduction", bd.get("auto_permission_deduction", auto_perm_ded))
     bd.setdefault("original_calculated_net_salary", bd.get("auto_net_salary", float(p.net_salary or 0.0)))
 
     gross = float(p.gross_salary or 0.0)
-    if getattr(req, "permission_deduction", None) is not None:
-        if not math.isfinite(float(req.permission_deduction)):
+    req_perm = getattr(req, "permission_deduction", None)
+    if req_perm is not None:
+        if not math.isfinite(float(req_perm)):
             raise HTTPException(status_code=400, detail="Invalid Permission Deduction amount.")
-        p.permission_deduction = round(float(req.permission_deduction), 2)
-    perm_ded = float(p.permission_deduction or 0.0)
-    round_cfg_pay = get_company_round_off_settings(reg_db, company.id)
+        perm_ded = round(float(req_perm), 2)
+    elif (p.status or "Unpaid") == "Unpaid" and not bd.get("manual_permission_deduction_override"):
+        perm_ded = auto_perm_ded
+    else:
+        perm_ded = old_perm_ded
+
+    if is_final_att_sal:
+        delta_perm = round(perm_ded - old_perm_ded, 2)
+        if abs(delta_perm) > 0.001:
+            p.attendance_salary = round(float(p.attendance_salary or 0.0) - delta_perm, 2)
+            p.gross_salary = round(float(p.gross_salary or 0.0) - delta_perm, 2)
+            gross = float(p.gross_salary or 0.0)
+    p.permission_deduction = perm_ded
+
+    auto_net_sal, _, _, _ = resolve_payroll_payment_settlement(
+        gross=gross,
+        perm_ded=perm_ded,
+        is_final_att_sal=is_final_att_sal,
+        adv_ded=adv_ded,
+        paid_amt=paid_amt,
+        net_salary_override=None,
+        final_net_round_mode=round_cfg_pay["round_off_final_net_salary"],
+    )
+    req_net = getattr(req, "net_salary", None)
     net_sal, total_deductions, balance, new_status = resolve_payroll_payment_settlement(
         gross=gross,
         perm_ded=perm_ded,
         is_final_att_sal=is_final_att_sal,
         adv_ded=adv_ded,
         paid_amt=paid_amt,
-        net_salary_override=getattr(req, "net_salary", None),
+        net_salary_override=req_net,
         final_net_round_mode=round_cfg_pay["round_off_final_net_salary"],
     )
 
-    if bd:
-        bd["manual_permission_deduction_override"] = abs(perm_ded - float(bd.get("original_calculated_permission_deduction") or 0.0)) > 0.01
-        bd["manual_net_salary_override"] = getattr(req, "net_salary", None) is not None
+    if isinstance(bd, dict):
+        bd["manual_permission_deduction_override"] = abs(perm_ded - auto_perm_ded) > 0.01
+        bd["manual_net_salary_override"] = (
+            req_net is not None and abs(float(req_net) - auto_net_sal) > 0.01
+        )
+        bd["auto_permission_deduction"] = auto_perm_ded
+        bd["auto_net_salary"] = auto_net_sal
         bd["final_permission_deduction"] = perm_ded
         bd["final_net_salary"] = net_sal
+        bd["round_off_settings"] = round_cfg_pay
         try:
             p.calculation_breakdown = json.dumps(bd)
         except Exception:

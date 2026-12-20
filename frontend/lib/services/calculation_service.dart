@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'format_service.dart';
 
 class CalculationService {
@@ -935,5 +936,106 @@ class CalculationService {
       return base;
     }
     return '$base ($resolvedSub)';
+  }
+
+  /// Resolves consistent display values for Payroll Batch, Payslip, Employee Payroll Detail, and PDF.
+  /// Preserves Paid/Partial/Carried Forward and manually overridden records; recalculates Unpaid
+  /// non-overridden records using active Round-Off Settings without double rounding.
+  static Map<String, dynamic> resolvePayrollDisplayTotals(Map<String, dynamic> payroll) {
+    final String status = (payroll['status'] ?? 'Unpaid').toString();
+    final double gross = (payroll['gross_salary'] as num?)?.toDouble() ?? 0.0;
+    final double attendanceSal = (payroll['attendance_salary'] as num?)?.toDouble() ?? 0.0;
+    final double jobworkSal = (payroll['jobwork_salary'] as num?)?.toDouble() ?? 0.0;
+    final double advDed = (payroll['advance_deduction'] as num?)?.toDouble() ?? 0.0;
+    final double savedPerm = (payroll['permission_deduction'] as num?)?.toDouble() ?? 0.0;
+    final double? savedNet = (payroll['net_salary'] as num?)?.toDouble();
+
+    Map<String, dynamic> bdMap = {};
+    final rawBd = payroll['calculation_breakdown'];
+    if (rawBd is String && rawBd.trim().isNotEmpty) {
+      try {
+        final dec = jsonDecode(rawBd);
+        if (dec is Map) bdMap = Map<String, dynamic>.from(dec);
+      } catch (_) {}
+    } else if (rawBd is Map) {
+      bdMap = Map<String, dynamic>.from(rawBd);
+    }
+
+    final bool attIncl = bdMap['attendance_salary_is_final_payable'] == true;
+    final double preDedGross = () {
+      if (bdMap['base_wage'] != null) {
+        final double bw = (bdMap['base_wage'] as num).toDouble();
+        final double ha = (bdMap['holiday_additional_pay'] as num?)?.toDouble() ??
+            (payroll['holiday_additional_pay'] as num?)?.toDouble() ??
+            0.0;
+        final double adj = (bdMap['daily_salary_adjustments'] as num?)?.toDouble() ??
+            (payroll['daily_salary_adjustments'] as num?)?.toDouble() ??
+            0.0;
+        final double oa = (bdMap['other_allowances'] as num?)?.toDouble() ??
+            ((payroll['allowances'] as num?)?.toDouble() ?? jobworkSal);
+        return double.parse((bw + ha + adj + oa).toStringAsFixed(2));
+      }
+      if (attIncl) return double.parse((gross + savedPerm).toStringAsFixed(2));
+      return gross;
+    }();
+    final double preDedAtt = () {
+      if (!attIncl) return attendanceSal;
+      if (bdMap['base_wage'] != null) {
+        final double bw = (bdMap['base_wage'] as num).toDouble();
+        final double ha = (bdMap['holiday_additional_pay'] as num?)?.toDouble() ??
+            (payroll['holiday_additional_pay'] as num?)?.toDouble() ??
+            0.0;
+        final double adj = (bdMap['daily_salary_adjustments'] as num?)?.toDouble() ??
+            (payroll['daily_salary_adjustments'] as num?)?.toDouble() ??
+            0.0;
+        return double.parse((bw + ha + adj).toStringAsFixed(2));
+      }
+      return double.parse((attendanceSal + savedPerm).toStringAsFixed(2));
+    }();
+
+    final double rawPermBase = (bdMap['raw_permission_deduction'] as num?)?.toDouble() ?? savedPerm;
+    final bool isLockedStatus = status == 'Paid' ||
+        status == 'Partial' ||
+        status == 'Overpaid' ||
+        status == 'Carried Forward';
+    final bool wasPermManual = bdMap['manual_permission_deduction_override'] == true;
+    final double autoPerm = applyRoundOff(rawPermBase, FormatService.permissionDeductionRoundOffRule);
+    final double permDeduction = (isLockedStatus || wasPermManual) ? savedPerm : autoPerm;
+
+    final double unroundedNet = preDedGross - permDeduction - advDed;
+    final double autoNet = applyRoundOff(unroundedNet, FormatService.finalNetSalaryRoundOffRule);
+
+    bool wasNetManual = bdMap['manual_net_salary_override'] == true;
+    if (!bdMap.containsKey('manual_net_salary_override') && savedNet != null) {
+      final double? bdAutoNet = (bdMap['auto_net_salary'] as num?)?.toDouble();
+      if (bdAutoNet != null) {
+        wasNetManual = (savedNet - bdAutoNet).abs() > 0.01;
+      } else {
+        final double unroundedLegacy = preDedGross - savedPerm - advDed;
+        wasNetManual = (savedNet - unroundedLegacy).abs() > 0.01 &&
+            (savedNet - autoNet).abs() > 0.01 &&
+            !bdMap.containsKey('round_off_settings');
+      }
+    }
+
+    final double finalNetSalary = ((isLockedStatus || wasNetManual) && savedNet != null)
+        ? savedNet
+        : autoNet;
+
+    return <String, dynamic>{
+      'att_incl': attIncl,
+      'pre_deduction_gross': preDedGross,
+      'pre_deduction_attendance': preDedAtt,
+      'raw_permission_deduction': rawPermBase,
+      'saved_permission_deduction': savedPerm,
+      'auto_permission_deduction': autoPerm,
+      'permission_deduction': permDeduction,
+      'manual_perm_override': wasPermManual,
+      'unrounded_net_salary': unroundedNet,
+      'auto_net_salary': autoNet,
+      'final_net_salary': finalNetSalary,
+      'manual_net_override': wasNetManual,
+      'is_locked_status': isLockedStatus,
+    };
   }
 }
