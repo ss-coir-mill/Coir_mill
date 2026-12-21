@@ -1786,10 +1786,30 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
   }
 
   bool _suppressViewDataChangeReload = false;
+  final ScrollController _headerHorizCtrl = ScrollController();
+  final ScrollController _bodyHorizCtrl = ScrollController();
+  final ScrollController _vertBodyCtrl = ScrollController();
+  bool _syncingHorizScroll = false;
 
   @override
   void initState() {
     super.initState();
+    _headerHorizCtrl.addListener(() {
+      if (_syncingHorizScroll || !_bodyHorizCtrl.hasClients) return;
+      _syncingHorizScroll = true;
+      _bodyHorizCtrl.jumpTo(
+        _headerHorizCtrl.offset.clamp(0.0, _bodyHorizCtrl.position.maxScrollExtent),
+      );
+      _syncingHorizScroll = false;
+    });
+    _bodyHorizCtrl.addListener(() {
+      if (_syncingHorizScroll || !_headerHorizCtrl.hasClients) return;
+      _syncingHorizScroll = true;
+      _headerHorizCtrl.jumpTo(
+        _bodyHorizCtrl.offset.clamp(0.0, _headerHorizCtrl.position.maxScrollExtent),
+      );
+      _syncingHorizScroll = false;
+    });
     _loadData();
     SyncService.dataChangeNotifier.addListener(_onDataChange);
   }
@@ -1800,6 +1820,9 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
 
   @override
   void dispose() {
+    _headerHorizCtrl.dispose();
+    _bodyHorizCtrl.dispose();
+    _vertBodyCtrl.dispose();
     SyncService.dataChangeNotifier.removeListener(_onDataChange);
     super.dispose();
   }
@@ -3405,83 +3428,146 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
         const Divider(height: 1),
         Expanded(
           child: _employees.isEmpty
-             ? const Center(child: Text('No employees found.'))
-              : SingleChildScrollView(
-                  scrollDirection: Axis.vertical,
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Padding(
-                      padding: const EdgeInsets.all(16.0),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+              ? const Center(child: Text('No employees found.'))
+              : Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                  child: Column(
+                    children: [
+                      // Fixed Top Header Row: stays visible while scrolling vertically through employees
+                      Row(
                         children: [
-                          Row(
-                            children: [
-                              Container(width: 120, height: 40, alignment: Alignment.centerLeft, padding: const EdgeInsets.only(left: 8), child: const Text('Employee', style: TextStyle(fontWeight: FontWeight.bold))),
-                             ...dates.map((d) {
-                                final dayHolidays = _holidaysOn(d);
-                                final isHol = dayHolidays.isNotEmpty;
-                                final holBox = Container(
-                                  width: 40,
-                                  height: 40,
-                                  alignment: Alignment.center,
-                                  decoration: BoxDecoration(
-                                    color: isHol ? Colors.amber.shade100 : Colors.grey.shade200,
-                                    border: Border.all(
-                                      color: isHol ? Colors.amber.shade400 : Colors.grey.shade300,
-                                      width: isHol ? 0.9 : 0.5,
-                                    ),
-                                  ),
-                                  child: Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Text(
-                                        '${d.day}',
-                                        style: TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                          color: isHol ? Colors.amber.shade900 : (d.weekday == 7 ? Colors.red : Colors.black87),
-                                          fontSize: isHol ? 11 : 13,
-                                        ),
+                          Container(
+                            width: 120,
+                            height: 46,
+                            alignment: Alignment.centerLeft,
+                            padding: const EdgeInsets.only(left: 8),
+                            decoration: BoxDecoration(
+                              color: Colors.grey.shade200,
+                              border: Border.all(color: Colors.grey.shade300, width: 0.6),
+                            ),
+                            child: const Text('Employee', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                          ),
+                          Expanded(
+                            child: SingleChildScrollView(
+                              key: const Key('att_date_header_scroll'),
+                              controller: _headerHorizCtrl,
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: dates.map((d) {
+                                  final dayHolidays = _holidaysOn(d);
+                                  final isHol = dayHolidays.isNotEmpty;
+                                  final isToday = d.year == now.year && d.month == now.month && d.day == now.day;
+                                  final weekdayShort = DateFormat('E').format(d).substring(0, 2);
+                                  final holBox = Container(
+                                    key: Key('att_date_header_${d.day}'),
+                                    width: 40,
+                                    height: 46,
+                                    alignment: Alignment.center,
+                                    decoration: BoxDecoration(
+                                      color: isHol
+                                          ? Colors.amber.shade100
+                                          : (isToday ? Theme.of(context).primaryColor.withValues(alpha: 0.14) : Colors.grey.shade200),
+                                      border: Border.all(
+                                        color: isToday
+                                            ? Theme.of(context).primaryColor
+                                            : (isHol ? Colors.amber.shade400 : Colors.grey.shade300),
+                                        width: isToday ? 1.4 : (isHol ? 0.9 : 0.5),
                                       ),
-                                      if (isHol)
+                                    ),
+                                    child: Column(
+                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      children: [
                                         Text(
-                                          'H',
+                                          '${d.day}',
                                           style: TextStyle(
-                                            fontSize: 9,
                                             fontWeight: FontWeight.bold,
-                                            color: Colors.amber.shade900,
-                                            height: 1.0,
+                                            color: isHol
+                                                ? Colors.amber.shade900
+                                                : (d.weekday == 7 ? Colors.red : (isToday ? Theme.of(context).primaryColor : Colors.black87)),
+                                            fontSize: 12,
+                                            height: 1.05,
                                           ),
                                         ),
-                                    ],
-                                  ),
-                                );
-                                if (!isHol) return holBox;
-                                return Tooltip(
-                                  message: 'Holiday: ${_holidayNamesFor(dayHolidays)}',
-                                  child: holBox,
-                                );
-                              }),
-                            ],
+                                        Text(
+                                          isHol ? 'H' : weekdayShort,
+                                          style: TextStyle(
+                                            fontSize: 9,
+                                            fontWeight: isHol || isToday ? FontWeight.bold : FontWeight.w500,
+                                            color: isHol
+                                                ? Colors.amber.shade900
+                                                : (d.weekday == 7 ? Colors.red.shade400 : Colors.grey.shade700),
+                                            height: 1.1,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                  if (!isHol) return holBox;
+                                  return Tooltip(
+                                    message: 'Holiday: ${_holidayNamesFor(dayHolidays)}',
+                                    child: holBox,
+                                  );
+                                }).toList(),
+                              ),
+                            ),
                           ),
-                         ..._employees.map((emp) {
-                            return Row(
-                              children: [
-                                Container(
-                                  width: 120,
-                                  height: 40,
-                                  alignment: Alignment.centerLeft,
-                                  padding: const EdgeInsets.only(left: 8),
-                                  decoration: BoxDecoration(border: Border(left: BorderSide(color: Colors.grey.shade300, width: 0.5), bottom: BorderSide(color: Colors.grey.shade300, width: 0.5), right: BorderSide(color: Colors.grey.shade300, width: 0.5))),
-                                  child: Text(emp['name'], overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
-                                ),
-                               ...dates.map((d) => _buildCell(d, emp)),
-                              ],
-                            );
-                          }),
                         ],
                       ),
-                    ),
+                      const Divider(height: 1),
+                      // Vertically scrollable body: Employee names stay pinned left, cells stay aligned under fixed dates
+                      Expanded(
+                        child: Scrollbar(
+                          controller: _vertBodyCtrl,
+                          thumbVisibility: true,
+                          child: SingleChildScrollView(
+                            key: const Key('att_vertical_body_scroll'),
+                            controller: _vertBodyCtrl,
+                            scrollDirection: Axis.vertical,
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Column(
+                                  children: _employees.map((emp) {
+                                    return Container(
+                                      width: 120,
+                                      height: 40,
+                                      alignment: Alignment.centerLeft,
+                                      padding: const EdgeInsets.only(left: 8, right: 4),
+                                      decoration: BoxDecoration(
+                                        border: Border(
+                                          left: BorderSide(color: Colors.grey.shade300, width: 0.5),
+                                          bottom: BorderSide(color: Colors.grey.shade300, width: 0.5),
+                                          right: BorderSide(color: Colors.grey.shade300, width: 0.5),
+                                        ),
+                                      ),
+                                      child: Text(
+                                        emp['name']?.toString() ?? '',
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(fontSize: 13),
+                                      ),
+                                    );
+                                  }).toList(),
+                                ),
+                                Expanded(
+                                  child: SingleChildScrollView(
+                                    key: const Key('att_body_horiz_scroll'),
+                                    controller: _bodyHorizCtrl,
+                                    scrollDirection: Axis.horizontal,
+                                    child: Column(
+                                      children: _employees.map((emp) {
+                                        return Row(
+                                          children: dates.map((d) => _buildCell(d, emp)).toList(),
+                                        );
+                                      }).toList(),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
         ),
@@ -3711,23 +3797,21 @@ class _JobWorkTabState extends State<JobWorkTab> {
 
     if (!mounted) return;
 
-    // Deduplicate job types by name and ignore null/empty names
-    final Set<String> seenNames = {};
-    final List<Map<String, dynamic>> jobTypes = [];
-    for (final jt in rawJobTypes) {
-      final name = jt['name']?.toString().trim() ?? '';
-      if (name.isNotEmpty && !seenNames.contains(name)) {
-        seenNames.add(name);
-        jobTypes.add(Map<String, dynamic>.from(jt as Map));
+    List<Map<String, dynamic>> deduplicateJobTypes(List<dynamic> rawList) {
+      final Set<String> seenNames = {};
+      final List<Map<String, dynamic>> clean = [];
+      for (final jt in rawList) {
+        if (jt is! Map) continue;
+        final name = jt['name']?.toString().trim() ?? '';
+        if (name.isNotEmpty && !seenNames.contains(name)) {
+          seenNames.add(name);
+          clean.add(Map<String, dynamic>.from(jt));
+        }
       }
+      return clean;
     }
 
-    if (jobTypes.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No Job Work Types configured. Please add Job Work Types in Settings & Config first.')),
-      );
-      return;
-    }
+    final List<Map<String, dynamic>> jobTypes = deduplicateJobTypes(rawJobTypes);
 
     if (employees.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -3741,6 +3825,19 @@ class _JobWorkTabState extends State<JobWorkTab> {
       builder: (dialogCtx) => JobWorkAddDialog(
         jobTypes: jobTypes,
         employees: employees,
+        onOpenJobWorkTypesSettings: () async {
+          await Navigator.push(
+            dialogCtx,
+            MaterialPageRoute(
+              builder: (_) => Scaffold(
+                appBar: AppBar(title: const Text('Job Work Types')),
+                body: const JobTypesTab(),
+              ),
+            ),
+          );
+          final updated = await api.getJobTypes();
+          return deduplicateJobTypes(updated);
+        },
         onSave: (payload) async {
           if (mounted) {
             setState(() => _isLoading = true);
@@ -3790,14 +3887,32 @@ class _JobWorkTabState extends State<JobWorkTab> {
       children: [
         Padding(
           padding: const EdgeInsets.all(8.0),
-          child: Row(
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
             children: [
               ElevatedButton.icon(
                 onPressed: _showAddDialog,
                 icon: const Icon(Icons.add_task),
                 label: const Text('Add Job Work Entry'),
               ),
-              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                key: const Key('jw_tab_open_types_btn'),
+                onPressed: () async {
+                  await Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => Scaffold(
+                        appBar: AppBar(title: const Text('Job Work Types')),
+                        body: const JobTypesTab(),
+                      ),
+                    ),
+                  );
+                  if (mounted) _loadData();
+                },
+                icon: const Icon(Icons.work_history_outlined, size: 18),
+                label: const Text('Job Work Types'),
+              ),
               if (_isJobWorkVerificationEnabled && _canCurrentUserVerifyJobWork)
                 OutlinedButton.icon(
                   onPressed: _verifyAllJobWork,
@@ -5477,12 +5592,14 @@ class JobWorkAddDialog extends StatefulWidget {
   final List<Map<String, dynamic>> jobTypes;
   final List<dynamic> employees;
   final Future<void> Function(Map<String, dynamic> payload) onSave;
+  final Future<List<Map<String, dynamic>>> Function()? onOpenJobWorkTypesSettings;
 
   const JobWorkAddDialog({
     super.key,
     required this.jobTypes,
     required this.employees,
     required this.onSave,
+    this.onOpenJobWorkTypesSettings,
   });
 
   @override
@@ -5490,6 +5607,8 @@ class JobWorkAddDialog extends StatefulWidget {
 }
 
 class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
+  static const String _addJobWorkTypeValue = '__add_new_job_work_type__';
+  late List<Map<String, dynamic>> _jobTypes;
   late String _selectedJobType;
   final TextEditingController _priceCtrl = TextEditingController();
   final TextEditingController _qtyCtrl = TextEditingController(text: '1');
@@ -5502,13 +5621,57 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
   @override
   void initState() {
     super.initState();
-    _selectedJobType = widget.jobTypes.isNotEmpty
-        ? (widget.jobTypes.first['name']?.toString() ?? '')
+    _jobTypes = widget.jobTypes.map((e) => Map<String, dynamic>.from(e)).toList();
+    _selectedJobType = _jobTypes.isNotEmpty
+        ? (_jobTypes.first['name']?.toString() ?? '')
         : '';
     _selectedDate = DateTime.now();
     _dateCtrl = TextEditingController(
       text: FormatService.formatDate(_selectedDate),
     );
+  }
+
+  Future<void> _openJobWorkTypesSettingsPage() async {
+    final prevNames = _jobTypes.map((jt) => (jt['name'] ?? '').toString().trim()).toSet();
+    List<Map<String, dynamic>> refreshed;
+    if (widget.onOpenJobWorkTypesSettings != null) {
+      refreshed = await widget.onOpenJobWorkTypesSettings!();
+    } else {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => Scaffold(
+            appBar: AppBar(title: const Text('Job Work Types')),
+            body: const JobTypesTab(),
+          ),
+        ),
+      );
+      if (!mounted) return;
+      final api = Provider.of<ApiService>(context, listen: false);
+      final raw = await api.getJobTypes();
+      final seen = <String>{};
+      refreshed = [];
+      for (final item in raw) {
+        if (item is! Map) continue;
+        final n = (item['name'] ?? '').toString().trim();
+        if (n.isNotEmpty && seen.add(n)) {
+          refreshed.add(Map<String, dynamic>.from(item));
+        }
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _jobTypes = refreshed;
+      final newOne = refreshed.firstWhere(
+        (jt) => !prevNames.contains((jt['name'] ?? '').toString().trim()),
+        orElse: () => <String, dynamic>{},
+      );
+      if (newOne.isNotEmpty) {
+        _selectedJobType = (newOne['name'] ?? '').toString().trim();
+      } else if (!_jobTypes.any((jt) => (jt['name'] ?? '').toString() == _selectedJobType)) {
+        _selectedJobType = _jobTypes.isNotEmpty ? (_jobTypes.first['name'] ?? '').toString() : '';
+      }
+    });
   }
 
   @override
@@ -5585,28 +5748,71 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                DropdownButtonFormField<String>(
-                  value: widget.jobTypes.any(
-                          (jt) => (jt['name']?.toString() ?? '') == _selectedJobType)
-                      ? _selectedJobType
-                      : null,
-                  isExpanded: true,
-                  items: widget.jobTypes.map((jt) {
-                    final name = jt['name']?.toString() ?? '';
-                    return DropdownMenuItem<String>(
-                      value: name,
-                      child: Text(name, overflow: TextOverflow.ellipsis),
-                    );
-                  }).toList(),
-                  onChanged: (v) {
-                    if (v != null) {
-                      setState(() => _selectedJobType = v);
-                    }
-                  },
-                  decoration: const InputDecoration(
-                    labelText: 'Job Work Type',
-                    isDense: true,
-                  ),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        key: const Key('jw_type_dropdown'),
+                        value: _jobTypes.any(
+                                (jt) => (jt['name']?.toString() ?? '') == _selectedJobType)
+                            ? _selectedJobType
+                            : null,
+                        isExpanded: true,
+                        hint: const Text('Select or add Job Work Type'),
+                        items: [
+                          ..._jobTypes.map((jt) {
+                            final name = jt['name']?.toString() ?? '';
+                            return DropdownMenuItem<String>(
+                              value: name,
+                              child: Text(name, overflow: TextOverflow.ellipsis),
+                            );
+                          }),
+                          DropdownMenuItem<String>(
+                            value: _addJobWorkTypeValue,
+                            child: Row(
+                              children: [
+                                Icon(Icons.add_circle_outline, size: 17, color: theme.primaryColor),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    'Add Job Work Type (Settings & Config)',
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: theme.primaryColor,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        onChanged: (v) async {
+                          if (v == _addJobWorkTypeValue) {
+                            await _openJobWorkTypesSettingsPage();
+                          } else if (v != null) {
+                            setState(() => _selectedJobType = v);
+                          }
+                        },
+                        decoration: const InputDecoration(
+                          labelText: 'Job Work Type',
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      key: const Key('jw_add_type_btn'),
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                      ),
+                      onPressed: _openJobWorkTypesSettingsPage,
+                      icon: const Icon(Icons.add, size: 17),
+                      label: const Text('Add Type', style: TextStyle(fontSize: 12)),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 10),
                 Row(
