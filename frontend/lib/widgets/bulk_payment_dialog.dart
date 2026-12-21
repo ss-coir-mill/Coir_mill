@@ -12,6 +12,7 @@ import '../services/calculation_service.dart';
 import '../services/format_service.dart';
 import '../services/transaction_service.dart';
 import 'contextual_lookup_dropdown.dart';
+import 'payment_splits_editor.dart';
 import 'remark_display.dart';
 
 /// Dedicated Bulk Payment dialog for:
@@ -81,6 +82,8 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
   List<Map<String, dynamic>> _bulkHistory = [];
   bool _saving = false;
   bool _isInternalSync = false;
+  bool _useMultiSplits = false;
+  final List<PaymentSplitEntry> _splitEntries = [];
   double _globalTargetPay = 0.0;
   String? _errorMessage;
   String? _idempotencyKey;
@@ -94,6 +97,9 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
 
   @override
   void dispose() {
+    for (final s in _splitEntries) {
+      s.dispose();
+    }
     _totalPayCtrl.dispose();
     _totalDiscCtrl.dispose();
     _refNoCtrl.dispose();
@@ -669,17 +675,34 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
       setState(() => _errorMessage = 'Please allocate a payment or discount amount to at least one invoice.');
       return;
     }
-    if (allocatedCashSum > 0 && (_selectedPaymentAccount == null || _selectedPaymentAccount!.trim().isEmpty)) {
+    if (allocatedCashSum > 0 && !_useMultiSplits && (_selectedPaymentAccount == null || _selectedPaymentAccount!.trim().isEmpty)) {
       setState(() => _errorMessage = 'Please select a Payment Account.');
       return;
     }
 
-    int? accId;
-    for (final a in _paymentAccounts) {
-      if ((a['name'] ?? '').toString().trim().toLowerCase() ==
-          (_selectedPaymentAccount ?? '').trim().toLowerCase()) {
-        accId = int.tryParse(a['id']?.toString() ?? '');
-        break;
+    List<Map<String, dynamic>>? splitsPayload;
+    if (allocatedCashSum > 0 && _useMultiSplits) {
+      final splitErr = PaymentSplitsHelper.validate(_splitEntries, expectedTotal: allocatedCashSum);
+      if (splitErr != null) {
+        setState(() => _errorMessage = splitErr);
+        return;
+      }
+      splitsPayload = PaymentSplitsHelper.toPayloadList(_splitEntries);
+    }
+
+    int? accId = (splitsPayload != null && splitsPayload.isNotEmpty)
+        ? (splitsPayload.first['payment_account_id'] as int?)
+        : null;
+    final String? effAccName = (splitsPayload != null && splitsPayload.isNotEmpty)
+        ? splitsPayload.first['payment_account']?.toString()
+        : _selectedPaymentAccount;
+    if (accId == null) {
+      for (final a in _paymentAccounts) {
+        if ((a['name'] ?? '').toString().trim().toLowerCase() ==
+            (effAccName ?? '').trim().toLowerCase()) {
+          accId = int.tryParse(a['id']?.toString() ?? '');
+          break;
+        }
       }
     }
 
@@ -700,8 +723,11 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
         'total_discount': CalculationService.roundStockQuantity(allocatedDiscSum, decimals: 2),
         'payment_date': _isoDate(_paymentDate),
         'payment_account_id': accId,
-        'payment_account': _selectedPaymentAccount,
-        'payment_mode': _selectedPaymentMode,
+        'payment_account': effAccName,
+        'payment_mode': (splitsPayload != null && splitsPayload.isNotEmpty)
+            ? (splitsPayload.first['payment_mode'] ?? _selectedPaymentMode)
+            : _selectedPaymentMode,
+        if (splitsPayload != null && splitsPayload.isNotEmpty) 'payment_splits': splitsPayload,
         'reference_no': modeClass == 'cash' ? null : _refNoCtrl.text.trim(),
         'upi_id': modeClass == 'upi' ? _upiIdCtrl.text.trim() : null,
         'cheque_no': modeClass == 'cheque' ? _chequeNoCtrl.text.trim() : null,
@@ -1292,6 +1318,112 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                         ),
                                       ],
                                     ),
+                                    const SizedBox(height: 6),
+                                    Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: TextButton.icon(
+                                        key: const Key('bulk_enable_splits_btn'),
+                                        icon: Icon(_useMultiSplits ? Icons.remove_circle_outline : Icons.call_split, size: 16),
+                                        label: Text(
+                                          _useMultiSplits ? 'Use Single Payment Account' : 'Split Across Multiple Accounts',
+                                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                        ),
+                                        style: TextButton.styleFrom(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                          minimumSize: Size.zero,
+                                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                        ),
+                                        onPressed: () {
+                                          setState(() {
+                                            _useMultiSplits = !_useMultiSplits;
+                                            if (_useMultiSplits && _splitEntries.isEmpty) {
+                                              final accMaps = _paymentAccounts
+                                                  .whereType<Map>()
+                                                  .map((e) => Map<String, dynamic>.from(e))
+                                                  .toList();
+                                              int? defId;
+                                              for (final a in accMaps) {
+                                                if ((a['name'] ?? '').toString().trim().toLowerCase() ==
+                                                    (_selectedPaymentAccount ?? '').trim().toLowerCase()) {
+                                                  defId = (a['id'] as num?)?.toInt();
+                                                  break;
+                                                }
+                                              }
+                                              final double curAmt = _sumAllocatedPayments > 0
+                                                  ? _sumAllocatedPayments
+                                                  : (double.tryParse(_totalPayCtrl.text.trim()) ?? 0.0);
+                                              _splitEntries.add(
+                                                PaymentSplitEntry(
+                                                  paymentAccountId: defId,
+                                                  paymentAccountName: _selectedPaymentAccount,
+                                                  paymentMode: _selectedPaymentMode,
+                                                  initialAmount: curAmt > 0 ? curAmt.toStringAsFixed(2) : '',
+                                                ),
+                                              );
+                                              if (accMaps.length > 1) {
+                                                final second = accMaps.firstWhere(
+                                                  (a) => (a['id'] as num?)?.toInt() != defId,
+                                                  orElse: () => accMaps.first,
+                                                );
+                                                _splitEntries.add(
+                                                  PaymentSplitEntry(
+                                                    paymentAccountId: (second['id'] as num?)?.toInt(),
+                                                    paymentAccountName: second['name']?.toString(),
+                                                    paymentMode: _selectedPaymentMode,
+                                                  ),
+                                                );
+                                              }
+                                            }
+                                          });
+                                        },
+                                      ),
+                                    ),
+                                    if (_useMultiSplits) ...[
+                                      const SizedBox(height: 6),
+                                      PaymentSplitsEditor(
+                                        keyPrefix: 'bulk_pay_splits',
+                                        entries: _splitEntries,
+                                        accounts: _paymentAccounts
+                                            .whereType<Map>()
+                                            .map((e) => Map<String, dynamic>.from(e))
+                                            .toList(),
+                                        paymentModes: modeNames,
+                                        expectedTotal: _sumAllocatedPayments > 0
+                                            ? _sumAllocatedPayments
+                                            : ((double.tryParse(_totalPayCtrl.text.trim()) ?? 0.0) > 0
+                                                ? double.tryParse(_totalPayCtrl.text.trim())
+                                                : null),
+                                        showReference: true,
+                                        title: 'Split Payment Accounts & Amounts',
+                                        onChanged: () {
+                                          final tot = PaymentSplitsHelper.totalAmount(_splitEntries);
+                                          if (tot > 0 && (double.tryParse(_totalPayCtrl.text.trim()) ?? 0.0) <= 0) {
+                                            _totalPayCtrl.text = tot.toStringAsFixed(2);
+                                            _reallocateOldestFirst();
+                                          }
+                                          setState(() {});
+                                        },
+                                        onAddRow: () {
+                                          setState(() {
+                                            final accMaps = _paymentAccounts
+                                                .whereType<Map>()
+                                                .map((e) => Map<String, dynamic>.from(e))
+                                                .toList();
+                                            final first = accMaps.isNotEmpty ? accMaps.first : <String, dynamic>{};
+                                            _splitEntries.add(
+                                              PaymentSplitEntry(
+                                                paymentAccountId: (first['id'] as num?)?.toInt(),
+                                                paymentAccountName: first['name']?.toString(),
+                                                paymentMode: _selectedPaymentMode,
+                                              ),
+                                            );
+                                          });
+                                        },
+                                        onRemoveRow: (idx) {
+                                          setState(() => _splitEntries.removeAt(idx).dispose());
+                                        },
+                                      ),
+                                    ],
                                     const SizedBox(height: 10),
                                     if (modeClass == 'cash')
                                       Container(

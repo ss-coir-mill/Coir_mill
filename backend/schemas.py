@@ -520,6 +520,7 @@ class PayrollPaymentRequest(BaseModel):
     payment_date: Optional[str] = None
     payment_account_id: Optional[int] = None
     payment_account: Optional[str] = None
+    payment_splits: Optional[list[dict]] = None
     remarks: Optional[str] = None
 
 class Payroll(PayrollBase):

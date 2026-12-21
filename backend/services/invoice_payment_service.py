@@ -989,6 +989,74 @@ def _create_ledger_txn_for_payment(
     return txn
 
 
+def _slice_splits_across_targets(
+    splits: List[Dict[str, Any]],
+    targets: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """
+    Distributes multi-account payment splits sequentially across ordered settlement targets
+    (e.g. [opening_balance, invoice] or multiple invoices in Bulk Payment), attaching each
+    target's discount to its first chunk so every split account and target sums identically.
+    """
+    if not splits:
+        return [
+            {
+                **t,
+                "chunk_pay_p": int(t.get("pay_p") or 0),
+                "chunk_disc_p": int(t.get("disc_p") or 0),
+                "split": None,
+            }
+            for t in targets
+            if int(t.get("pay_p") or 0) > 0 or int(t.get("disc_p") or 0) > 0
+        ]
+
+    rem_splits = [int(s["amount_paise"]) for s in splits]
+    split_idx = 0
+    chunks: List[Dict[str, Any]] = []
+
+    for t in targets:
+        need_pay = int(t.get("pay_p") or 0)
+        rem_disc = int(t.get("disc_p") or 0)
+        if need_pay <= 0 and rem_disc <= 0:
+            continue
+        if need_pay <= 0 and rem_disc > 0:
+            chunks.append({
+                **t,
+                "chunk_pay_p": 0,
+                "chunk_disc_p": rem_disc,
+                "split": None,
+            })
+            continue
+
+        disc_attached = False
+        while need_pay > 0 and split_idx < len(splits):
+            avail = rem_splits[split_idx]
+            if avail <= 0:
+                split_idx += 1
+                continue
+            take = min(need_pay, avail)
+            rem_splits[split_idx] -= take
+            need_pay -= take
+            c_disc = rem_disc if not disc_attached else 0
+            disc_attached = True
+            chunks.append({
+                **t,
+                "chunk_pay_p": take,
+                "chunk_disc_p": c_disc,
+                "split": splits[split_idx],
+            })
+            if rem_splits[split_idx] <= 0:
+                split_idx += 1
+
+        if need_pay > 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Insufficient payment split allocation for settlement targets.",
+            )
+
+    return chunks
+
+
 def _check_db_idempotency(
     db: Session,
     company_id: int,
@@ -1334,24 +1402,44 @@ def process_individual_payment(
     if cached:
         return cached
 
-    pay_p = to_paise(payload.get("amount") if payload.get("amount") is not None else payload.get("paid_amount"))
+    raw_splits = payload.get("payment_splits")
+    pay_raw = payload.get("amount") if payload.get("amount") is not None else payload.get("paid_amount")
+    if (pay_raw is None or to_paise(pay_raw) <= 0) and isinstance(raw_splits, list) and len(raw_splits) > 0:
+        pay_p = sum(to_paise(s.get("amount")) for s in raw_splits if isinstance(s, dict))
+    else:
+        pay_p = to_paise(pay_raw)
     disc_p = to_paise(payload.get("discount_amount") if payload.get("discount_amount") is not None else payload.get("discount"))
     if pay_p < 0 or disc_p < 0:
         raise HTTPException(status_code=400, detail="Payment and discount amounts cannot be negative.")
     if pay_p == 0 and disc_p == 0:
         raise HTTPException(status_code=400, detail="Enter a payment amount or discount greater than 0.")
 
+    from services.multi_payment_service import (
+        normalize_and_validate_payment_splits,
+        serialize_splits_public,
+        summarize_split_accounts,
+    )
+
     acc_id = payload.get("payment_account_id")
     acc_name = payload.get("payment_account")
-    pay_acc = None
-    if pay_p > 0:
-        pay_acc = resolve_payment_account(db, company_id, acc_id, acc_name)
-        if not pay_acc:
-            raise HTTPException(status_code=400, detail="Valid active Payment Account is required when payment amount > 0.")
-    elif acc_name or acc_id:
-        pay_acc = resolve_payment_account(db, company_id, acc_id, acc_name)
-
     payment_mode = str(payload.get("payment_mode") or "").strip() or None
+    normalized_splits = normalize_and_validate_payment_splits(
+        db,
+        company_id,
+        expected_total=from_paise(pay_p),
+        payment_splits=raw_splits if isinstance(raw_splits, list) and len(raw_splits) > 0 else None,
+        fallback_account_id=acc_id,
+        fallback_account_name=acc_name,
+        fallback_payment_mode=payment_mode,
+        fallback_reference_no=str(payload.get("reference_no") or "").strip() or None,
+        fallback_bank_details=str(payload.get("bank_details") or "").strip() or None,
+        allow_zero_total=True,
+    )
+    if normalized_splits:
+        LockManager.acquire_level4_accounts_sorted(
+            db, models.Account, [s["payment_account_id"] for s in normalized_splits]
+        )
+    pay_acc = normalized_splits[0]["account"] if normalized_splits else None
     payment_date = str(payload.get("payment_date") or datetime.utcnow().strftime("%Y-%m-%d")).strip()
     from services.financial_period_service import ensure_period_open_for_date, get_invoice_party_period_summary
     ensure_period_open_for_date(db, company_id, payment_date, action_label="record invoice payment")
@@ -1474,61 +1562,96 @@ def process_individual_payment(
     open_txn = None
     inv_pay = None
     txn = None
+    created_split_payments: List[models.InvoicePayment] = []
+    created_txns: List[models.Transaction] = []
+    split_ref = f"SPL-{uuid.uuid4().hex[:8].upper()}" if len(normalized_splits) > 1 else None
     try:
+        targets: List[Dict[str, Any]] = []
         if (open_pay_p > 0 or open_disc_p > 0) and resolved_party_id is not None and active_period_id is not None:
-            open_pay_row, open_txn = _apply_opening_balance_settlement(
-                db,
-                is_purchase=is_purchase,
-                period_id=int(active_period_id),
-                period_name=active_period_name,
-                origin_inv_id=inv.id,
-                origin_inv_no=inv_no,
-                open_pay_p=open_pay_p,
-                open_disc_p=open_disc_p,
-                party_id=int(resolved_party_id),
-                party_name=party_name,
-                payment_date=payment_date,
-                pay_acc=pay_acc,
-                payment_mode=payment_mode,
-                reference_no=ref_no,
-                upi_id=upi_id,
-                cheque_no=cheque_no,
-                cheque_date=cheque_date,
-                bank_details=bank_details,
-                remarks=remarks,
-                idem_key=f"{eff_idem}_open" if (eff_idem and (inv_pay_p > 0 or inv_disc_p > 0)) else eff_idem,
-                current_user=current_user,
-                company_id=company_id,
-                reg_db=reg_db,
-            )
-
+            targets.append({"kind": "opening", "pay_p": open_pay_p, "disc_p": open_disc_p})
         if inv_pay_p > 0 or inv_disc_p > 0:
-            inv_pay, txn = _apply_payment_to_invoice_record(
-                db,
-                is_purchase=is_purchase,
-                inv=inv,
-                pay_p=inv_pay_p,
-                disc_p=inv_disc_p,
-                party_id=resolved_party_id,
-                party_name=party_name,
-                payment_date=payment_date,
-                pay_acc=pay_acc,
-                payment_mode=payment_mode,
-                reference_no=ref_no,
-                upi_id=upi_id,
-                cheque_no=cheque_no,
-                cheque_date=cheque_date,
-                bank_details=bank_details,
-                remarks=remarks,
-                bulk_ref=None,
-                idem_key=eff_idem,
-                current_user=current_user,
-                company_id=company_id,
-                reg_db=reg_db,
+            targets.append({"kind": "invoice", "pay_p": inv_pay_p, "disc_p": inv_disc_p})
+
+        chunks = _slice_splits_across_targets(normalized_splits, targets)
+        for c_idx, ch in enumerate(chunks):
+            sp = ch["split"]
+            c_acc = sp["account"] if sp is not None else pay_acc
+            c_mode = sp["payment_mode"] if sp is not None else payment_mode
+            c_ref = (sp.get("reference_no") if sp is not None else None) or ref_no
+            c_bd = (sp.get("bank_details") if sp is not None else None) or bank_details
+            c_idem = f"{eff_idem}_s{c_idx}" if (eff_idem and len(chunks) > 1) else eff_idem
+            c_remark = (
+                f"{remarks + ' | ' if remarks else ''}Split {split_ref} ({c_idx + 1}/{len(chunks)})"
+                if split_ref
+                else remarks
             )
-        elif open_pay_row is not None:
-            # Pure opening-balance settlement from invoice screen; still ensure payment-mode metadata doesn't touch invoice financials
-            pass
+            if ch["kind"] == "opening":
+                o_row, o_tx = _apply_opening_balance_settlement(
+                    db,
+                    is_purchase=is_purchase,
+                    period_id=int(active_period_id),
+                    period_name=active_period_name,
+                    origin_inv_id=inv.id,
+                    origin_inv_no=inv_no,
+                    open_pay_p=ch["chunk_pay_p"],
+                    open_disc_p=ch["chunk_disc_p"],
+                    party_id=int(resolved_party_id),
+                    party_name=party_name,
+                    payment_date=payment_date,
+                    pay_acc=c_acc,
+                    payment_mode=c_mode,
+                    reference_no=c_ref,
+                    upi_id=upi_id,
+                    cheque_no=cheque_no,
+                    cheque_date=cheque_date,
+                    bank_details=c_bd,
+                    remarks=c_remark,
+                    idem_key=c_idem,
+                    current_user=current_user,
+                    company_id=company_id,
+                    reg_db=reg_db,
+                )
+                if open_pay_row is None:
+                    open_pay_row = o_row
+                if open_txn is None:
+                    open_txn = o_tx
+                created_split_payments.append(o_row)
+                if o_tx is not None:
+                    created_txns.append(o_tx)
+            else:
+                i_row, i_tx = _apply_payment_to_invoice_record(
+                    db,
+                    is_purchase=is_purchase,
+                    inv=inv,
+                    pay_p=ch["chunk_pay_p"],
+                    disc_p=ch["chunk_disc_p"],
+                    party_id=resolved_party_id,
+                    party_name=party_name,
+                    payment_date=payment_date,
+                    pay_acc=c_acc,
+                    payment_mode=c_mode,
+                    reference_no=c_ref,
+                    upi_id=upi_id,
+                    cheque_no=cheque_no,
+                    cheque_date=cheque_date,
+                    bank_details=c_bd,
+                    remarks=c_remark,
+                    bulk_ref=split_ref,
+                    idem_key=c_idem,
+                    current_user=current_user,
+                    company_id=company_id,
+                    reg_db=reg_db,
+                )
+                if inv_pay is None:
+                    inv_pay = i_row
+                if txn is None:
+                    txn = i_tx
+                created_split_payments.append(i_row)
+                if i_tx is not None:
+                    created_txns.append(i_tx)
+
+        if len(normalized_splits) > 1 and (inv_pay_p > 0 or inv_disc_p > 0):
+            inv.payment_account = summarize_split_accounts(normalized_splits)
         db.commit()
     except HTTPException:
         db.rollback()
@@ -1567,6 +1690,8 @@ def process_individual_payment(
     res = {
         "status": "success",
         "payment": serialize_invoice_payment(inv_pay or open_pay_row),
+        **({"payments": [serialize_invoice_payment(p) for p in created_split_payments]} if len(created_split_payments) > 1 else {}),
+        **({"payment_splits": serialize_splits_public(normalized_splits)} if normalized_splits else {}),
         **({"opening_payment": serialize_invoice_payment(open_pay_row)} if open_pay_row is not None else {}),
         "allocation": {
             "opening_paid": from_paise(open_pay_p),
@@ -1586,6 +1711,7 @@ def process_individual_payment(
         },
         **({"period_balance": refreshed_period_bal} if refreshed_period_bal is not None else {}),
         "ledger_transaction_id": (txn.id if txn else (open_txn.id if open_txn else None)),
+        **({"ledger_transaction_ids": [t.id for t in created_txns]} if len(created_txns) > 1 else {}),
     }
     if eff_idem:
         IdempotencyGuard.record_completed(eff_idem, current_user.id, 200, res, tenant_id=company_id)
@@ -1683,18 +1809,35 @@ def process_bulk_payment(
     if not alloc_plan:
         raise HTTPException(status_code=400, detail="No invoice received a positive payment or discount allocation.")
 
+    from services.multi_payment_service import (
+        normalize_and_validate_payment_splits,
+        serialize_splits_public,
+        summarize_split_accounts,
+    )
+
     total_cash_p = sum(p for _, p, _ in alloc_plan)
     acc_id = payload.get("payment_account_id")
     acc_name = payload.get("payment_account")
-    pay_acc = None
-    if total_cash_p > 0:
-        pay_acc = resolve_payment_account(db, company_id, acc_id, acc_name)
-        if not pay_acc:
-            raise HTTPException(status_code=400, detail="Valid active Payment Account is required when total payment > 0.")
-    elif acc_name or acc_id:
-        pay_acc = resolve_payment_account(db, company_id, acc_id, acc_name)
-
     payment_mode = str(payload.get("payment_mode") or "").strip() or None
+    raw_splits = payload.get("payment_splits")
+    normalized_splits = normalize_and_validate_payment_splits(
+        db,
+        company_id,
+        expected_total=from_paise(total_cash_p),
+        payment_splits=raw_splits if isinstance(raw_splits, list) and len(raw_splits) > 0 else None,
+        fallback_account_id=acc_id,
+        fallback_account_name=acc_name,
+        fallback_payment_mode=payment_mode,
+        fallback_reference_no=str(payload.get("reference_no") or "").strip() or None,
+        fallback_bank_details=str(payload.get("bank_details") or "").strip() or None,
+        allow_zero_total=True,
+    )
+    if normalized_splits:
+        LockManager.acquire_level4_accounts_sorted(
+            db, models.Account, [s["payment_account_id"] for s in normalized_splits]
+        )
+    pay_acc = normalized_splits[0]["account"] if normalized_splits else None
+
     payment_date = str(payload.get("payment_date") or datetime.utcnow().strftime("%Y-%m-%d")).strip()
     bulk_ref = f"BLK-{datetime.utcnow().strftime('%y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
 
@@ -1704,6 +1847,9 @@ def process_bulk_payment(
     created_payments: List[models.InvoicePayment] = []
     updated_invoices: List[dict] = []
     try:
+        bulk_targets = []
+        inv_objs_by_id = {}
+        before_paid_by_id = {}
         for inv_id, p_amt, d_amt in alloc_plan:
             inv = LockManager.acquire_level1_entity(db, model_cls, inv_id)
             if not inv:
@@ -1712,45 +1858,64 @@ def process_bulk_payment(
             VerificationLockGuard.check_mutation_allowed(
                 db=db, current_user=current_user, entity_type=entity_type, entity_id=inv_id
             )
-            before_paid_val = round(
+            inv_objs_by_id[inv_id] = inv
+            before_paid_by_id[inv_id] = round(
                 float(getattr(inv, "previous_paid", 0.0) or 0.0) + float(inv.paid_amount or 0.0)
                 if is_purchase
                 else float(inv.paid_amount or 0.0),
                 2,
             )
-            inv_date_val = (inv.invoice_date if is_purchase else inv.date) or ""
-            inv_remark_val = getattr(inv, "remarks", None) or ""
+            bulk_targets.append({"kind": "invoice", "invoice_id": inv_id, "pay_p": p_amt, "disc_p": d_amt})
+
+        bulk_chunks = _slice_splits_across_targets(normalized_splits, bulk_targets)
+        for ch_idx, ch in enumerate(bulk_chunks):
+            inv_id = int(ch["invoice_id"])
+            inv = inv_objs_by_id[inv_id]
+            sp = ch["split"]
+            c_acc = sp["account"] if sp is not None else pay_acc
+            c_mode = sp["payment_mode"] if sp is not None else payment_mode
+            c_ref = (sp.get("reference_no") if sp is not None else None) or (str(payload.get("reference_no") or "").strip() or None)
+            c_bd = (sp.get("bank_details") if sp is not None else None) or (str(payload.get("bank_details") or "").strip() or None)
+            c_idem = f"{eff_idem}_b{ch_idx}" if (eff_idem and len(bulk_chunks) > 1) else eff_idem
             inv_pay, _txn = _apply_payment_to_invoice_record(
                 db,
                 is_purchase=is_purchase,
                 inv=inv,
-                pay_p=p_amt,
-                disc_p=d_amt,
+                pay_p=ch["chunk_pay_p"],
+                disc_p=ch["chunk_disc_p"],
                 party_id=party_id,
                 party_name=party_name,
                 payment_date=payment_date,
-                pay_acc=pay_acc,
-                payment_mode=payment_mode,
-                reference_no=str(payload.get("reference_no") or "").strip() or None,
+                pay_acc=c_acc,
+                payment_mode=c_mode,
+                reference_no=c_ref,
                 upi_id=str(payload.get("upi_id") or "").strip() or None,
                 cheque_no=str(payload.get("cheque_no") or "").strip() or None,
                 cheque_date=str(payload.get("cheque_date") or "").strip() or None,
-                bank_details=str(payload.get("bank_details") or "").strip() or None,
+                bank_details=c_bd,
                 remarks=str(payload.get("remarks") or "").strip() or None,
                 bulk_ref=bulk_ref,
-                idem_key=eff_idem,
+                idem_key=c_idem,
                 current_user=current_user,
                 company_id=company_id,
                 reg_db=reg_db,
             )
             created_payments.append(inv_pay)
+
+        split_acc_summary = summarize_split_accounts(normalized_splits) if len(normalized_splits) > 1 else None
+        for inv_id, p_amt, d_amt in alloc_plan:
+            inv = inv_objs_by_id[inv_id]
+            if split_acc_summary:
+                inv.payment_account = split_acc_summary
+            inv_date_val = (inv.invoice_date if is_purchase else inv.date) or ""
+            inv_remark_val = getattr(inv, "remarks", None) or ""
             updated_invoices.append(
                 {
                     "id": inv.id,
                     "invoice_no": inv.invoice_no,
                     "invoice_date": inv_date_val,
                     "grand_total": inv.grand_total,
-                    "previous_payment": before_paid_val,
+                    "previous_payment": before_paid_by_id[inv_id],
                     "current_payment_deducted": from_paise(p_amt),
                     "discount_applied": from_paise(d_amt),
                     "paid_amount": inv.paid_amount,
@@ -1782,8 +1947,9 @@ def process_bulk_payment(
         "party_name": party_name,
         "total_allocated_payment": from_paise(sum(p for _, p, _ in alloc_plan)),
         "total_allocated_discount": from_paise(sum(d for _, _, d in alloc_plan)),
-        "payment_account": pay_acc.name if pay_acc else None,
+        "payment_account": summarize_split_accounts(normalized_splits) if normalized_splits else None,
         "payment_mode": payment_mode,
+        "payment_splits": serialize_splits_public(normalized_splits),
         "payment_date": payment_date,
         "payments": [serialize_invoice_payment(p) for p in created_payments],
         "invoices": updated_invoices,

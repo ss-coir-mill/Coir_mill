@@ -17,6 +17,7 @@ import '../providers/company_provider.dart';
 import '../widgets/bulk_payment_dialog.dart';
 import '../widgets/invoice_payment_dialog.dart';
 import '../widgets/party_balance_summary_card.dart';
+import '../widgets/payment_splits_editor.dart';
 import '../widgets/read_only_field_display.dart';
 import '../widgets/remark_display.dart';
 import 'package:path/path.dart' as p;
@@ -509,6 +510,49 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
   List<Map<String, dynamic>> _paymentAccountTypes = [];
   String? _selectedPaymentAccount;
   String? _selectedPaymentAccountType;
+  bool _useMultiSplits = false;
+  final List<PaymentSplitEntry> _paymentSplitEntries = [];
+
+  List<String> _gstModeNamesForSplits() {
+    final names = <String>[];
+    for (final t in _paymentAccountTypes) {
+      final n = t['name']?.toString().trim() ?? '';
+      if (n.isNotEmpty && !names.contains(n)) names.add(n);
+    }
+    if (names.isEmpty) {
+      names.addAll(['Cash', 'UPI', 'Bank Transfer', 'NEFT', 'RTGS', 'IMPS', 'Cheque', 'Other']);
+    }
+    return names;
+  }
+
+  void _toggleGstMultiSplits() {
+    setState(() {
+      if (_useMultiSplits) {
+        _useMultiSplits = false;
+        return;
+      }
+      _useMultiSplits = true;
+      if (_paymentSplitEntries.isEmpty) {
+        final existingAcc = _paymentAccounts.cast<Map<String, dynamic>?>().firstWhere(
+              (a) => (a?['name'] ?? '').toString().trim().toLowerCase() ==
+                  (_selectedPaymentAccount ?? '').trim().toLowerCase(),
+              orElse: () => null,
+            );
+        final curPaid = double.tryParse(_paidAmountCtrl.text.trim()) ?? 0.0;
+        _paymentSplitEntries.add(
+          PaymentSplitEntry(
+            paymentAccountId: existingAcc?['id'] is num
+                ? (existingAcc!['id'] as num).toInt()
+                : int.tryParse(existingAcc?['id']?.toString() ?? ''),
+            paymentAccountName: existingAcc?['name']?.toString() ?? _selectedPaymentAccount,
+            initialAmount: curPaid > 0 ? curPaid.toStringAsFixed(2) : '',
+            paymentMode: _selectedPaymentAccountType ?? _paymentMethod,
+            initialReference: _refNoCtrl.text.trim(),
+          ),
+        );
+      }
+    });
+  }
 
   Map<String, dynamic>? _capturedPendingSaleData;
 
@@ -1519,6 +1563,23 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       final double openingRem = _currentCustomerOpeningRemaining();
       final bool splitOpeningPayment =
           widget.editInvoiceId == null && _includeOpeningInPayment && openingRem > 0.005 && (paidAmt > 0 || discAmt > 0);
+      final bool useMultiSplitPay =
+          widget.editInvoiceId == null && _useMultiSplits && paidAmt > 0;
+      if (useMultiSplitPay) {
+        final splitErr = PaymentSplitsHelper.validate(
+          _paymentSplitEntries,
+          expectedTotal: paidAmt,
+          requireAtLeastOnePositive: true,
+        );
+        if (splitErr != null) {
+          setState(() {
+            _saving = false;
+            _errorMessage = splitErr;
+          });
+          return;
+        }
+      }
+      final bool recordPaymentViaApi = splitOpeningPayment || useMultiSplitPay;
       final double invRemainingBefore = (grandTot - _previousPaid).clamp(0.0, double.infinity);
       if (splitOpeningPayment && (paidAmt + discAmt) > (invRemainingBefore + openingRem + 0.01)) {
         setState(() {
@@ -1554,8 +1615,8 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
           return;
         }
       }
-      final double persistedPaidAmt = splitOpeningPayment ? 0.0 : paidAmt;
-      final double persistedDiscAmt = splitOpeningPayment ? 0.0 : discAmt;
+      final double persistedPaidAmt = recordPaymentViaApi ? 0.0 : paidAmt;
+      final double persistedDiscAmt = recordPaymentViaApi ? 0.0 : discAmt;
       final cumulativePaid = _previousPaid + persistedPaidAmt;
       final balAmt = (grandTot - cumulativePaid - persistedDiscAmt).clamp(0.0, double.infinity);
 
@@ -1713,24 +1774,26 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
           invoiceData: invData,
           items: itemList,
         );
-        if (splitOpeningPayment && id > 0) {
+        if (recordPaymentViaApi && id > 0) {
           final apiSvc = Provider.of<ApiService>(context, listen: false);
-          await apiSvc.recordGstInvoicePayment(
-            id,
-            {
-              'amount': paidAmt,
-              'discount_amount': discAmt,
-              'payment_date': _date.toIso8601String().split('T')[0],
-              'payment_account_id': matchedAccId,
-              'payment_account_name': _selectedPaymentAccount,
-              'payment_mode': _selectedPaymentAccountType ?? _paymentMethod,
-              'reference_no': modeClass == 'cash' ? '' : _refNoCtrl.text.trim(),
-              'bank_details': _bankCtrl.text.trim(),
-              'remarks': _remarksCtrl.text.trim(),
-              'include_opening_balance': true,
-              'allocation_order': 'opening_first',
-            },
-          );
+          final payPayload = <String, dynamic>{
+            'amount': paidAmt,
+            'discount_amount': discAmt,
+            'payment_date': _date.toIso8601String().split('T')[0],
+            'reference_no': modeClass == 'cash' ? '' : _refNoCtrl.text.trim(),
+            'bank_details': _bankCtrl.text.trim(),
+            'remarks': _remarksCtrl.text.trim(),
+            'include_opening_balance': splitOpeningPayment,
+            'allocation_order': 'opening_first',
+          };
+          if (useMultiSplitPay) {
+            payPayload['payment_splits'] = PaymentSplitsHelper.toPayloadList(_paymentSplitEntries);
+          } else {
+            payPayload['payment_account_id'] = matchedAccId;
+            payPayload['payment_account_name'] = _selectedPaymentAccount;
+            payPayload['payment_mode'] = _selectedPaymentAccountType ?? _paymentMethod;
+          }
+          await apiSvc.recordGstInvoicePayment(id, payPayload);
         }
       }
 
@@ -3030,6 +3093,60 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (widget.editInvoiceId == null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            OutlinedButton.icon(
+                              key: const Key('gst_enable_splits_btn'),
+                              onPressed: _toggleGstMultiSplits,
+                              icon: Icon(
+                                _useMultiSplits ? Icons.looks_one_outlined : Icons.call_split,
+                                size: 16,
+                              ),
+                              label: Text(
+                                _useMultiSplits ? 'Use Single Account' : 'Split Across Multiple Accounts',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    if (_useMultiSplits && widget.editInvoiceId == null)
+                      PaymentSplitsEditor(
+                        keyPrefix: 'gst_splits',
+                        entries: _paymentSplitEntries,
+                        accounts: _paymentAccounts,
+                        paymentModes: _gstModeNamesForSplits(),
+                        expectedTotal: double.tryParse(_paidAmountCtrl.text.trim()),
+                        showPaymentMode: true,
+                        showReference: true,
+                        title: 'Split Payment Across Accounts',
+                        onAddRow: () {
+                          setState(() {
+                            _paymentSplitEntries.add(
+                              PaymentSplitEntry(paymentMode: _gstModeNamesForSplits().first),
+                            );
+                          });
+                        },
+                        onRemoveRow: (idx) {
+                          if (_paymentSplitEntries.length <= 1) return;
+                          _paymentSplitEntries.removeAt(idx).dispose();
+                          final splitTotal = PaymentSplitsHelper.totalAmount(_paymentSplitEntries);
+                          _paidAmountCtrl.text = splitTotal > 0 ? splitTotal.toStringAsFixed(2) : '';
+                          _recalculateBalanceFromInputs();
+                          setState(() {});
+                        },
+                        onChanged: () {
+                          final splitTotal = PaymentSplitsHelper.totalAmount(_paymentSplitEntries);
+                          _paidAmountCtrl.text = splitTotal > 0 ? splitTotal.toStringAsFixed(2) : '';
+                          _recalculateBalanceFromInputs();
+                          setState(() {});
+                        },
+                      )
+                    else
                     Row(
                       children: [
                         Expanded(

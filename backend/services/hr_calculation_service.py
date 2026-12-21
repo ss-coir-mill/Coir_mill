@@ -938,13 +938,18 @@ def calculate_employee_period_payroll(
     adj_rounded = round(total_adjustments, 2)
     # Attendance Salary = sum of saved daily Final Payable Salaries aligned with any configured permission deduction rounding
     attendance_salary = round(total_attendance_final_payable - perm_round_delta, 2)
-    other_allowances = round(jobwork_salary + float(previous_unpaid_balance or 0.0), 2)
+    prev_bal_val = round(float(previous_unpaid_balance or 0.0), 2)
+    current_period_payable = round(attendance_salary + jobwork_salary, 2)
+    current_period_gross_salary = round(base_wage_rounded + hol_add_rounded + adj_rounded + jobwork_salary, 2)
+    other_allowances = round(jobwork_salary + prev_bal_val, 2)
     other_deductions = 0.0
     gross_salary = round(attendance_salary + other_allowances, 2)
     raw_net_salary = round(attendance_salary + other_allowances - other_deductions - advance_deduction, 2)
     net_salary = apply_round_off(raw_net_salary, net_round_mode)
     net_round_off = round(net_salary - raw_net_salary, 2)
     balance_amount = round(net_salary - paid_amount, 2)
+    prev_paid_alloc = round(min(max(0.0, prev_bal_val), paid_amount), 2) if prev_bal_val > 0 else 0.0
+    rem_prev_bal = round(max(0.0, prev_bal_val - prev_paid_alloc), 2) if prev_bal_val > 0 else prev_bal_val
 
     eff_conv_ref, auto_conv_ref, conv_mode, _ = resolve_effective_conversion_rate(emp, settings, to_date, round_off_mode=conv_round_mode)
     payable_hours = round(total_worked_hours, 2) if wt == "Hourly" else round(total_eligible_days * emp_dh, 2)
@@ -975,7 +980,11 @@ def calculate_employee_period_payroll(
         "base_wage": base_wage_rounded,
         "attendance_salary": attendance_salary,
         "jobwork_salary": round(jobwork_salary, 2),
-        "previous_balance": round(float(previous_unpaid_balance or 0.0), 2),
+        "current_period_gross_salary": current_period_gross_salary,
+        "current_period_payable": current_period_payable,
+        "previous_balance": prev_bal_val,
+        "previous_balance_paid": prev_paid_alloc,
+        "remaining_previous_balance": rem_prev_bal,
         "other_allowances": other_allowances,
         "other_deductions": other_deductions,
         "advance_recovery": round(advance_deduction, 2),
@@ -1017,6 +1026,9 @@ def calculate_employee_period_payroll(
         "attendance_salary": attendance_salary,
         "hourly_based_salary": hourly_based_salary,
         "jobwork_salary": round(jobwork_salary, 2),
+        "current_period_gross_salary": current_period_gross_salary,
+        "current_period_payable": current_period_payable,
+        "previous_balance": prev_bal_val,
         "other_allowances": other_allowances,
         "other_deductions": other_deductions,
         "gross_salary": gross_salary,

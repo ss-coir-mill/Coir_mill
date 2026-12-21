@@ -7,6 +7,7 @@ import '../services/format_service.dart';
 import '../services/transaction_service.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
 import '../widgets/custom_scaffold.dart';
+import '../widgets/payment_splits_editor.dart';
 import 'access_denied_screen.dart';
 import 'payment_account_screen.dart';
 
@@ -35,6 +36,7 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
   int? _selectedAccountId;
   String? _selectedAccountName;
   String? _selectedPaymentMode;
+  final List<PaymentSplitEntry> _splitEntries = [];
 
   bool _isLoading = true;
   bool _isSaving = false;
@@ -75,6 +77,9 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
 
   @override
   void dispose() {
+    for (final s in _splitEntries) {
+      s.dispose();
+    }
     _particularsCtrl.dispose();
     _amountCtrl.dispose();
     _refCtrl.dispose();
@@ -252,6 +257,16 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
             _selectedCategory = activeCats.isNotEmpty ? activeCats.first : null;
           }
 
+          if (_splitEntries.isEmpty) {
+            _splitEntries.add(
+              PaymentSplitEntry(
+                paymentAccountId: _selectedAccountId,
+                paymentAccountName: _selectedAccountName,
+                paymentMode: _selectedPaymentMode,
+              ),
+            );
+          }
+
           _isLoading = false;
         });
       }
@@ -305,27 +320,28 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
   Future<void> _saveTransaction() async {
     if (!_formKey.currentState!.validate()) return;
 
-    if (_selectedAccountId == null || _selectedAccountName == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select a payment account')),
-      );
-      return;
-    }
-
-    if (_selectedPaymentMode == null || _selectedPaymentMode!.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select a payment mode')),
-      );
-      return;
-    }
-
-    final amount = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
+    final double enteredAmt = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
+    final double splitTot = PaymentSplitsHelper.totalAmount(_splitEntries);
+    final double amount = _splitEntries.length > 1 ? splitTot : (enteredAmt > 0 ? enteredAmt : splitTot);
     if (amount <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Please enter an amount greater than 0')),
       );
       return;
     }
+
+    if (_splitEntries.length == 1 && _splitEntries.first.amount <= 0 && enteredAmt > 0) {
+      _splitEntries.first.amountCtrl.text = enteredAmt.toStringAsFixed(2);
+    }
+
+    final splitErr = PaymentSplitsHelper.validate(_splitEntries, expectedTotal: amount);
+    if (splitErr != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(splitErr)));
+      return;
+    }
+
+    final splitsPayload = PaymentSplitsHelper.toPayloadList(_splitEntries);
+    final primarySplit = splitsPayload.first;
 
     setState(() => _isSaving = true);
 
@@ -335,10 +351,11 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
       final refText = _refCtrl.text.trim();
       final notesText = _notesCtrl.text.trim();
       final particulars = _particularsCtrl.text.trim();
+      final modeLabel = (primarySplit['payment_mode'] ?? _selectedPaymentMode ?? 'Cash').toString();
 
-      String reference = _selectedPaymentMode!;
+      String reference = modeLabel;
       if (refText.isNotEmpty) {
-        reference = '$_selectedPaymentMode - $refText';
+        reference = '$modeLabel - $refText';
       }
 
       String description = 'General $_txnType: $particulars';
@@ -349,22 +366,42 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
       // Keep generated record ID within 32-bit signed INT range for MySQL `source_record_id`
       final generatedRecordId = DateTime.now().millisecondsSinceEpoch % 2000000000;
 
-      await _txnService.saveTransaction(
-        accountId: _selectedAccountId,
-        txnDate: dateStr,
-        txnType: debitOrCredit,
-        module: 'General',
-        category: _selectedCategory ?? 'General',
-        detail: particulars,
-        amount: amount,
-        paymentAccount: _selectedAccountName!,
-        reference: reference,
-        description: description,
-        sourceModule: 'GENERAL',
-        sourceSection: 'GENERAL_TRANSACTION',
-        sourceRecordId: generatedRecordId,
-        sourceTransactionType: _txnType,
-      );
+      if (splitsPayload.length > 1) {
+        await _apiService.createMultiSplitLedgerTransaction({
+          'txn_date': dateStr,
+          'txn_type': debitOrCredit,
+          'module': 'General',
+          'category': _selectedCategory ?? 'General',
+          'detail': particulars,
+          'amount': amount,
+          'reference': refText.isNotEmpty ? refText : reference,
+          'description': description,
+          'remarks': notesText,
+          'source_module': 'GENERAL',
+          'source_section': 'GENERAL_TRANSACTION',
+          'source_record_id': generatedRecordId,
+          'source_transaction_type': _txnType,
+          'payment_splits': splitsPayload,
+        });
+      } else {
+        await _txnService.saveTransaction(
+          accountId: (primarySplit['payment_account_id'] as int?) ?? _selectedAccountId,
+          txnDate: dateStr,
+          txnType: debitOrCredit,
+          module: 'General',
+          category: _selectedCategory ?? 'General',
+          detail: particulars,
+          amount: amount,
+          paymentAccount: (primarySplit['payment_account'] ?? _selectedAccountName ?? '').toString(),
+          reference: reference,
+          description: description,
+          remarks: notesText.isEmpty ? null : notesText,
+          sourceModule: 'GENERAL',
+          sourceSection: 'GENERAL_TRANSACTION',
+          sourceRecordId: generatedRecordId,
+          sourceTransactionType: _txnType,
+        );
+      }
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -543,32 +580,54 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
                             ),
                             const SizedBox(height: 16),
 
-                            // Amount & Payment Mode Row
-                            LayoutBuilder(
-                              builder: (context, constraints) {
-                                final isWide = constraints.maxWidth > 550;
-                                return isWide
-                                    ? Row(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Expanded(child: _buildAmountField()),
-                                          const SizedBox(width: 16),
-                                          Expanded(child: _buildPaymentModeDropdown()),
-                                        ],
-                                      )
-                                    : Column(
-                                        children: [
-                                          _buildAmountField(),
-                                          const SizedBox(height: 16),
-                                          _buildPaymentModeDropdown(),
-                                        ],
-                                      );
-                              },
-                            ),
+                            // Amount & Multi-Account Payment Splits
+                            _buildAmountField(),
                             const SizedBox(height: 16),
 
-                            // Payment Account Dropdown
-                            _buildPaymentAccountDropdown(),
+                            PaymentSplitsEditor(
+                              keyPrefix: 'gen_txn_splits',
+                              entries: _splitEntries,
+                              accounts: _accounts,
+                              paymentModes: _paymentModes,
+                              expectedTotal: (double.tryParse(_amountCtrl.text.trim()) ?? 0.0) > 0
+                                  ? double.tryParse(_amountCtrl.text.trim())
+                                  : null,
+                              showReference: true,
+                              title: 'Payment Account(s) & Split Amounts',
+                              onChanged: () {
+                                final tot = PaymentSplitsHelper.totalAmount(_splitEntries);
+                                if (_splitEntries.length > 1 || (tot > 0 && _amountCtrl.text.trim().isEmpty)) {
+                                  _amountCtrl.text = tot.toStringAsFixed(2);
+                                }
+                                if (_splitEntries.isNotEmpty) {
+                                  _selectedAccountId = _splitEntries.first.paymentAccountId;
+                                  _selectedAccountName = _splitEntries.first.paymentAccountName;
+                                  _selectedPaymentMode = _splitEntries.first.paymentMode ?? _selectedPaymentMode;
+                                }
+                                setState(() {});
+                              },
+                              onAddRow: () {
+                                setState(() {
+                                  final def = TransactionService.pickDefaultAccount(_accounts) ??
+                                      (_accounts.isNotEmpty ? _accounts.first : <String, dynamic>{});
+                                  _splitEntries.add(
+                                    PaymentSplitEntry(
+                                      paymentAccountId: (def['id'] as num?)?.toInt(),
+                                      paymentAccountName: def['name']?.toString(),
+                                      paymentMode: _selectedPaymentMode,
+                                    ),
+                                  );
+                                });
+                              },
+                              onRemoveRow: (idx) {
+                                setState(() {
+                                  _splitEntries.removeAt(idx).dispose();
+                                  if (_splitEntries.length > 1) {
+                                    _amountCtrl.text = PaymentSplitsHelper.totalAmount(_splitEntries).toStringAsFixed(2);
+                                  }
+                                });
+                              },
+                            ),
                             const SizedBox(height: 16),
 
                             // Reference Number (Optional)
@@ -697,11 +756,18 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
       controller: _amountCtrl,
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
       decoration: InputDecoration(
-        labelText: 'Amount (${FormatService.currencySymbol}) *',
+        labelText: 'Total Amount (${FormatService.currencySymbol}) *',
         hintText: '0.00',
         border: const OutlineInputBorder(),
         prefixIcon: Icon(FormatService.currencyIcon),
       ),
+      onChanged: (val) {
+        final parsed = double.tryParse(val.trim()) ?? 0.0;
+        if (_splitEntries.length == 1) {
+          _splitEntries.first.amountCtrl.text = parsed > 0 ? parsed.toStringAsFixed(2) : '';
+        }
+        setState(() {});
+      },
       validator: (val) {
         if (val == null || val.trim().isEmpty) {
           return 'Amount is required';
@@ -712,140 +778,6 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
         }
         return null;
       },
-    );
-  }
-
-  Widget _buildPaymentModeDropdown() {
-    final uniqueModes = _paymentModes.toSet().toList();
-    return ContextualLookupDropdown(
-      value: uniqueModes.contains(_selectedPaymentMode) ? _selectedPaymentMode : null,
-      items: uniqueModes,
-      lookupCategory: 'Payment Mode',
-      decoration: const InputDecoration(
-        labelText: 'Payment Mode *',
-        border: OutlineInputBorder(),
-        prefixIcon: Icon(Icons.payment_outlined),
-      ),
-      isDense: false,
-      onChanged: (val) {
-        setState(() => _selectedPaymentMode = val);
-      },
-      onRefreshRequested: _loadInitialData,
-      validator: (val) {
-        if (val == null || val.isEmpty) {
-          return 'Please select a payment mode';
-        }
-        return null;
-      },
-    );
-  }
-
-  Widget _buildPaymentAccountDropdown() {
-    final company = Provider.of<CompanyProvider>(context);
-    final canAddAccount = !company.isReadOnly &&
-        (company.isSuperAdmin ||
-            company.hasPermission('ledger.accounts', 'manage') ||
-            company.hasLookupPermission('Payment Account', 'create'));
-    final validIds = _accounts.map((a) => a['id']).whereType<int>().toSet();
-    final dropdown = DropdownButtonFormField<int>(
-      initialValue: validIds.contains(_selectedAccountId) ? _selectedAccountId : null,
-      decoration: const InputDecoration(
-        labelText: 'Payment Account (Cash / Bank) *',
-        border: OutlineInputBorder(),
-        prefixIcon: Icon(Icons.account_balance_wallet_outlined),
-      ),
-      isExpanded: true,
-      items: _accounts.map((acc) {
-        final accId = acc['id'] as int;
-        final name = acc['name']?.toString() ?? 'Account #$accId';
-        final type = acc['type']?.toString() ?? 'Cash';
-        final bal = (acc['current_balance'] as num?)?.toDouble() ??
-            (acc['balance'] as num?)?.toDouble() ??
-            0.0;
-        return DropdownMenuItem<int>(
-          value: accId,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Text(
-                  '$name • $type',
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w500),
-                ),
-              ),
-              Text(
-                '${FormatService.currencySymbol}${bal.toStringAsFixed(2)}',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.bold,
-                  color: bal >= 0 ? Colors.green.shade700 : Colors.red.shade700,
-                ),
-              ),
-            ],
-          ),
-        );
-      }).toList(),
-      onChanged: (id) {
-        if (id != null) {
-          final found = _accounts.firstWhere((a) => a['id'] == id, orElse: () => {});
-          setState(() {
-            _selectedAccountId = id;
-            _selectedAccountName = found['name']?.toString();
-          });
-        }
-      },
-      validator: (val) {
-        if (val == null) {
-          return 'Please select a payment account';
-        }
-        return null;
-      },
-    );
-
-    if (!canAddAccount) return dropdown;
-
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(child: dropdown),
-        const SizedBox(width: 8),
-        Tooltip(
-          message: 'Add / Manage Payment Account in Settings & Config',
-          child: Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: OutlinedButton(
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size(48, 48),
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                side: BorderSide(color: Colors.teal.shade300),
-                foregroundColor: Colors.teal.shade700,
-              ),
-              onPressed: () async {
-                final created = await Navigator.push<String>(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => const PaymentAccountScreen(autoOpenAdd: true),
-                  ),
-                );
-                await _loadInitialData();
-                if (created != null && created.trim().isNotEmpty && mounted) {
-                  final match = _accounts.where(
-                    (a) => (a['name'] ?? '').toString().trim().toLowerCase() == created.trim().toLowerCase(),
-                  );
-                  if (match.isNotEmpty) {
-                    setState(() {
-                      _selectedAccountId = match.first['id'] as int?;
-                      _selectedAccountName = match.first['name']?.toString();
-                    });
-                  }
-                }
-              },
-              child: const Icon(Icons.add_circle_outline),
-            ),
-          ),
-        ),
-      ],
     );
   }
 }

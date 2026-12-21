@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../services/format_service.dart';
 import '../services/transaction_service.dart';
+import 'payment_splits_editor.dart';
 import '../providers/company_provider.dart';
 
 /// Modal dialog for recording an employee advance payment.
@@ -44,6 +45,7 @@ class _EmployeeAdvanceDialogState extends State<EmployeeAdvanceDialog> {
   int? _selectedAccountId;
   String _selectedAccountName = 'Cash';
   String _selectedPaymentMode = 'Cash';
+  final List<PaymentSplitEntry> _splitEntries = [];
 
   NumberFormat get _currencyFormat => NumberFormat.currency(
         locale: 'en_IN',
@@ -114,6 +116,16 @@ class _EmployeeAdvanceDialogState extends State<EmployeeAdvanceDialog> {
       _paymentModes = modes.isNotEmpty ? modes : ['Cash', 'UPI', 'Bank Transfer', 'Cheque'];
       if (!_paymentModes.contains(_selectedPaymentMode)) {
         _selectedPaymentMode = _paymentModes.first;
+      }
+
+      if (_splitEntries.isEmpty) {
+        _splitEntries.add(
+          PaymentSplitEntry(
+            paymentAccountId: _selectedAccountId,
+            paymentAccountName: _selectedAccountName,
+            paymentMode: _selectedPaymentMode,
+          ),
+        );
       }
 
       // 4. Handle initial employee selection
@@ -188,13 +200,28 @@ class _EmployeeAdvanceDialogState extends State<EmployeeAdvanceDialog> {
       return;
     }
 
-    final amount = double.tryParse(_amountController.text.trim()) ?? 0.0;
+    final double splitTotal = PaymentSplitsHelper.totalAmount(_splitEntries);
+    final double enteredAmt = double.tryParse(_amountController.text.trim()) ?? 0.0;
+    final double amount = _splitEntries.length > 1 ? splitTotal : (enteredAmt > 0 ? enteredAmt : splitTotal);
     if (amount <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Please enter a valid advance amount greater than zero.')),
       );
       return;
     }
+
+    if (_splitEntries.length == 1 && _splitEntries.first.amount <= 0 && enteredAmt > 0) {
+      _splitEntries.first.amountCtrl.text = enteredAmt.toStringAsFixed(2);
+    }
+
+    final splitErr = PaymentSplitsHelper.validate(_splitEntries, expectedTotal: amount);
+    if (splitErr != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(splitErr)));
+      return;
+    }
+
+    final splitsPayload = PaymentSplitsHelper.toPayloadList(_splitEntries);
+    final primarySplit = splitsPayload.isNotEmpty ? splitsPayload.first : null;
 
     setState(() => _isSaving = true);
     try {
@@ -205,11 +232,12 @@ class _EmployeeAdvanceDialogState extends State<EmployeeAdvanceDialog> {
         _selectedEmployeeId!,
         amount,
         dateStr,
-        paymentAccount: _selectedAccountName,
-        paymentAccountType: _selectedPaymentMode,
-        accountId: _selectedAccountId,
+        paymentAccount: (primarySplit?['payment_account'] ?? _selectedAccountName).toString(),
+        paymentAccountType: (primarySplit?['payment_mode'] ?? _selectedPaymentMode).toString(),
+        accountId: (primarySplit?['payment_account_id'] as int?) ?? _selectedAccountId,
         referenceNumber: _referenceController.text.trim().isEmpty ? null : _referenceController.text.trim(),
         remarks: _remarksController.text.trim().isEmpty ? null : _remarksController.text.trim(),
+        paymentSplits: splitsPayload,
       );
 
       if (!mounted) return;
@@ -457,6 +485,13 @@ class _EmployeeAdvanceDialogState extends State<EmployeeAdvanceDialog> {
                                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                                 contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                               ),
+                              onChanged: (val) {
+                                final parsed = double.tryParse(val.trim()) ?? 0.0;
+                                if (_splitEntries.length == 1) {
+                                  _splitEntries.first.amountCtrl.text = parsed > 0 ? parsed.toStringAsFixed(2) : '';
+                                }
+                                setState(() {});
+                              },
                               validator: (val) {
                                 if (val == null || val.trim().isEmpty) {
                                   return 'Enter amount';
@@ -473,77 +508,50 @@ class _EmployeeAdvanceDialogState extends State<EmployeeAdvanceDialog> {
                       ),
                       const SizedBox(height: 16),
 
-                      // Payment Account & Payment Mode Row
-                      Row(
-                        children: [
-                          // Payment Account Dropdown
-                          Expanded(
-                            child: DropdownButtonFormField<int>(
-                              value: _selectedAccountId,
-                              isExpanded: true,
-                              decoration: InputDecoration(
-                                labelText: 'Payment Account *',
-                                prefixIcon: const Icon(Icons.account_balance_wallet_outlined, size: 20),
-                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      // Multi-account Payment Splits Editor
+                      PaymentSplitsEditor(
+                        keyPrefix: 'emp_adv_splits',
+                        entries: _splitEntries,
+                        accounts: _accounts,
+                        paymentModes: _paymentModes,
+                        expectedTotal: (double.tryParse(_amountController.text.trim()) ?? 0.0) > 0
+                            ? double.tryParse(_amountController.text.trim())
+                            : null,
+                        showReference: true,
+                        title: 'Payment Account(s) & Split Amounts',
+                        onChanged: () {
+                          final tot = PaymentSplitsHelper.totalAmount(_splitEntries);
+                          if (_splitEntries.length > 1 || (tot > 0 && _amountController.text.trim().isEmpty)) {
+                            _amountController.text = tot.toStringAsFixed(2);
+                          }
+                          if (_splitEntries.isNotEmpty) {
+                            _selectedAccountId = _splitEntries.first.paymentAccountId;
+                            _selectedAccountName = _splitEntries.first.paymentAccountName ?? 'Cash';
+                            _selectedPaymentMode = _splitEntries.first.paymentMode ?? _selectedPaymentMode;
+                          }
+                          setState(() {});
+                        },
+                        onAddRow: () {
+                          setState(() {
+                            final def = TransactionService.pickDefaultAccount(_accounts) ??
+                                (_accounts.isNotEmpty ? _accounts.first : <String, dynamic>{});
+                            _splitEntries.add(
+                              PaymentSplitEntry(
+                                paymentAccountId: (def['id'] as num?)?.toInt(),
+                                paymentAccountName: def['name']?.toString(),
+                                paymentMode: _selectedPaymentMode,
                               ),
-                              items: _accounts.map((acc) {
-                                final accId = acc['id'] as int?;
-                                final name = acc['name']?.toString() ?? 'Account #$accId';
-                                final num? bal = acc['balance'] as num?;
-                                final balStr = bal != null ? ' (${_currencyFormat.format(bal.toDouble())})' : '';
-
-                                return DropdownMenuItem<int>(
-                                  value: accId,
-                                  child: Text(
-                                    '$name$balStr',
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                );
-                              }).toList(),
-                              onChanged: (val) {
-                                if (val != null) {
-                                  final match = _accounts.firstWhere(
-                                    (a) => a['id'] == val,
-                                    orElse: () => <String, dynamic>{},
-                                  );
-                                  setState(() {
-                                    _selectedAccountId = val;
-                                    _selectedAccountName = match['name']?.toString() ?? 'Cash';
-                                  });
-                                }
-                              },
-                              validator: (val) => val == null ? 'Select account' : null,
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-
-                          // Payment Mode Dropdown
-                          Expanded(
-                            child: DropdownButtonFormField<String>(
-                              value: _selectedPaymentMode,
-                              isExpanded: true,
-                              decoration: InputDecoration(
-                                labelText: 'Payment Mode *',
-                                prefixIcon: const Icon(Icons.payment_outlined, size: 20),
-                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                              ),
-                              items: _paymentModes.map((mode) {
-                                return DropdownMenuItem<String>(
-                                  value: mode,
-                                  child: Text(mode, overflow: TextOverflow.ellipsis),
-                                );
-                              }).toList(),
-                              onChanged: (val) {
-                                if (val != null) {
-                                  setState(() => _selectedPaymentMode = val);
-                                }
-                              },
-                              validator: (val) => val == null || val.isEmpty ? 'Select mode' : null,
-                            ),
-                          ),
-                        ],
+                            );
+                          });
+                        },
+                        onRemoveRow: (idx) {
+                          setState(() {
+                            _splitEntries.removeAt(idx).dispose();
+                            if (_splitEntries.length > 1) {
+                              _amountController.text = PaymentSplitsHelper.totalAmount(_splitEntries).toStringAsFixed(2);
+                            }
+                          });
+                        },
                       ),
                       const SizedBox(height: 16),
 

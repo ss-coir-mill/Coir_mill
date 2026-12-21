@@ -17,6 +17,7 @@ import '../services/transaction_source_registry.dart';
 import '../widgets/governance_badge.dart';
 import '../services/governance_service.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
+import '../widgets/payment_splits_editor.dart';
 import '../widgets/request_edit_delete_dialog.dart';
 import '../widgets/remark_display.dart';
 import 'financial_period_ledger_screen.dart';
@@ -2248,6 +2249,21 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                   ],
                 ),
               RemarkDisplayWidget(remarks: txn['remarks'], dense: true),
+              Builder(
+                builder: (_) {
+                  final splitSummary = PaymentSplitsHelper.formatSplitSummaryFromDetail(txn['detail']) ?? '';
+                  if (splitSummary.isEmpty) return const SizedBox.shrink();
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      'Splits: $splitSummary',
+                      style: TextStyle(fontSize: 11, color: Colors.indigo.shade700, fontWeight: FontWeight.w500),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  );
+                },
+              ),
             ],
           ),
         ),
@@ -2376,22 +2392,44 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                     Builder(
                       builder: (_) {
                         final raw = txn['detail'].toString().trim();
+                        final splitList = PaymentSplitsHelper.parseSplitsFromDetail(raw);
                         if (raw.startsWith('{')) {
                           try {
                             final d = jsonDecode(raw);
-                            if (d is Map && d.containsKey('advance_deduction')) {
-                              final emp = d['employee_name']?.toString() ?? '';
-                              final pay = (d['payment_amount'] as num?)?.toDouble() ?? 0.0;
-                              final adv = (d['advance_deduction'] as num?)?.toDouble() ?? 0.0;
+                            if (d is Map) {
                               return Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  if (emp.isNotEmpty) _buildDetailRow('Employee', emp),
-                                  _buildDetailRow('Payment Amount', '${FormatService.currencySymbol}${pay.toStringAsFixed(2)}'),
-                                  if (adv > 0) _buildDetailRow('Advance Deduction', '${FormatService.currencySymbol}${adv.toStringAsFixed(2)}'),
+                                  if (d.containsKey('advance_deduction')) ...[
+                                    if ((d['employee_name']?.toString() ?? '').isNotEmpty)
+                                      _buildDetailRow('Employee', d['employee_name'].toString()),
+                                    _buildDetailRow('Payment Amount', '${FormatService.currencySymbol}${((d['payment_amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}'),
+                                    if (((d['advance_deduction'] as num?)?.toDouble() ?? 0.0) > 0)
+                                      _buildDetailRow('Advance Deduction', '${FormatService.currencySymbol}${((d['advance_deduction'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}'),
+                                  ],
+                                  if (splitList.isNotEmpty) ...[
+                                    _buildDetailRow('Payment Splits', '${splitList.length} account(s)'),
+                                    for (final sp in splitList)
+                                      Padding(
+                                        padding: const EdgeInsets.only(left: 8, bottom: 4),
+                                        child: Text(
+                                          '• ${sp['payment_account'] ?? 'Account'}${(sp['payment_mode']?.toString() ?? '').isNotEmpty ? ' (${sp['payment_mode']})' : ''}: ${FormatService.currencySymbol}${((sp['amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}${(sp['reference_no']?.toString() ?? '').isNotEmpty ? ' [Ref: ${sp['reference_no']}]' : ''}',
+                                          style: TextStyle(fontSize: 12, color: Colors.indigo.shade800, fontWeight: FontWeight.w500),
+                                        ),
+                                      ),
+                                  ],
                                 ],
                               );
                             }
                           } catch (_) {}
+                        }
+                        if (splitList.isNotEmpty) {
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _buildDetailRow('Payment Splits', PaymentSplitsHelper.formatSplitSummaryFromDetail(raw) ?? ''),
+                            ],
+                          );
                         }
                         return _buildDetailRow('Detail', raw);
                       },
@@ -2868,6 +2906,10 @@ class _TransactionDialogState extends State<TransactionDialog> {
   
   final _qtyCtrl = TextEditingController();
 
+  bool _isMultiSplitGroup = false;
+  int? _multiSplitSourceRecordId;
+  final List<PaymentSplitEntry> _multiSplitEntries = [];
+
   final _apiService = ApiService();
   final _txnService = TransactionService();
 
@@ -2935,6 +2977,127 @@ class _TransactionDialogState extends State<TransactionDialog> {
       if (!_paymentModes.contains(_selectedPaymentMode)) {
         _paymentModes.insert(0, _selectedPaymentMode);
       }
+      final srcMod = (txn['source_module'] ?? '').toString().toUpperCase();
+      final srcId = int.tryParse(txn['source_record_id']?.toString() ?? '');
+      final parsedSplits = PaymentSplitsHelper.parseSplitsFromDetail(txn['detail']?.toString());
+      if (srcMod == 'GENERAL' && srcId != null && (parsedSplits.length > 1 || (txn['offline_id']?.toString().contains('_SPLIT_') ?? false))) {
+        _isMultiSplitGroup = true;
+        _multiSplitSourceRecordId = srcId;
+        _loadMultiSplitGroup(srcId);
+      }
+    }
+  }
+
+  Future<void> _loadMultiSplitGroup(int sourceRecordId) async {
+    try {
+      final grp = await _apiService.getMultiSplitLedgerTransaction(sourceRecordId, sourceModule: 'GENERAL');
+      if (grp == null || !mounted) return;
+      final splitsRaw = (grp['payment_splits'] as List?) ?? [];
+      if (splitsRaw.isEmpty) return;
+      setState(() {
+        _multiSplitEntries.clear();
+        for (final sp in splitsRaw) {
+          if (sp is! Map) continue;
+          final spAmt = (sp['amount'] as num?)?.toDouble() ?? 0.0;
+          _multiSplitEntries.add(
+            PaymentSplitEntry(
+              paymentAccountId: int.tryParse(sp['payment_account_id']?.toString() ?? sp['account_id']?.toString() ?? ''),
+              paymentAccountName: (sp['payment_account'] ?? sp['account_name'])?.toString(),
+              initialAmount: spAmt > 0 ? spAmt.toStringAsFixed(2) : '',
+              paymentMode: (sp['payment_mode'] ?? 'Cash').toString(),
+              initialReference: (sp['reference_no'] ?? '').toString(),
+            ),
+          );
+        }
+        final totalAmt = (grp['total_amount'] as num?)?.toDouble() ?? PaymentSplitsHelper.totalAmount(_multiSplitEntries);
+        _amountCtrl.text = totalAmt.toStringAsFixed(2);
+        _paidAmountCtrl.text = totalAmt.toStringAsFixed(2);
+      });
+    } catch (e) {
+      debugPrint('Error loading multi-split transaction group #$sourceRecordId: $e');
+    }
+  }
+
+  void _toggleMultiSplitMode() {
+    setState(() {
+      if (_isMultiSplitGroup) {
+        _isMultiSplitGroup = false;
+        return;
+      }
+      _isMultiSplitGroup = true;
+      if (_multiSplitEntries.isEmpty) {
+        final curAmt = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
+        _multiSplitEntries.add(
+          PaymentSplitEntry(
+            paymentAccountId: _selectedAccountId,
+            paymentAccountName: _account,
+            initialAmount: curAmt > 0 ? curAmt.toStringAsFixed(2) : '',
+            paymentMode: _selectedPaymentMode,
+          ),
+        );
+      }
+    });
+  }
+
+  Future<void> _handleSaveOrMultiSplit() async {
+    if (!_isMultiSplitGroup) {
+      _save();
+      return;
+    }
+    if (!_formKey.currentState!.validate()) return;
+    final enteredTotal = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
+    final splitErr = PaymentSplitsHelper.validate(
+      _multiSplitEntries,
+      expectedTotal: enteredTotal > 0 ? enteredTotal : null,
+      requireAtLeastOnePositive: true,
+    );
+    if (splitErr != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(splitErr), backgroundColor: Colors.red),
+      );
+      return;
+    }
+    final company = Provider.of<CompanyProvider>(context, listen: false);
+    if (widget.editTxn != null) {
+      if (company.isReadOnly || (!company.isSuperAdmin &&
+          !company.hasPermission('ledger.vouchers', 'edit') &&
+          !company.hasPermission('ledger.daily_ledger', 'edit'))) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Access Denied: Missing ledger edit permission.')),
+        );
+        return;
+      }
+    } else if (company.isReadOnly || (!company.isSuperAdmin && !company.hasPermission('ledger.vouchers', 'create'))) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Access Denied: Missing ledger.vouchers.create permission.')),
+      );
+      return;
+    }
+
+    setState(() => _isSaving = true);
+    try {
+      final dateStr = DateFormat('yyyy-MM-dd').format(_date);
+      final payload = <String, dynamic>{
+        'txn_date': dateStr,
+        'txn_type': _type,
+        'module': _module,
+        'category': _category ?? 'General',
+        'description': _descCtrl.text.trim(),
+        'remarks': _remarksCtrl.text.trim(),
+        'payment_splits': PaymentSplitsHelper.toPayloadList(_multiSplitEntries),
+      };
+      if (widget.editTxn != null && _multiSplitSourceRecordId != null) {
+        await _apiService.updateMultiSplitLedgerTransaction(_multiSplitSourceRecordId!, payload);
+      } else {
+        await _apiService.createMultiSplitLedgerTransaction(payload);
+      }
+      if (mounted) Navigator.pop(context, true);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error saving split transaction: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
     }
   }
 
@@ -2951,6 +3114,9 @@ class _TransactionDialogState extends State<TransactionDialog> {
     _descCtrl.dispose();
     _remarksCtrl.dispose();
     _qtyCtrl.dispose();
+    for (final s in _multiSplitEntries) {
+      s.dispose();
+    }
     super.dispose();
   }
 
@@ -3544,6 +3710,66 @@ class _TransactionDialogState extends State<TransactionDialog> {
                 ),
 
               const SizedBox(height: 12),
+              if (_module == 'General' && (widget.editTxn == null || _isMultiSplitGroup))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      OutlinedButton.icon(
+                        key: const Key('dl_txn_enable_splits_btn'),
+                        onPressed: widget.editTxn != null && _multiSplitSourceRecordId != null
+                            ? null
+                            : _toggleMultiSplitMode,
+                        icon: Icon(
+                          _isMultiSplitGroup ? Icons.looks_one_outlined : Icons.call_split,
+                          size: 16,
+                        ),
+                        label: Text(
+                          _isMultiSplitGroup
+                              ? (widget.editTxn != null ? 'Multi-Account Split Transaction' : 'Use Single Account')
+                              : 'Split Across Multiple Accounts',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              if (_isMultiSplitGroup)
+                PaymentSplitsEditor(
+                  keyPrefix: 'dl_txn_splits',
+                  entries: _multiSplitEntries,
+                  accounts: _accounts,
+                  paymentModes: _paymentModes,
+                  expectedTotal: double.tryParse(_amountCtrl.text.trim()),
+                  showPaymentMode: true,
+                  showReference: true,
+                  title: 'Multi-Account Payment Splits',
+                  onAddRow: () {
+                    setState(() {
+                      _multiSplitEntries.add(
+                        PaymentSplitEntry(
+                          paymentMode: _paymentModes.isNotEmpty ? _paymentModes.first : 'Cash',
+                        ),
+                      );
+                    });
+                  },
+                  onRemoveRow: (idx) {
+                    if (_multiSplitEntries.length <= 1) return;
+                    _multiSplitEntries.removeAt(idx).dispose();
+                    final tot = PaymentSplitsHelper.totalAmount(_multiSplitEntries);
+                    _amountCtrl.text = tot > 0 ? tot.toStringAsFixed(2) : '';
+                    _paidAmountCtrl.text = _amountCtrl.text;
+                    setState(() {});
+                  },
+                  onChanged: () {
+                    final tot = PaymentSplitsHelper.totalAmount(_multiSplitEntries);
+                    _amountCtrl.text = tot > 0 ? tot.toStringAsFixed(2) : '';
+                    _paidAmountCtrl.text = _amountCtrl.text;
+                    setState(() {});
+                  },
+                )
+              else ...[
               // Account Dropdown displaying Account Name, Type, and Available Balance
               DropdownButtonFormField<int>(
                 value: _selectedAccountId,
@@ -3622,6 +3848,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
                   }
                 },
               ),
+              ],
               const SizedBox(height: 12),
               // Worker Food Headcount & Rate inputs when category is Worker Food
               if (_isWorkerFood) ...[
@@ -3806,7 +4033,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
           child: const Text('Cancel'),
         ),
         ElevatedButton(
-          onPressed: _isSaving ? null : _save,
+          onPressed: _isSaving ? null : _handleSaveOrMultiSplit,
           child: _isSaving
               ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
               : const Text('Save'),

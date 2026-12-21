@@ -8,6 +8,7 @@ import '../services/api_service.dart';
 import '../services/format_service.dart';
 import '../services/transaction_service.dart';
 import '../widgets/custom_scaffold.dart';
+import '../widgets/payment_splits_editor.dart';
 import 'access_denied_screen.dart';
 
 class IntercompanyTransferScreen extends StatefulWidget {
@@ -45,6 +46,7 @@ class _IntercompanyTransferScreenState
   List<Map<String, dynamic>> _sourceAccounts = [];
   int? _selectedSourceAccountId;
   String? _selectedSourceAccountName;
+  final List<PaymentSplitEntry> _sourceSplits = [];
 
   List<Map<String, dynamic>> _targetCompanies = [];
   int? _selectedTargetCompanyId;
@@ -63,6 +65,9 @@ class _IntercompanyTransferScreenState
 
   @override
   void dispose() {
+    for (final s in _sourceSplits) {
+      s.dispose();
+    }
     _amountCtrl.dispose();
     _refCtrl.dispose();
     _notesCtrl.dispose();
@@ -125,6 +130,15 @@ class _IntercompanyTransferScreenState
                 'Cheque',
               ];
         _selectedPaymentMode = _paymentModes.first;
+        if (_sourceSplits.isEmpty && _sourceAccounts.isNotEmpty) {
+          _sourceSplits.add(
+            PaymentSplitEntry(
+              paymentAccountId: _selectedSourceAccountId,
+              paymentAccountName: _selectedSourceAccountName,
+              paymentMode: _selectedPaymentMode,
+            ),
+          );
+        }
         _isLoading = false;
       });
     } catch (e) {
@@ -148,11 +162,18 @@ class _IntercompanyTransferScreenState
       orElse: () => <String, dynamic>{},
     );
     final isSameCompany = company['is_current_company'] == true;
-    final srcAcc = _sourceAccounts.firstWhere(
-      (a) => (a['id'] as num?)?.toInt() == _selectedSourceAccountId,
-      orElse: () => <String, dynamic>{},
-    );
-    final srcCommonKey = TransactionService.getCommonAccountKey(srcAcc);
+    final srcAccIds = _sourceSplits
+        .map((s) => s.paymentAccountId)
+        .whereType<int>()
+        .toSet();
+    if (srcAccIds.isEmpty && _selectedSourceAccountId != null) {
+      srcAccIds.add(_selectedSourceAccountId!);
+    }
+    final srcCommonKeys = _sourceAccounts
+        .where((a) => srcAccIds.contains((a['id'] as num?)?.toInt()))
+        .map(TransactionService.getCommonAccountKey)
+        .where((k) => k.isNotEmpty)
+        .toSet();
 
     final rawAccs =
         (company['payment_accounts'] as List?)?.cast<dynamic>() ?? const [];
@@ -162,11 +183,11 @@ class _IntercompanyTransferScreenState
         .where((a) {
           if ((a['name'] ?? '').toString().trim().isEmpty) return false;
           final tid = (a['id'] as num?)?.toInt();
-          if (isSameCompany && tid != null && tid == _selectedSourceAccountId) {
+          if (isSameCompany && tid != null && srcAccIds.contains(tid)) {
             return false;
           }
           final tKey = TransactionService.getCommonAccountKey(a);
-          if (srcCommonKey.isNotEmpty && tKey == srcCommonKey) {
+          if (tKey.isNotEmpty && srcCommonKeys.contains(tKey)) {
             return false;
           }
           return true;
@@ -199,11 +220,23 @@ class _IntercompanyTransferScreenState
   Future<void> _submitTransfer() async {
     if (!_formKey.currentState!.validate()) return;
 
-    if (_selectedSourceAccountId == null ||
-        (_selectedSourceAccountName ?? '').trim().isEmpty) {
+    final double enteredAmt = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
+    final double splitTot = PaymentSplitsHelper.totalAmount(_sourceSplits);
+    final double amount = _sourceSplits.length > 1 ? splitTot : (enteredAmt > 0 ? enteredAmt : splitTot);
+    if (amount <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select a source payment account')),
+        const SnackBar(content: Text('Please enter an amount greater than 0')),
       );
+      return;
+    }
+
+    if (_sourceSplits.length == 1 && _sourceSplits.first.amount <= 0 && enteredAmt > 0) {
+      _sourceSplits.first.amountCtrl.text = enteredAmt.toStringAsFixed(2);
+    }
+
+    final splitErr = PaymentSplitsHelper.validate(_sourceSplits, expectedTotal: amount);
+    if (splitErr != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(splitErr)));
       return;
     }
 
@@ -226,21 +259,17 @@ class _IntercompanyTransferScreenState
       return;
     }
 
-    final amount = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
-    if (amount <= 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter an amount greater than 0')),
-      );
-      return;
-    }
+    final splitsPayload = PaymentSplitsHelper.toPayloadList(_sourceSplits);
+    final firstSplit = splitsPayload.first;
 
     setState(() => _isSaving = true);
     try {
       final dateStr = DateFormat('yyyy-MM-dd').format(_txnDate);
       final res = await _apiService.createIntercompanyTransfer(
         targetCompanyId: _selectedTargetCompanyId!,
-        sourceAccountId: _selectedSourceAccountId,
-        sourceAccountName: _selectedSourceAccountName,
+        sourceAccountId: (firstSplit['payment_account_id'] as int?) ?? _selectedSourceAccountId,
+        sourceAccountName: (firstSplit['payment_account'] ?? _selectedSourceAccountName)?.toString(),
+        sourceSplits: splitsPayload,
         targetAccountId: _selectedTargetAccountId,
         targetAccountName: _selectedTargetAccountName,
         amount: amount,
@@ -409,47 +438,50 @@ class _IntercompanyTransferScreenState
                                     ),
                                   )
                                 else
-                                  DropdownButtonFormField<int>(
-                                    initialValue: _selectedSourceAccountId,
-                                    isExpanded: true,
-                                    decoration: const InputDecoration(
-                                      labelText: 'Source Payment Account *',
-                                      border: OutlineInputBorder(),
-                                      prefixIcon: Icon(Icons.account_balance),
-                                    ),
-                                    items: _sourceAccounts.map((acc) {
-                                      final id = (acc['id'] as num?)?.toInt();
-                                      final name =
-                                          (acc['name'] ?? 'Account').toString();
-                                      final bal =
-                                          (acc['current_balance'] as num?)
-                                                  ?.toDouble() ??
-                                              0.0;
-                                      return DropdownMenuItem<int>(
-                                        value: id,
-                                        child: Text(
-                                          '$name (${FormatService.currencySymbol}${bal.toStringAsFixed(2)})',
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      );
-                                    }).toList(),
-                                    onChanged: (val) {
-                                      if (val == null) return;
-                                      final found = _sourceAccounts.firstWhere(
-                                        (a) => (a['id'] as num?)?.toInt() == val,
-                                        orElse: () => <String, dynamic>{},
-                                      );
+                                  PaymentSplitsEditor(
+                                    keyPrefix: 'ict_src_splits',
+                                    entries: _sourceSplits,
+                                    accounts: _sourceAccounts,
+                                    paymentModes: _paymentModes,
+                                    expectedTotal: (double.tryParse(_amountCtrl.text.trim()) ?? 0.0) > 0
+                                        ? double.tryParse(_amountCtrl.text.trim())
+                                        : null,
+                                    showPaymentMode: false,
+                                    title: 'Source Payment Account(s) & Split Amounts',
+                                    onChanged: () {
+                                      final tot = PaymentSplitsHelper.totalAmount(_sourceSplits);
+                                      if (_sourceSplits.length > 1 || (tot > 0 && _amountCtrl.text.trim().isEmpty)) {
+                                        _amountCtrl.text = tot.toStringAsFixed(2);
+                                      }
+                                      if (_sourceSplits.isNotEmpty) {
+                                        _selectedSourceAccountId = _sourceSplits.first.paymentAccountId;
+                                        _selectedSourceAccountName = _sourceSplits.first.paymentAccountName;
+                                      }
+                                      _syncTargetCompanyAccounts(_selectedTargetCompanyId);
+                                      setState(() {});
+                                    },
+                                    onAddRow: () {
                                       setState(() {
-                                        _selectedSourceAccountId = val;
-                                        _selectedSourceAccountName =
-                                            found['name']?.toString();
-                                        _syncTargetCompanyAccounts(
-                                            _selectedTargetCompanyId);
+                                        final def = TransactionService.pickDefaultAccount(_sourceAccounts) ??
+                                            (_sourceAccounts.isNotEmpty ? _sourceAccounts.first : <String, dynamic>{});
+                                        _sourceSplits.add(
+                                          PaymentSplitEntry(
+                                            paymentAccountId: (def['id'] as num?)?.toInt(),
+                                            paymentAccountName: def['name']?.toString(),
+                                            paymentMode: _selectedPaymentMode,
+                                          ),
+                                        );
                                       });
                                     },
-                                    validator: (v) => v == null
-                                        ? 'Select a source payment account'
-                                        : null,
+                                    onRemoveRow: (idx) {
+                                      setState(() {
+                                        _sourceSplits.removeAt(idx).dispose();
+                                        if (_sourceSplits.length > 1) {
+                                          _amountCtrl.text = PaymentSplitsHelper.totalAmount(_sourceSplits).toStringAsFixed(2);
+                                        }
+                                        _syncTargetCompanyAccounts(_selectedTargetCompanyId);
+                                      });
+                                    },
                                   ),
                               ],
                             ),
@@ -493,11 +525,18 @@ class _IntercompanyTransferScreenState
                                         RegExp(r'^\d*\.?\d{0,2}')),
                                   ],
                                   decoration: InputDecoration(
-                                    labelText: 'Amount (${FormatService.currencySymbol}) *',
+                                    labelText: 'Total Transfer Amount (${FormatService.currencySymbol}) *',
                                     border: const OutlineInputBorder(),
                                     prefixIcon: Icon(FormatService.currencyIcon),
                                     hintText: 'Enter amount to transfer',
                                   ),
+                                  onChanged: (val) {
+                                    final parsed = double.tryParse(val.trim()) ?? 0.0;
+                                    if (_sourceSplits.length == 1) {
+                                      _sourceSplits.first.amountCtrl.text = parsed > 0 ? parsed.toStringAsFixed(2) : '';
+                                    }
+                                    setState(() {});
+                                  },
                                   validator: (v) {
                                     final parsed =
                                         double.tryParse((v ?? '').trim());

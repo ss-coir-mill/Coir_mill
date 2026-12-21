@@ -195,6 +195,51 @@ def delete_hr_payroll_and_sync_ledger(
         exclude_txn_ids=exclude_txn_ids,
     )
 
+    # 3.5 Restore any older payroll rows whose unpaid/overpaid balance had been carried forward into the deleted payroll(s)
+    restorable_source_ids: dict[int, dict[str, Any]] = {}
+    for p in payrolls:
+        raw_bd = getattr(p, "calculation_breakdown", None)
+        if not raw_bd:
+            continue
+        try:
+            bd_obj = json.loads(raw_bd) if isinstance(raw_bd, str) else raw_bd
+            if isinstance(bd_obj, dict):
+                for item in (bd_obj.get("carried_from_payrolls") or []):
+                    if isinstance(item, dict) and item.get("id") is not None:
+                        sid = int(item["id"])
+                        if sid not in pids:
+                            restorable_source_ids[sid] = item
+        except Exception:
+            pass
+
+    if restorable_source_ids:
+        src_rows = db.query(models.Payroll).filter(
+            or_(models.Payroll.company_id == company_id, models.Payroll.company_id.is_(None)),
+            models.Payroll.id.in_(list(restorable_source_ids.keys())),
+        ).all()
+        for sr in src_rows:
+            if (sr.status or "").strip() == "Carried Forward":
+                meta = restorable_source_ids.get(sr.id, {})
+                orig_bal = round(float(meta.get("balance") or 0.0), 2)
+                orig_status = (meta.get("status") or "").strip() or (
+                    "Overpaid" if orig_bal < -0.01 else ("Partial" if float(sr.paid_amount or 0.0) > 0 else "Unpaid")
+                )
+                try:
+                    s_bd = json.loads(sr.calculation_breakdown) if isinstance(sr.calculation_breakdown, str) else (sr.calculation_breakdown or {})
+                    if isinstance(s_bd, dict):
+                        if s_bd.get("carried_original_balance") is not None:
+                            orig_bal = round(float(s_bd.get("carried_original_balance") or 0.0), 2)
+                        if s_bd.get("carried_original_status"):
+                            orig_status = str(s_bd.get("carried_original_status"))
+                        s_bd.pop("carried_to_payroll_id", None)
+                        s_bd.pop("carried_original_balance", None)
+                        s_bd.pop("carried_original_status", None)
+                        sr.calculation_breakdown = json.dumps(s_bd)
+                except Exception:
+                    pass
+                sr.balance = orig_bal
+                sr.status = orig_status
+
     # 4. Audit and remove payroll rows
     for p in payrolls:
         if current_user is not None:
@@ -503,8 +548,25 @@ def cascade_delete_from_transaction(
                 or_(models.WageRecord.company_id == eff_cid, models.WageRecord.company_id.is_(None)),
             ).first()
             if adv_row:
-                validate_and_unlink_advance_from_payroll(db, current_user, adv_row)
-                db.delete(adv_row)
+                remaining_adv_txns = db.query(models.Transaction).filter(
+                    or_(models.Transaction.company_id == eff_cid, models.Transaction.company_id.is_(None)),
+                    models.Transaction.id != txn.id,
+                    models.Transaction.source_module == "HR_PAYROLL",
+                    models.Transaction.source_record_id == target_id,
+                    models.Transaction.source_transaction_type == "EMPLOYEE_ADVANCE",
+                ).all()
+                if remaining_adv_txns:
+                    if adv_row.payroll_id and int(adv_row.payroll_id) > 0:
+                        existing_p = db.query(models.Payroll).filter(models.Payroll.id == int(adv_row.payroll_id)).first()
+                        if existing_p:
+                            raise HTTPException(
+                                status_code=status.HTTP_409_CONFLICT,
+                                detail=f"Cannot modify split Advance settled inside Payroll #{existing_p.id}.",
+                            )
+                    adv_row.amount = round(sum(float(t.amount or 0.0) for t in remaining_adv_txns), 2)
+                else:
+                    validate_and_unlink_advance_from_payroll(db, current_user, adv_row)
+                    db.delete(adv_row)
                 result["cascaded_module"] = "HR_ADVANCE"
             return result
 
@@ -514,6 +576,48 @@ def cascade_delete_from_transaction(
                 or_(models.Payroll.company_id == eff_cid, models.Payroll.company_id.is_(None)),
             ).first()
             if payroll:
+                remaining_pay_txns = db.query(models.Transaction).filter(
+                    or_(models.Transaction.company_id == eff_cid, models.Transaction.company_id.is_(None)),
+                    models.Transaction.id != txn.id,
+                    models.Transaction.source_module == "HR_PAYROLL",
+                    models.Transaction.source_record_id == target_id,
+                    models.Transaction.source_transaction_type == "PAYROLL_PAYMENT",
+                ).all()
+                if remaining_pay_txns and src_type == "PAYROLL_PAYMENT":
+                    VerificationLockGuard.check_mutation_allowed(
+                        db=db,
+                        current_user=current_user,
+                        entity_type="payrolls",
+                        entity_id=payroll.id,
+                    )
+                    new_total_paid = round(sum(float(t.amount or 0.0) for t in remaining_pay_txns), 2)
+                    adv_ded = float(payroll.advance_deduction or 0.0)
+                    net_sal = float(payroll.net_salary or 0.0)
+                    bal = round(net_sal - new_total_paid, 2)
+                    payroll.paid_amount = new_total_paid
+                    payroll.balance = bal
+                    payroll.payment_account = ", ".join(
+                        dict.fromkeys((t.payment_account or "").strip() for t in remaining_pay_txns if (t.payment_account or "").strip())
+                    ) or None
+                    if bal < -0.5:
+                        payroll.status = "Overpaid"
+                    elif abs(bal) < 0.5 and (new_total_paid > 0 or adv_ded > 0 or net_sal <= 0.5):
+                        payroll.status = "Paid"
+                    elif bal >= 0.5 and (new_total_paid > 0 or adv_ded > 0):
+                        payroll.status = "Partial"
+                    else:
+                        payroll.status = "Unpaid"
+                    pay_wr = db.query(models.WageRecord).filter(
+                        models.WageRecord.company_id == (payroll.company_id or eff_cid),
+                        models.WageRecord.payroll_id == payroll.id,
+                        models.WageRecord.description == "Payment",
+                    ).first()
+                    if pay_wr:
+                        pay_wr.amount = new_total_paid
+                    VerificationLockGuard.apply_post_mutation_transition("payrolls", payroll.id)
+                    result["cascaded_module"] = "HR_PAYROLL"
+                    return result
+
                 delete_hr_payroll_and_sync_ledger(
                     db,
                     eff_cid,
@@ -673,15 +777,23 @@ def cascade_update_from_transaction(
                 or_(models.WageRecord.company_id == eff_cid, models.WageRecord.company_id.is_(None)),
             ).first()
             if adv_row:
+                sibling_adv_txns = db.query(models.Transaction).filter(
+                    or_(models.Transaction.company_id == eff_cid, models.Transaction.company_id.is_(None)),
+                    models.Transaction.id != txn.id,
+                    models.Transaction.source_module == "HR_PAYROLL",
+                    models.Transaction.source_record_id == target_id,
+                    models.Transaction.source_transaction_type == "EMPLOYEE_ADVANCE",
+                ).all()
+                total_adv_amt = round(new_amt + sum(float(t.amount or 0.0) for t in sibling_adv_txns), 2)
                 old_adv_amt = float(adv_row.amount or 0.0)
-                if adv_row.payroll_id and int(adv_row.payroll_id) > 0 and abs(old_adv_amt - new_amt) > 0.01:
+                if adv_row.payroll_id and int(adv_row.payroll_id) > 0 and abs(old_adv_amt - total_adv_amt) > 0.01:
                     existing_p = db.query(models.Payroll).filter(models.Payroll.id == int(adv_row.payroll_id)).first()
                     if existing_p:
                         raise HTTPException(
                             status_code=status.HTTP_409_CONFLICT,
                             detail=f"This Employee Advance is settled in Payroll #{existing_p.id}. Update the Payroll record instead.",
                         )
-                adv_row.amount = new_amt
+                adv_row.amount = total_adv_amt
                 adv_row.date = pay_dt
                 if getattr(txn, "remarks", None) is not None:
                     adv_row.remarks = (txn.remarks or "").strip() or None
@@ -700,23 +812,38 @@ def cascade_update_from_transaction(
                     entity_type="payrolls",
                     entity_id=payroll.id,
                 )
+                sibling_pay_txns = db.query(models.Transaction).filter(
+                    or_(models.Transaction.company_id == eff_cid, models.Transaction.company_id.is_(None)),
+                    models.Transaction.id != txn.id,
+                    models.Transaction.source_module == "HR_PAYROLL",
+                    models.Transaction.source_record_id == target_id,
+                    models.Transaction.source_transaction_type == "PAYROLL_PAYMENT",
+                ).all()
+                total_paid_amt = round(new_amt + sum(float(t.amount or 0.0) for t in sibling_pay_txns), 2)
                 adv_ded = float(payroll.advance_deduction or 0.0)
                 net_sal = float(payroll.net_salary or 0.0)
-                bal = round(net_sal - new_amt, 2)
-                payroll.paid_amount = new_amt
+                bal = round(net_sal - total_paid_amt, 2)
+                payroll.paid_amount = total_paid_amt
                 payroll.balance = bal
                 if getattr(txn, "remarks", None) is not None and (txn.remarks or "").strip():
                     from services.remark_utils import append_remark
                     payroll.remarks = append_remark(getattr(payroll, "remarks", None), txn.remarks)
-                if new_acc_name:
+                if sibling_pay_txns:
+                    all_acc_names = [
+                        (t.payment_account or "").strip()
+                        for t in [txn] + sibling_pay_txns
+                        if (t.payment_account or "").strip()
+                    ]
+                    payroll.payment_account = ", ".join(dict.fromkeys(all_acc_names))[:240]
+                elif new_acc_name:
                     acc_row = _resolve_account_row(db, eff_cid, account_name=new_acc_name)
                     payroll.payment_account = acc_row.name if acc_row else new_acc_name
                     payroll.payment_account_id = acc_row.id if acc_row else None
                 if bal < -0.5:
                     payroll.status = "Overpaid"
-                elif abs(bal) < 0.5 and (new_amt > 0 or adv_ded > 0 or net_sal <= 0.5):
+                elif abs(bal) < 0.5 and (total_paid_amt > 0 or adv_ded > 0 or net_sal <= 0.5):
                     payroll.status = "Paid"
-                elif bal >= 0.5 and (new_amt > 0 or adv_ded > 0):
+                elif bal >= 0.5 and (total_paid_amt > 0 or adv_ded > 0):
                     payroll.status = "Partial"
                 else:
                     payroll.status = "Unpaid"
@@ -727,9 +854,9 @@ def cascade_update_from_transaction(
                     models.WageRecord.payroll_id == payroll.id,
                     models.WageRecord.description == "Payment",
                 ).first()
-                if new_amt > 0:
+                if total_paid_amt > 0:
                     if pay_wr:
-                        pay_wr.amount = new_amt
+                        pay_wr.amount = total_paid_amt
                         pay_wr.date = pay_dt
                     else:
                         db.add(models.WageRecord(
@@ -737,7 +864,7 @@ def cascade_update_from_transaction(
                             employee_id=payroll.employee_id,
                             date=pay_dt,
                             description="Payment",
-                            amount=new_amt,
+                            amount=total_paid_amt,
                             is_paid=False,
                             payroll_id=payroll.id,
                         ))

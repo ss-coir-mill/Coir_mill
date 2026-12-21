@@ -971,6 +971,12 @@ class CalculationService {
         final double adj = (bdMap['daily_salary_adjustments'] as num?)?.toDouble() ??
             (payroll['daily_salary_adjustments'] as num?)?.toDouble() ??
             0.0;
+        final double curGross = (bdMap['current_period_gross_salary'] as num?)?.toDouble() ??
+            (bw + ha + adj + jobworkSal);
+        final double prevBal = (bdMap['previous_balance'] as num?)?.toDouble() ?? 0.0;
+        if (bdMap['current_period_gross_salary'] != null) {
+          return double.parse((curGross + prevBal).toStringAsFixed(2));
+        }
         final double oa = (bdMap['other_allowances'] as num?)?.toDouble() ??
             ((payroll['allowances'] as num?)?.toDouble() ?? jobworkSal);
         return double.parse((bw + ha + adj + oa).toStringAsFixed(2));
@@ -978,6 +984,10 @@ class CalculationService {
       if (attIncl) return double.parse((gross + savedPerm).toStringAsFixed(2));
       return gross;
     }();
+    final double prevBalance = (bdMap['previous_balance'] as num?)?.toDouble() ??
+        (((payroll['allowances'] as num?)?.toDouble() ?? jobworkSal) - jobworkSal);
+    final double curPeriodGross = (bdMap['current_period_gross_salary'] as num?)?.toDouble() ??
+        double.parse((preDedGross - prevBalance).toStringAsFixed(2));
     final double preDedAtt = () {
       if (!attIncl) return attendanceSal;
       if (bdMap['base_wage'] != null) {
@@ -1025,6 +1035,8 @@ class CalculationService {
     return <String, dynamic>{
       'att_incl': attIncl,
       'pre_deduction_gross': preDedGross,
+      'current_period_gross_salary': curPeriodGross,
+      'previous_balance': prevBalance,
       'pre_deduction_attendance': preDedAtt,
       'raw_permission_deduction': rawPermBase,
       'saved_permission_deduction': savedPerm,

@@ -17,6 +17,7 @@ import '../widgets/governance_badge.dart';
 import '../services/governance_service.dart';
 import '../widgets/request_edit_delete_dialog.dart';
 import '../widgets/remark_display.dart';
+import '../widgets/payment_splits_editor.dart';
 
 class HrEmployeesScreen extends StatelessWidget {
   final int initialTabIndex;
@@ -4331,6 +4332,19 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
                                     Text(emp['employee_name'] ?? '', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16)),
                                     const SizedBox(height: 4),
                                     Text(emp['designation'] ?? '', style: TextStyle(fontSize: 13, color: Colors.grey[600])),
+                                    Builder(builder: (_) {
+                                      final disp = CalculationService.resolvePayrollDisplayTotals(emp);
+                                      final double prevBalRow = (disp['previous_balance'] as num?)?.toDouble() ?? 0.0;
+                                      final double curGrossRow = (disp['current_period_gross_salary'] as num?)?.toDouble() ?? 0.0;
+                                      if (prevBalRow.abs() <= 0.01) return const SizedBox.shrink();
+                                      return Padding(
+                                        padding: const EdgeInsets.only(top: 3),
+                                        child: Text(
+                                          'Prev Due: ${FormatService.formatCurrency(prevBalRow)} + Current: ${FormatService.formatCurrency(curGrossRow)}',
+                                          style: TextStyle(fontSize: 11, color: Colors.deepOrange.shade800, fontWeight: FontWeight.w600),
+                                        ),
+                                      );
+                                    }),
                                     if (((emp['payment_date'] ?? emp['ledger_payment_date'] ?? emp['wr_payment_date'])?.toString().trim() ?? '').isNotEmpty) ...[
                                       const SizedBox(height: 2),
                                       Text(
@@ -4433,6 +4447,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
   List<Map<String, dynamic>> _paymentAccountOptions = [];
   int? _selectedPaymentAccountId;
   String? _selectedPaymentAccountName;
+  final List<PaymentSplitEntry> _paymentSplitEntries = [];
 
   late TextEditingController _deductionCtrl;
   late TextEditingController _permDedCtrl;
@@ -4544,6 +4559,9 @@ class _PayslipScreenState extends State<PayslipScreen> {
 
   @override
   void dispose() {
+    for (final s in _paymentSplitEntries) {
+      s.dispose();
+    }
     _deductionCtrl.dispose();
     _permDedCtrl.dispose();
     _netSalaryCtrl.dispose();
@@ -4711,6 +4729,42 @@ class _PayslipScreenState extends State<PayslipScreen> {
     }
 
     if (!mounted) return;
+    final rawBdCur = _bdMap();
+    final savedSplitsRaw = rawBdCur['payment_splits'];
+    for (final old in _paymentSplitEntries) {
+      old.dispose();
+    }
+    _paymentSplitEntries.clear();
+    if (savedSplitsRaw is List && savedSplitsRaw.isNotEmpty) {
+      for (final s in savedSplitsRaw) {
+        if (s is! Map) continue;
+        final aid = (s['payment_account_id'] as num?)?.toInt();
+        final aname = s['payment_account']?.toString();
+        final amode = s['payment_mode']?.toString();
+        final aamt = (s['amount'] as num?)?.toDouble() ?? 0.0;
+        _paymentSplitEntries.add(
+          PaymentSplitEntry(
+            paymentAccountId: aid,
+            paymentAccountName: aname,
+            paymentMode: amode,
+            initialAmount: aamt > 0 ? aamt.toStringAsFixed(2) : '',
+            initialReference: (s['reference_no'] ?? '').toString(),
+          ),
+        );
+      }
+    }
+    if (_paymentSplitEntries.isEmpty) {
+      final double initPaid = double.tryParse(_paidCtrl.text.trim()) ?? 0.0;
+      _paymentSplitEntries.add(
+        PaymentSplitEntry(
+          paymentAccountId: chosenId,
+          paymentAccountName: chosenName,
+          paymentMode: 'Bank',
+          initialAmount: initPaid > 0 ? initPaid.toStringAsFixed(2) : '',
+        ),
+      );
+    }
+
     setState(() {
       _details = details;
       _permissionEntries = permEntries;
@@ -4749,12 +4803,19 @@ class _PayslipScreenState extends State<PayslipScreen> {
 
   Future<void> _handlePaid() async {
     final deduction = double.tryParse(_deductionCtrl.text.trim().isEmpty ? '0' : _deductionCtrl.text.trim());
-    final paid = double.tryParse(_paidCtrl.text.trim().isEmpty ? '0' : _paidCtrl.text.trim());
-    if (deduction == null || deduction < 0 || paid == null || paid < 0) {
+    final double paidInput = double.tryParse(_paidCtrl.text.trim().isEmpty ? '0' : _paidCtrl.text.trim()) ?? 0.0;
+    final double splitSum = PaymentSplitsHelper.totalAmount(_paymentSplitEntries);
+    final double paid = _paymentSplitEntries.length > 1
+        ? splitSum
+        : (paidInput > 0 ? paidInput : splitSum);
+    if (deduction == null || deduction < 0 || paid < 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Please enter valid non-negative payment and deduction amounts.'), backgroundColor: Colors.red),
       );
       return;
+    }
+    if (_paymentSplitEntries.length == 1 && _paymentSplitEntries.first.amount <= 0 && paid > 0) {
+      _paymentSplitEntries.first.amountCtrl.text = paid.toStringAsFixed(2);
     }
 
     final rawNetText = _netSalaryCtrl.text.trim();
@@ -4766,19 +4827,27 @@ class _PayslipScreenState extends State<PayslipScreen> {
       return;
     }
 
-    if (paid > 0 && (_paymentAccountOptions.isEmpty || _selectedPaymentAccountId == null)) {
+    if (paid > 0 && _paymentAccountOptions.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            _paymentAccountOptions.isEmpty
-                ? 'No active Payment Account is configured in Settings & Config → Finance → Payment Accounts.'
-                : 'Please select an active Payment Account before recording payment.',
-          ),
+        const SnackBar(
+          content: Text('No active Payment Account is configured in Settings & Config → Finance → Payment Accounts.'),
           backgroundColor: Colors.red,
         ),
       );
       return;
     }
+    if (paid > 0) {
+      final splitErr = PaymentSplitsHelper.validate(_paymentSplitEntries, expectedTotal: paid);
+      if (splitErr != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(splitErr), backgroundColor: Colors.red),
+        );
+        return;
+      }
+    }
+
+    final splitsPayload = paid > 0 ? PaymentSplitsHelper.toPayloadList(_paymentSplitEntries) : null;
+    final primarySplit = (splitsPayload != null && splitsPayload.isNotEmpty) ? splitsPayload.first : null;
 
     setState(() => _isLoading = true);
     final api = Provider.of<ApiService>(context, listen: false);
@@ -4795,8 +4864,9 @@ class _PayslipScreenState extends State<PayslipScreen> {
         deduction,
         paid,
         date,
-        paymentAccount: _selectedPaymentAccountName,
-        accountId: _selectedPaymentAccountId,
+        paymentAccount: (primarySplit?['payment_account'] ?? _selectedPaymentAccountName)?.toString(),
+        accountId: (primarySplit?['payment_account_id'] as int?) ?? _selectedPaymentAccountId,
+        paymentSplits: splitsPayload,
         forcePaidWhenZeroBalance: isSettledToZero,
         remarks: _remarkCtrl.text.trim(),
         netSalary: netSalary,
@@ -4959,13 +5029,77 @@ class _PayslipScreenState extends State<PayslipScreen> {
                         if (holWorkedDays > 0 || holAddPay > 0)
                           _payslipRow('Holiday Bonus ($holWorkedDays d)', holAddPay, Colors.amber.shade900),
                         _payslipRow('Other Allowances (Job Work)', jobworkSalary, Colors.black87),
-                        if (widget.payroll['allowances'] != null && (widget.payroll['allowances'] as num).toDouble() - jobworkSalary > 0)
-                          _payslipRow('Previous Balance Due', (widget.payroll['allowances'] as num).toDouble() - jobworkSalary, Colors.green.shade700, bold: true),
+                        if (((bdMap['previous_balance'] as num?)?.toDouble() ??
+                                (((widget.payroll['allowances'] as num?)?.toDouble() ?? 0.0) - jobworkSalary))
+                            .abs() > 0.01)
+                          _payslipRow(
+                            'Previous Balance Carried Forward',
+                            (bdMap['previous_balance'] as num?)?.toDouble() ??
+                                (((widget.payroll['allowances'] as num?)?.toDouble() ?? 0.0) - jobworkSalary),
+                            Colors.deepOrange.shade800,
+                            bold: true,
+                          ),
                         const Divider(height: 16),
-                        _payslipRow('Gross Salary', preDeductionGrossSalary, Colors.blue.shade800, bold: true, fontSize: 16),
+                        _payslipRow(
+                          'Current Period Gross Salary',
+                          (bdMap['current_period_gross_salary'] as num?)?.toDouble() ??
+                              (preDeductionGrossSalary -
+                                  ((bdMap['previous_balance'] as num?)?.toDouble() ??
+                                      (((widget.payroll['allowances'] as num?)?.toDouble() ?? 0.0) - jobworkSalary))),
+                          Colors.blue.shade700,
+                          bold: true,
+                        ),
+                        _payslipRow('Total Gross (Current + Prev Due)', preDeductionGrossSalary, Colors.blue.shade800, bold: true, fontSize: 16),
                       ],
                     ),
                   ),
+                  if (((bdMap['previous_balance'] as num?)?.toDouble() ??
+                              (((widget.payroll['allowances'] as num?)?.toDouble() ?? 0.0) - jobworkSalary))
+                          .abs() >
+                      0.01) ...[
+                    const SizedBox(height: 10),
+                    Builder(builder: (_) {
+                      final double prevDue = (bdMap['previous_balance'] as num?)?.toDouble() ??
+                          (((widget.payroll['allowances'] as num?)?.toDouble() ?? 0.0) - jobworkSalary);
+                      final double prevPaidAlloc = prevDue > 0 ? currentPaid.clamp(0.0, prevDue) : 0.0;
+                      final double remPrevDue = prevDue > 0
+                          ? double.parse((prevDue - prevPaidAlloc).toStringAsFixed(2))
+                          : prevDue;
+                      final List carriedFrom = (bdMap['carried_from_payrolls'] is List)
+                          ? (bdMap['carried_from_payrolls'] as List)
+                          : const [];
+                      return Container(
+                        key: const Key('payslip_previous_balance_banner'),
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.shade50,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: Colors.amber.shade300),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Previous Period Balance Carried Forward',
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: Colors.amber.shade900),
+                            ),
+                            if (carriedFrom.isNotEmpty)
+                              Text(
+                                'From: ${carriedFrom.whereType<Map>().map((c) => '${c['from_date']} to ${c['to_date']} (${FormatService.formatCurrency((c['balance'] as num?)?.toDouble() ?? 0)})').join(', ')}',
+                                style: TextStyle(fontSize: 11.5, color: Colors.grey.shade800),
+                              ),
+                            const SizedBox(height: 4),
+                            _payslipRow('Previous Outstanding Balance', prevDue, Colors.deepOrange.shade800, bold: true),
+                            if (currentPaid > 0 && prevDue > 0) ...[
+                              _payslipRow('Applied to Previous Balance', -prevPaidAlloc, Colors.green.shade700),
+                              _payslipRow('Remaining Previous Balance', remPrevDue, remPrevDue > 0 ? Colors.red.shade700 : Colors.green.shade700, bold: true),
+                            ],
+                          ],
+                        ),
+                      );
+                    }),
+                  ],
                   const SizedBox(height: 14),
 
                   // 2. Permission Deduction Salary & Detailed Breakdown
@@ -5341,7 +5475,18 @@ class _PayslipScreenState extends State<PayslipScreen> {
                         if (widget.payroll['status'] == 'Paid') ...[
                           _payslipRow('Payment Date', 0, Colors.grey.shade700, customValue: FormatService.formatDate(_paymentDate)),
                           _payslipRow('Payment Paid', double.tryParse(_paidCtrl.text) ?? 0, Colors.blue.shade700),
-                          _payslipRow('Payment Account', 0, Colors.grey.shade700, customValue: paidAccountDisplay),
+                          if (bdMap['payment_splits'] is List && (bdMap['payment_splits'] as List).length > 1) ...[
+                            const SizedBox(height: 4),
+                            const Text('Payment Breakdown:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                            ...(bdMap['payment_splits'] as List).whereType<Map>().map(
+                                  (sp) => _payslipRow(
+                                    '  • ${sp['payment_account'] ?? ''} (${sp['payment_mode'] ?? 'Bank'})',
+                                    (sp['amount'] as num?)?.toDouble() ?? 0.0,
+                                    Colors.blueGrey.shade800,
+                                  ),
+                                ),
+                          ] else
+                            _payslipRow('Payment Account', 0, Colors.grey.shade700, customValue: paidAccountDisplay),
                         ] else ...[
                     InkWell(
                       key: const Key('payslip_payment_date_field'),
@@ -5369,6 +5514,24 @@ class _PayslipScreenState extends State<PayslipScreen> {
                       ),
                     ),
                     const SizedBox(height: 12),
+                    TextField(
+                      key: const Key('payslip_payment_paid_field'),
+                      controller: _paidCtrl,
+                      decoration: InputDecoration(
+                        labelText: 'Payment Paid (Total)',
+                        border: const OutlineInputBorder(),
+                        prefixText: '${FormatService.currencySymbol} ',
+                      ),
+                      keyboardType: TextInputType.number,
+                      onChanged: (v) {
+                        final parsed = double.tryParse(v.trim()) ?? 0.0;
+                        if (_paymentSplitEntries.length == 1) {
+                          _paymentSplitEntries.first.amountCtrl.text = parsed > 0 ? parsed.toStringAsFixed(2) : '';
+                        }
+                        setState(() {});
+                      },
+                    ),
+                    const SizedBox(height: 12),
                     if (_paymentAccountOptions.isEmpty)
                       Container(
                         width: double.infinity,
@@ -5384,41 +5547,49 @@ class _PayslipScreenState extends State<PayslipScreen> {
                         ),
                       )
                     else
-                      DropdownButtonFormField<int>(
-                        value: hasMatchingDropdownId ? _selectedPaymentAccountId : null,
-                        hint: const Text('Select Payment Account'),
-                        decoration: const InputDecoration(
-                          labelText: 'Payment Account',
-                          border: OutlineInputBorder(),
-                        ),
-                        items: _paymentAccountOptions.map((acc) {
-                          final accId = int.tryParse(acc['id'].toString());
-                          return DropdownMenuItem<int>(
-                            value: accId,
-                            child: Text(_formatAccountLabel(acc)),
-                          );
-                        }).toList(),
-                        onChanged: (val) {
+                      PaymentSplitsEditor(
+                        keyPrefix: 'payslip_splits',
+                        entries: _paymentSplitEntries,
+                        accounts: _paymentAccountOptions,
+                        expectedTotal: (double.tryParse(_paidCtrl.text.trim()) ?? 0.0) > 0
+                            ? double.tryParse(_paidCtrl.text.trim())
+                            : null,
+                        showPaymentMode: false,
+                        title: 'Payment Account(s) & Split Amounts',
+                        onChanged: () {
+                          final tot = PaymentSplitsHelper.totalAmount(_paymentSplitEntries);
+                          if (_paymentSplitEntries.length > 1 || (tot > 0 && _paidCtrl.text.trim().isEmpty)) {
+                            _paidCtrl.text = tot > 0 ? tot.toStringAsFixed(2) : '';
+                          }
+                          if (_paymentSplitEntries.isNotEmpty) {
+                            _selectedPaymentAccountId = _paymentSplitEntries.first.paymentAccountId;
+                            _selectedPaymentAccountName = _paymentSplitEntries.first.paymentAccountName;
+                          }
+                          setState(() {});
+                        },
+                        onAddRow: () {
                           setState(() {
-                            _selectedPaymentAccountId = val;
-                            final found = _paymentAccountOptions.where(
-                              (a) => int.tryParse(a['id'].toString()) == val,
+                            final def = TransactionService.findExplicitDefaultAccount(_paymentAccountOptions) ??
+                                (_paymentAccountOptions.isNotEmpty ? _paymentAccountOptions.first : <String, dynamic>{});
+                            _paymentSplitEntries.add(
+                              PaymentSplitEntry(
+                                paymentAccountId: int.tryParse(def['id']?.toString() ?? ''),
+                                paymentAccountName: def['name']?.toString(),
+                                paymentMode: 'Bank',
+                              ),
                             );
-                            _selectedPaymentAccountName = found.isNotEmpty ? found.first['name']?.toString() : null;
+                          });
+                        },
+                        onRemoveRow: (idx) {
+                          setState(() {
+                            _paymentSplitEntries.removeAt(idx).dispose();
+                            if (_paymentSplitEntries.length > 1) {
+                              final tot = PaymentSplitsHelper.totalAmount(_paymentSplitEntries);
+                              _paidCtrl.text = tot > 0 ? tot.toStringAsFixed(2) : '';
+                            }
                           });
                         },
                       ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: _paidCtrl,
-                      decoration: InputDecoration(
-                        labelText: 'Payment Paid',
-                        border: const OutlineInputBorder(),
-                        prefixText: '${FormatService.currencySymbol} ',
-                      ),
-                      keyboardType: TextInputType.number,
-                      onChanged: (v) => setState(() {}),
-                    ),
                     const SizedBox(height: 12),
                     TextField(
                       controller: _remarkCtrl,

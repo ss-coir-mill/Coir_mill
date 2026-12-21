@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Header
+from fastapi import APIRouter, Body, Depends, HTTPException, Header
 from pydantic import BaseModel
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
@@ -506,14 +506,374 @@ class IntercompanyTransferRequest(BaseModel):
     target_company_id: int
     source_account_id: Optional[int] = None
     source_account_name: Optional[str] = None
+    source_splits: Optional[list[dict]] = None
     target_account_id: Optional[int] = None
     target_account_name: Optional[str] = None
-    amount: float
+    amount: Optional[float] = None
     txn_date: Optional[str] = None
     payment_mode: Optional[str] = None
     reference: Optional[str] = None
     notes: Optional[str] = None
     offline_id: Optional[str] = None
+
+
+@router.post("/multi-transactions")
+def create_multi_split_ledger_transaction(
+    payload: dict = Body(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("ledger", "create")),
+    db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
+    x_idempotency_key: Optional[str] = Header(None),
+):
+    """Creates a Daily Ledger entry (single or multi-account splits) atomically under one shared source_record_id."""
+    cached = IdempotencyGuard.check_or_reserve(
+        x_idempotency_key, current_user.id, payload, tenant_id=company_id
+    )
+    if cached:
+        return cached[1]
+
+    from services.financial_period_service import ensure_period_open_for_date
+    from services.multi_payment_service import (
+        build_split_detail_json,
+        normalize_and_validate_payment_splits,
+        serialize_splits_public,
+    )
+
+    txn_date = str(payload.get("txn_date") or datetime.utcnow().strftime("%Y-%m-%d")).strip()[:10]
+    ensure_period_open_for_date(db, company_id, txn_date, action_label="post multi-account ledger transaction")
+
+    txn_type = str(payload.get("txn_type") or "Debit").strip()
+    if txn_type not in ("Debit", "Credit"):
+        raise HTTPException(status_code=400, detail="txn_type must be 'Debit' or 'Credit'.")
+
+    raw_splits = payload.get("payment_splits")
+    amount_val = payload.get("amount")
+    if (amount_val is None or float(amount_val or 0.0) <= 0) and isinstance(raw_splits, list) and raw_splits:
+        total_amt = round(sum(float(s.get("amount") or 0.0) for s in raw_splits if isinstance(s, dict)), 2)
+    else:
+        total_amt = round(float(amount_val or 0.0), 2)
+    if total_amt <= 0:
+        raise HTTPException(status_code=400, detail="Total transaction amount must be greater than zero.")
+
+    normalized_splits = normalize_and_validate_payment_splits(
+        db,
+        company_id,
+        expected_total=total_amt,
+        payment_splits=raw_splits if isinstance(raw_splits, list) and raw_splits else None,
+        fallback_account_id=payload.get("account_id") if payload.get("account_id") is not None else payload.get("payment_account_id"),
+        fallback_account_name=payload.get("payment_account"),
+        fallback_payment_mode=payload.get("subcategory") or payload.get("payment_mode") or "Cash",
+        fallback_reference_no=payload.get("reference"),
+    )
+    LockManager.acquire_level4_accounts_sorted(
+        db, models.Account, [s["payment_account_id"] for s in normalized_splits]
+    )
+
+    src_mod = str(payload.get("source_module") or "GENERAL").strip() or "GENERAL"
+    src_sec = str(payload.get("source_section") or "GENERAL_TRANSACTION").strip() or "GENERAL_TRANSACTION"
+    src_txn_type = str(payload.get("source_transaction_type") or txn_type).strip() or txn_type
+    module_name = str(payload.get("module") or "General").strip() or "General"
+    category = str(payload.get("category") or "General").strip() or "General"
+    detail_txt = str(payload.get("detail") or "").strip()
+    description = str(payload.get("description") or detail_txt or category).strip()
+    remarks = str(payload.get("remarks") or "").strip() or None
+    ref_base = str(payload.get("reference") or "").strip() or None
+
+    rec_id = payload.get("source_record_id")
+    if rec_id is not None:
+        rec_id = int(rec_id)
+    else:
+        rec_id = int(uuid.uuid4().int % 2000000000) or 1
+
+    now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    split_group = f"{src_mod}_{rec_id}"
+    created_rows: list[models.Transaction] = []
+    affected_accounts = set()
+
+    for idx, sp in enumerate(normalized_splits):
+        affected_accounts.add(sp["payment_account"])
+        desc_i = (
+            f"{description} [{idx + 1}/{len(normalized_splits)}: {sp['payment_account']}]"
+            if len(normalized_splits) > 1
+            else description
+        )
+        det_json = build_split_detail_json(
+            normalized_splits,
+            base_detail={"particulars": detail_txt, "note": detail_txt} if detail_txt else None,
+            split_group=split_group,
+            split_index=idx,
+        )
+        off_id = f"{src_mod}_{rec_id}_{src_txn_type}" if len(normalized_splits) == 1 else f"{src_mod}_{rec_id}_{src_txn_type}_SPLIT_{idx}"
+        tx = models.Transaction(
+            company_id=company_id,
+            offline_id=off_id,
+            txn_date=txn_date,
+            txn_type=txn_type,
+            module=module_name,
+            category=category,
+            subcategory=sp["payment_mode"],
+            detail=det_json,
+            amount=sp["amount"],
+            payment_account=sp["payment_account"],
+            related_record_id=rec_id,
+            reference=sp.get("reference_no") or ref_base,
+            description=desc_i,
+            remarks=remarks,
+            source_module=src_mod,
+            source_section=src_sec,
+            source_record_id=rec_id,
+            source_transaction_type=src_txn_type,
+            created_at=now_str,
+            updated_at=now_str,
+        )
+        db.add(tx)
+        created_rows.append(tx)
+
+    db.flush()
+    for acc_nm in affected_accounts:
+        recalculate_account_balance(db, company_id, acc_nm, reg_db=reg_db)
+
+    for tx in created_rows:
+        GovernanceAuditHook.record_audit(
+            db=db,
+            actor=current_user,
+            action="CREATE",
+            entity_type="transactions",
+            entity_id=tx.id,
+            company_id=company_id,
+            after_state={
+                "txn_date": txn_date,
+                "txn_type": txn_type,
+                "payment_account": tx.payment_account,
+                "amount": tx.amount,
+                "split_group": split_group,
+            },
+        )
+    db.commit()
+    for tx in created_rows:
+        db.refresh(tx)
+
+    res = {
+        "status": "success",
+        "source_module": src_mod,
+        "source_record_id": rec_id,
+        "total_amount": total_amt,
+        "payment_splits": serialize_splits_public(normalized_splits),
+        "transactions": [
+            {
+                "id": t.id,
+                "txn_date": t.txn_date,
+                "txn_type": t.txn_type,
+                "module": t.module,
+                "category": t.category,
+                "subcategory": t.subcategory,
+                "payment_account": t.payment_account,
+                "amount": t.amount,
+                "description": t.description,
+                "detail": t.detail,
+                "reference": t.reference,
+                "source_record_id": t.source_record_id,
+            }
+            for t in created_rows
+        ],
+    }
+    if x_idempotency_key:
+        IdempotencyGuard.record_completed(
+            x_idempotency_key, current_user.id, 200, res, tenant_id=company_id
+        )
+    return res
+
+
+@router.get("/multi-transactions/{source_record_id}")
+def get_multi_split_ledger_transaction(
+    source_record_id: int,
+    source_module: str = "GENERAL",
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("ledger", "read")),
+    db: Session = Depends(get_tenant_db),
+):
+    rows = db.query(models.Transaction).filter(
+        or_(models.Transaction.company_id == company_id, models.Transaction.company_id.is_(None)),
+        models.Transaction.source_module == source_module,
+        models.Transaction.source_record_id == source_record_id,
+    ).order_by(models.Transaction.id.asc()).all()
+    if not rows:
+        raise HTTPException(status_code=404, detail="Multi-payment transaction group not found.")
+    from services.multi_payment_service import extract_payment_splits_from_txns, parse_detail_dict
+    det0 = parse_detail_dict(rows[0].detail)
+    return {
+        "source_module": source_module,
+        "source_record_id": source_record_id,
+        "txn_date": rows[0].txn_date,
+        "txn_type": rows[0].txn_type,
+        "module": rows[0].module,
+        "category": rows[0].category,
+        "detail": det0.get("particulars") or det0.get("note") or rows[0].detail,
+        "description": rows[0].description,
+        "remarks": rows[0].remarks,
+        "total_amount": round(sum(float(r.amount or 0.0) for r in rows), 2),
+        "payment_splits": extract_payment_splits_from_txns(rows),
+    }
+
+
+@router.put("/multi-transactions/{source_record_id}")
+def update_multi_split_ledger_transaction(
+    source_record_id: int,
+    payload: dict = Body(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("ledger", "update", fallback="ledger.vouchers.edit")),
+    db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
+):
+    src_mod = str(payload.get("source_module") or "GENERAL").strip() or "GENERAL"
+    existing_txns = db.query(models.Transaction).filter(
+        or_(models.Transaction.company_id == company_id, models.Transaction.company_id.is_(None)),
+        models.Transaction.source_module == src_mod,
+        models.Transaction.source_record_id == source_record_id,
+    ).order_by(models.Transaction.id.asc()).all()
+    if not existing_txns:
+        raise HTTPException(status_code=404, detail="Transaction group not found.")
+
+    from services.financial_period_service import ensure_period_open_for_date
+    from services.multi_payment_service import (
+        build_split_detail_json,
+        normalize_and_validate_payment_splits,
+        serialize_splits_public,
+    )
+
+    for tx in existing_txns:
+        VerificationLockGuard.check_mutation_allowed(
+            db=db, current_user=current_user, entity_type="transactions", entity_id=tx.id
+        )
+        ensure_period_open_for_date(db, company_id, tx.txn_date, action_label="edit multi-account ledger transaction")
+
+    txn_date = str(payload.get("txn_date") or existing_txns[0].txn_date or datetime.utcnow().strftime("%Y-%m-%d")).strip()[:10]
+    ensure_period_open_for_date(db, company_id, txn_date, action_label="update multi-account ledger transaction")
+
+    raw_splits = payload.get("payment_splits")
+    amount_val = payload.get("amount")
+    if (amount_val is None or float(amount_val or 0.0) <= 0) and isinstance(raw_splits, list) and raw_splits:
+        total_amt = round(sum(float(s.get("amount") or 0.0) for s in raw_splits if isinstance(s, dict)), 2)
+    else:
+        total_amt = round(float(amount_val or sum(float(t.amount or 0.0) for t in existing_txns)), 2)
+
+    normalized_splits = normalize_and_validate_payment_splits(
+        db,
+        company_id,
+        expected_total=total_amt,
+        payment_splits=raw_splits if isinstance(raw_splits, list) and raw_splits else None,
+        fallback_account_id=payload.get("account_id") if payload.get("account_id") is not None else payload.get("payment_account_id"),
+        fallback_account_name=payload.get("payment_account") or existing_txns[0].payment_account,
+        fallback_payment_mode=payload.get("subcategory") or payload.get("payment_mode") or existing_txns[0].subcategory or "Cash",
+        fallback_reference_no=payload.get("reference") or existing_txns[0].reference,
+    )
+    LockManager.acquire_level4_accounts_sorted(
+        db, models.Account, [s["payment_account_id"] for s in normalized_splits]
+    )
+
+    txn_type = str(payload.get("txn_type") or existing_txns[0].txn_type or "Debit").strip()
+    module_name = str(payload.get("module") or existing_txns[0].module or "General").strip()
+    category = str(payload.get("category") or existing_txns[0].category or "General").strip()
+    detail_txt = str(payload.get("detail") or "").strip()
+    description = str(payload.get("description") or existing_txns[0].description or category).strip()
+    remarks = str(payload.get("remarks") if "remarks" in payload else (existing_txns[0].remarks or "")).strip() or None
+    src_txn_type = existing_txns[0].source_transaction_type or txn_type
+    now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    split_group = f"{src_mod}_{source_record_id}"
+
+    affected_accounts = {
+        (t.payment_account or "").strip() for t in existing_txns if (t.payment_account or "").strip()
+    }
+    for sp in normalized_splits:
+        affected_accounts.add(sp["payment_account"])
+
+    result_txns = []
+    for idx, sp in enumerate(normalized_splits):
+        desc_i = (
+            f"{description} [{idx + 1}/{len(normalized_splits)}: {sp['payment_account']}]"
+            if len(normalized_splits) > 1
+            else description
+        )
+        det_json = build_split_detail_json(
+            normalized_splits,
+            base_detail={"particulars": detail_txt, "note": detail_txt} if detail_txt else None,
+            split_group=split_group,
+            split_index=idx,
+        )
+        off_id = (
+            f"{src_mod}_{source_record_id}_{src_txn_type}"
+            if len(normalized_splits) == 1
+            else f"{src_mod}_{source_record_id}_{src_txn_type}_SPLIT_{idx}"
+        )
+        if idx < len(existing_txns):
+            tx = existing_txns[idx]
+            tx.offline_id = off_id
+            tx.txn_date = txn_date
+            tx.txn_type = txn_type
+            tx.module = module_name
+            tx.category = category
+            tx.subcategory = sp["payment_mode"]
+            tx.detail = det_json
+            tx.amount = sp["amount"]
+            tx.payment_account = sp["payment_account"]
+            tx.reference = sp.get("reference_no") or tx.reference
+            tx.description = desc_i
+            tx.remarks = remarks
+            tx.updated_at = now_str
+        else:
+            tx = models.Transaction(
+                company_id=company_id,
+                offline_id=off_id,
+                txn_date=txn_date,
+                txn_type=txn_type,
+                module=module_name,
+                category=category,
+                subcategory=sp["payment_mode"],
+                detail=det_json,
+                amount=sp["amount"],
+                payment_account=sp["payment_account"],
+                related_record_id=source_record_id,
+                reference=sp.get("reference_no"),
+                description=desc_i,
+                remarks=remarks,
+                source_module=src_mod,
+                source_section=existing_txns[0].source_section or "GENERAL_TRANSACTION",
+                source_record_id=source_record_id,
+                source_transaction_type=src_txn_type,
+                created_at=now_str,
+                updated_at=now_str,
+            )
+            db.add(tx)
+        result_txns.append(tx)
+
+    for stale in existing_txns[len(normalized_splits):]:
+        db.delete(stale)
+
+    db.flush()
+    for acc_nm in affected_accounts:
+        recalculate_account_balance(db, company_id, acc_nm, reg_db=reg_db)
+
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="UPDATE",
+        entity_type="transactions",
+        entity_id=result_txns[0].id,
+        company_id=company_id,
+        after_state={
+            "source_record_id": source_record_id,
+            "total_amount": total_amt,
+            "payment_splits": serialize_splits_public(normalized_splits),
+        },
+    )
+    db.commit()
+    return {
+        "status": "success",
+        "source_record_id": source_record_id,
+        "total_amount": total_amt,
+        "payment_splits": serialize_splits_public(normalized_splits),
+    }
 
 
 def _get_company_org_id(company: models.Company) -> Optional[int]:
@@ -771,21 +1131,32 @@ def create_intercompany_transfer(
                 detail="Cross-organization inter-company transfers are not permitted.",
             )
 
-    amount = round(float(payload.amount or 0.0), 2)
+    from services.multi_payment_service import (
+        build_split_detail_json,
+        normalize_and_validate_payment_splits,
+        serialize_splits_public,
+        summarize_split_accounts,
+    )
+
+    raw_src_splits = getattr(payload, "source_splits", None)
+    if (payload.amount is None or float(payload.amount or 0.0) <= 0) and raw_src_splits:
+        amount = round(sum(float(s.get("amount") or 0.0) for s in raw_src_splits if isinstance(s, dict)), 2)
+    else:
+        amount = round(float(payload.amount or 0.0), 2)
     if amount <= 0:
         raise HTTPException(status_code=400, detail="Transfer amount must be greater than zero.")
 
-    source_q = source_db.query(models.Account).filter(
-        models.Account.company_id == company.id,
-        or_(models.Account.active >= 1, models.Account.active.is_(None)),
+    source_splits = normalize_and_validate_payment_splits(
+        source_db,
+        company.id,
+        expected_total=amount,
+        payment_splits=raw_src_splits,
+        fallback_account_id=payload.source_account_id,
+        fallback_account_name=payload.source_account_name,
+        fallback_payment_mode=payload.payment_mode or "Bank Transfer",
+        fallback_reference_no=payload.reference,
     )
-    source_acc = None
-    if payload.source_account_id is not None:
-        source_acc = source_q.filter(models.Account.id == payload.source_account_id).first()
-    if source_acc is None and (payload.source_account_name or "").strip():
-        source_acc = source_q.filter(models.Account.name == payload.source_account_name.strip()).first()
-    if not source_acc:
-        raise HTTPException(status_code=404, detail="Source payment account not found or inactive.")
+    source_acc = source_splits[0]["account"]
 
     import main as app_main
     same_test_session = (
@@ -821,6 +1192,7 @@ def create_intercompany_transfer(
     suffix = f" ({' - '.join(suffix_parts)})" if suffix_parts else ""
 
     source_committed = False
+    src_txns = []
     src_txn = None
     tgt_txn = None
     try:
@@ -833,67 +1205,98 @@ def create_intercompany_transfer(
 
         from services.common_account_service import get_common_account_key
 
-        src_key = get_common_account_key(source_acc)
         tgt_key = get_common_account_key(target_acc)
-        if is_same_company and source_acc.id == target_acc.id:
-            raise HTTPException(
-                status_code=400,
-                detail="Source and receiver payment accounts cannot be the same.",
-            )
-        if src_key and tgt_key and src_key == tgt_key:
-            raise HTTPException(
-                status_code=400,
-                detail="Source and receiver refer to the same Common Organization Payment Account.",
-            )
+        for sp in source_splits:
+            s_acc = sp["account"]
+            s_key = get_common_account_key(s_acc)
+            if is_same_company and s_acc.id == target_acc.id:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Source and receiver payment accounts cannot be the same.",
+                )
+            if s_key and tgt_key and s_key == tgt_key:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Source and receiver refer to the same Common Organization Payment Account.",
+                )
 
+        src_acc_ids = [sp["payment_account_id"] for sp in source_splits]
         if same_physical_db:
-            LockManager.acquire_level4_accounts_sorted(source_db, models.Account, [source_acc.id, target_acc.id])
+            LockManager.acquire_level4_accounts_sorted(source_db, models.Account, src_acc_ids + [target_acc.id])
         else:
-            LockManager.acquire_level4_accounts_sorted(source_db, models.Account, [source_acc.id])
+            LockManager.acquire_level4_accounts_sorted(source_db, models.Account, src_acc_ids)
             LockManager.acquire_level4_accounts_sorted(target_db, models.Account, [target_acc.id])
 
         src_sub = f"{target_company.name} ({target_acc.name})" if is_same_company else target_company.name
-        tgt_sub = f"{company.name} ({source_acc.name})" if is_same_company else company.name
-        src_detail = notes_str or (
+        src_summary_names = summarize_split_accounts(source_splits)
+        tgt_sub = f"{company.name} ({src_summary_names})" if is_same_company else company.name
+        src_detail_note = notes_str or (
             f"Account transfer to {target_acc.name}" if is_same_company else f"Transfer to {target_company.name}"
         )
-        tgt_detail = notes_str or (
-            f"Account transfer from {source_acc.name}" if is_same_company else f"Transfer from {company.name}"
+        tgt_detail_note = notes_str or (
+            f"Account transfer from {src_summary_names}" if is_same_company else f"Transfer from {company.name}"
         )
-        src_desc = (
-            f"Transfer to {target_acc.name}{suffix}"
-            if is_same_company
-            else f"Transfer to {target_company.name}{suffix}"
-        )
+
+        for idx, sp in enumerate(source_splits):
+            s_acc = sp["account"]
+            s_desc = (
+                f"Transfer to {target_acc.name}{suffix}"
+                if is_same_company
+                else f"Transfer to {target_company.name}{suffix}"
+            )
+            if len(source_splits) > 1:
+                s_desc = f"{s_desc} [{idx + 1}/{len(source_splits)}: {s_acc.name}]"
+            s_det = (
+                build_split_detail_json(
+                    source_splits,
+                    base_detail={"note": src_detail_note, "transfer_ref": transfer_code},
+                    split_group=transfer_code,
+                    split_index=idx,
+                )
+                if len(source_splits) > 1
+                else src_detail_note
+            )
+            tx = models.Transaction(
+                company_id=company.id,
+                offline_id=f"{transfer_code}-OUT" if len(source_splits) == 1 else f"{transfer_code}-OUT-{idx}",
+                txn_date=txn_date,
+                txn_type="Debit",
+                module="Inter-Company Transfer",
+                category="Transfer Out",
+                subcategory=src_sub,
+                detail=s_det,
+                amount=sp["amount"],
+                payment_account=s_acc.name,
+                reference=transfer_code,
+                description=s_desc,
+                source_module="INTERCOMPANY_TRANSFER",
+                source_section="INTERCOMPANY_OUT",
+                source_transaction_type="TRANSFER_OUT",
+                created_at=now_str,
+                updated_at=now_str,
+            )
+            source_db.add(tx)
+            src_txns.append(tx)
+        source_db.flush()
+        for tx in src_txns:
+            tx.source_record_id = tx.id
+        src_txn = src_txns[0]
+
         tgt_desc = (
-            f"Transfer from {source_acc.name}{suffix}"
+            f"Transfer from {src_summary_names}{suffix}"
             if is_same_company
             else f"Transfer from {company.name}{suffix}"
         )
-
-        src_txn = models.Transaction(
-            company_id=company.id,
-            offline_id=f"{transfer_code}-OUT",
-            txn_date=txn_date,
-            txn_type="Debit",
-            module="Inter-Company Transfer",
-            category="Transfer Out",
-            subcategory=src_sub,
-            detail=src_detail,
-            amount=amount,
-            payment_account=source_acc.name,
-            reference=transfer_code,
-            description=src_desc,
-            source_module="INTERCOMPANY_TRANSFER",
-            source_section="INTERCOMPANY_OUT",
-            source_transaction_type="TRANSFER_OUT",
-            created_at=now_str,
-            updated_at=now_str,
+        tgt_det = (
+            build_split_detail_json(
+                source_splits if is_same_company else [{"payment_account": company.name, "amount": amount}],
+                base_detail={"note": tgt_detail_note, "transfer_ref": transfer_code},
+                split_group=transfer_code,
+                split_index=0,
+            )
+            if len(source_splits) > 1 and is_same_company
+            else tgt_detail_note
         )
-        source_db.add(src_txn)
-        source_db.flush()
-        src_txn.source_record_id = src_txn.id
-
         tgt_txn = models.Transaction(
             company_id=target_company.id,
             offline_id=f"{transfer_code}-IN",
@@ -902,7 +1305,7 @@ def create_intercompany_transfer(
             module="Inter-Company Transfer",
             category="Transfer In",
             subcategory=tgt_sub,
-            detail=tgt_detail,
+            detail=tgt_det,
             amount=amount,
             payment_account=target_acc.name,
             reference=transfer_code,
@@ -917,31 +1320,37 @@ def create_intercompany_transfer(
         target_db.add(tgt_txn)
         target_db.flush()
         tgt_txn.source_record_id = tgt_txn.id
-        src_txn.related_record_id = tgt_txn.id
+        for tx in src_txns:
+            tx.related_record_id = tgt_txn.id
 
-        recalculate_account_balance(source_db, company.id, source_acc.name, source_acc.id, reg_db=reg_db)
+        for sp in source_splits:
+            s_acc = sp["account"]
+            recalculate_account_balance(source_db, company.id, s_acc.name, s_acc.id, reg_db=reg_db)
         recalculate_account_balance(target_db, target_company.id, target_acc.name, target_acc.id, reg_db=reg_db)
 
-        GovernanceAuditHook.record_audit(
-            db=source_db,
-            actor=current_user,
-            action="INTERCOMPANY_TRANSFER_OUT",
-            entity_type="transactions",
-            entity_id=src_txn.id,
-            company_id=company.id,
-            organisation_id=source_org_id,
-            after_state={
-                "transfer_ref": transfer_code,
-                "is_same_company": is_same_company,
-                "source_company_id": company.id,
-                "source_account": source_acc.name,
-                "target_company_id": target_company.id,
-                "target_company_name": target_company.name,
-                "target_account": target_acc.name,
-                "amount": amount,
-                "txn_date": txn_date,
-            },
-        )
+        for tx in src_txns:
+            GovernanceAuditHook.record_audit(
+                db=source_db,
+                actor=current_user,
+                action="INTERCOMPANY_TRANSFER_OUT",
+                entity_type="transactions",
+                entity_id=tx.id,
+                company_id=company.id,
+                organisation_id=source_org_id,
+                after_state={
+                    "transfer_ref": transfer_code,
+                    "is_same_company": is_same_company,
+                    "source_company_id": company.id,
+                    "source_account": tx.payment_account,
+                    "source_splits": serialize_splits_public(source_splits),
+                    "target_company_id": target_company.id,
+                    "target_company_name": target_company.name,
+                    "target_account": target_acc.name,
+                    "amount": tx.amount,
+                    "total_amount": amount,
+                    "txn_date": txn_date,
+                },
+            )
         GovernanceAuditHook.record_audit(
             db=target_db,
             actor=current_user,
@@ -980,9 +1389,11 @@ def create_intercompany_transfer(
             "source_company_id": company.id,
             "source_company_name": company.name,
             "source_account_id": source_acc.id,
-            "source_account_name": source_acc.name,
+            "source_account_name": summarize_split_accounts(source_splits),
+            "source_splits": serialize_splits_public(source_splits),
             "source_new_balance": round(float(source_acc.current_balance or 0.0), 2),
             "source_transaction_id": src_txn.id,
+            "source_transaction_ids": [t.id for t in src_txns],
             "target_company_id": target_company.id,
             "target_company_name": target_company.name,
             "target_account_id": target_acc.id,
@@ -1010,14 +1421,17 @@ def create_intercompany_transfer(
         IdempotencyGuard.record_failed(x_idempotency_key, current_user.id, tenant_id=company.id)
         if not same_physical_db:
             target_db.rollback()
-        if source_committed and src_txn is not None:
+        if source_committed and src_txns:
             try:
-                CompensationTx = source_db.query(models.Transaction).filter(models.Transaction.id == src_txn.id).first()
-                if CompensationTx:
-                    source_db.delete(CompensationTx)
-                    source_db.flush()
-                    recalculate_account_balance(source_db, company.id, source_acc.name, source_acc.id, reg_db=reg_db)
-                    source_db.commit()
+                for tx in src_txns:
+                    comp_tx = source_db.query(models.Transaction).filter(models.Transaction.id == tx.id).first()
+                    if comp_tx:
+                        source_db.delete(comp_tx)
+                source_db.flush()
+                for sp in source_splits:
+                    s_acc = sp["account"]
+                    recalculate_account_balance(source_db, company.id, s_acc.name, s_acc.id, reg_db=reg_db)
+                source_db.commit()
             except Exception:
                 source_db.rollback()
         else:

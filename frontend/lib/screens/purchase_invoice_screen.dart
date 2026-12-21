@@ -13,6 +13,7 @@ import '../services/transaction_service.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
 import '../widgets/invoice_payment_dialog.dart';
 import '../widgets/party_balance_summary_card.dart';
+import '../widgets/payment_splits_editor.dart';
 import '../widgets/read_only_field_display.dart';
 
 class _PurchaseInvoiceItemDraft {
@@ -198,6 +199,56 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
   List<dynamic> _paymentModes = [];
   String? _selectedPaymentAccount;
   String? _selectedPaymentMode;
+  bool _useMultiSplits = false;
+  final List<PaymentSplitEntry> _paymentSplitEntries = [];
+
+  List<Map<String, dynamic>> _accountMapsForSplits() {
+    return _paymentAccounts
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+  }
+
+  List<String> _modeNamesForSplits() {
+    final names = <String>[];
+    for (final m in _paymentModes) {
+      final n = m['name']?.toString().trim() ?? '';
+      if (n.isNotEmpty && !names.contains(n)) names.add(n);
+    }
+    if (names.isEmpty) {
+      names.addAll(['Cash', 'UPI', 'Bank Transfer', 'NEFT', 'RTGS', 'IMPS', 'Cheque', 'Other']);
+    }
+    return names;
+  }
+
+  void _togglePurchaseMultiSplits() {
+    setState(() {
+      if (_useMultiSplits) {
+        _useMultiSplits = false;
+        return;
+      }
+      _useMultiSplits = true;
+      if (_paymentSplitEntries.isEmpty) {
+        final existingAcc = _accountMapsForSplits().cast<Map<String, dynamic>?>().firstWhere(
+              (a) => (a?['name'] ?? '').toString().trim().toLowerCase() ==
+                  (_selectedPaymentAccount ?? '').trim().toLowerCase(),
+              orElse: () => null,
+            );
+        final curPaid = double.tryParse(_paidAmountCtrl.text.trim()) ?? 0.0;
+        _paymentSplitEntries.add(
+          PaymentSplitEntry(
+            paymentAccountId: existingAcc?['id'] is num
+                ? (existingAcc!['id'] as num).toInt()
+                : int.tryParse(existingAcc?['id']?.toString() ?? ''),
+            paymentAccountName: existingAcc?['name']?.toString() ?? _selectedPaymentAccount,
+            initialAmount: curPaid > 0 ? curPaid.toStringAsFixed(2) : '',
+            paymentMode: _selectedPaymentMode ?? 'Cash',
+            initialReference: _refNoCtrl.text.trim(),
+          ),
+        );
+      }
+    });
+  }
 
   // H. Remarks & Vendor Bank Details
   final _remarksCtrl = TextEditingController();
@@ -1150,7 +1201,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
         });
         return;
       }
-      if (paidAmt > 0 && (_selectedPaymentAccount == null || _selectedPaymentAccount!.trim().isEmpty)) {
+      if (paidAmt > 0 && !_useMultiSplits && (_selectedPaymentAccount == null || _selectedPaymentAccount!.trim().isEmpty)) {
         setState(() {
           _saving = false;
           _errorMessage = 'Please select a Payment Account when Paid Amount is greater than 0.';
@@ -1163,6 +1214,23 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
       final double openingRem = _currentVendorOpeningRemaining();
       final bool splitOpeningPayment =
           widget.editInvoiceId == null && _includeOpeningInPayment && openingRem > 0.005 && (paidAmt > 0 || discAmt > 0);
+      final bool useMultiSplitPay =
+          widget.editInvoiceId == null && _useMultiSplits && paidAmt > 0;
+      if (useMultiSplitPay) {
+        final splitErr = PaymentSplitsHelper.validate(
+          _paymentSplitEntries,
+          expectedTotal: paidAmt,
+          requireAtLeastOnePositive: true,
+        );
+        if (splitErr != null) {
+          setState(() {
+            _saving = false;
+            _errorMessage = splitErr;
+          });
+          return;
+        }
+      }
+      final bool recordPaymentViaApi = splitOpeningPayment || useMultiSplitPay;
       final double invRemainingBefore = (grandTotal - _previousPaid).clamp(0.0, double.infinity);
       if (splitOpeningPayment && (paidAmt + discAmt) > (invRemainingBefore + openingRem + 0.01)) {
         setState(() {
@@ -1199,8 +1267,8 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
           return;
         }
       }
-      final double persistedPaidAmt = splitOpeningPayment ? 0.0 : paidAmt;
-      final double persistedDiscAmt = splitOpeningPayment ? 0.0 : discAmt;
+      final double persistedPaidAmt = recordPaymentViaApi ? 0.0 : paidAmt;
+      final double persistedDiscAmt = recordPaymentViaApi ? 0.0 : discAmt;
       final cumulativePaid = _previousPaid + persistedPaidAmt;
       final balAmt = CalculationService.calculatePurchaseInvoiceBalance(
         grandTotal: grandTotal,
@@ -1361,23 +1429,28 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
           items: itemList,
           idempotencyKey: _idempotencyKey,
         );
-        if (splitOpeningPayment && savedId > 0) {
+        if (recordPaymentViaApi && savedId > 0) {
           final api = Provider.of<ApiService>(context, listen: false);
+          final payPayload = <String, dynamic>{
+            'amount': paidAmt,
+            'discount_amount': discAmt,
+            'payment_date': _paymentDate.toIso8601String().split('T')[0],
+            'reference_no': modeClass == 'cash' ? '' : _refNoCtrl.text.trim(),
+            'bank_details': formattedBankSummary,
+            'remarks': _remarksCtrl.text.trim(),
+            'include_opening_balance': splitOpeningPayment,
+            'allocation_order': 'opening_first',
+          };
+          if (useMultiSplitPay) {
+            payPayload['payment_splits'] = PaymentSplitsHelper.toPayloadList(_paymentSplitEntries);
+          } else {
+            payPayload['payment_account_id'] = accId;
+            payPayload['payment_account_name'] = _selectedPaymentAccount;
+            payPayload['payment_mode'] = _selectedPaymentMode;
+          }
           await api.recordPurchaseInvoicePayment(
             savedId,
-            {
-              'amount': paidAmt,
-              'discount_amount': discAmt,
-              'payment_date': _paymentDate.toIso8601String().split('T')[0],
-              'payment_account_id': accId,
-              'payment_account_name': _selectedPaymentAccount,
-              'payment_mode': _selectedPaymentMode,
-              'reference_no': modeClass == 'cash' ? '' : _refNoCtrl.text.trim(),
-              'bank_details': formattedBankSummary,
-              'remarks': _remarksCtrl.text.trim(),
-              'include_opening_balance': true,
-              'allocation_order': 'opening_first',
-            },
+            payPayload,
             idempotencyKey: '${_idempotencyKey ?? savedId}_openpay',
           );
         }
@@ -2777,7 +2850,82 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                     ],
                   ),
                   const SizedBox(height: 10),
-                  Row(
+                  if (widget.editInvoiceId == null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          OutlinedButton.icon(
+                            key: const Key('pinv_enable_splits_btn'),
+                            onPressed: _togglePurchaseMultiSplits,
+                            icon: Icon(
+                              _useMultiSplits ? Icons.looks_one_outlined : Icons.call_split,
+                              size: 16,
+                            ),
+                            label: Text(
+                              _useMultiSplits ? 'Use Single Account' : 'Split Across Multiple Accounts',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (_useMultiSplits && widget.editInvoiceId == null) ...[
+                    InkWell(
+                      onTap: () async {
+                        final picked = await showDatePicker(
+                          context: context,
+                          initialDate: _paymentDate,
+                          firstDate: DateTime(2000),
+                          lastDate: DateTime(2100),
+                        );
+                        if (picked != null && mounted) setState(() => _paymentDate = picked);
+                      },
+                      child: InputDecorator(
+                        decoration: const InputDecoration(
+                          labelText: 'Payment Date',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                          suffixIcon: Icon(Icons.calendar_today, size: 16),
+                        ),
+                        child: Text(FormatService.formatDate(_paymentDate)),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    PaymentSplitsEditor(
+                      keyPrefix: 'pinv_splits',
+                      entries: _paymentSplitEntries,
+                      accounts: _accountMapsForSplits(),
+                      paymentModes: _modeNamesForSplits(),
+                      expectedTotal: double.tryParse(_paidAmountCtrl.text.trim()),
+                      showPaymentMode: true,
+                      showReference: true,
+                      title: 'Split Payment Across Accounts',
+                      onAddRow: () {
+                        setState(() {
+                          _paymentSplitEntries.add(
+                            PaymentSplitEntry(paymentMode: _modeNamesForSplits().first),
+                          );
+                        });
+                      },
+                      onRemoveRow: (idx) {
+                        if (_paymentSplitEntries.length <= 1) return;
+                        _paymentSplitEntries.removeAt(idx).dispose();
+                        final splitTotal = PaymentSplitsHelper.totalAmount(_paymentSplitEntries);
+                        _paidAmountCtrl.text = splitTotal > 0 ? splitTotal.toStringAsFixed(2) : '';
+                        _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                        setState(() {});
+                      },
+                      onChanged: () {
+                        final splitTotal = PaymentSplitsHelper.totalAmount(_paymentSplitEntries);
+                        _paidAmountCtrl.text = splitTotal > 0 ? splitTotal.toStringAsFixed(2) : '';
+                        _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                        setState(() {});
+                      },
+                    ),
+                  ] else
+                    Row(
                     children: [
                       Expanded(
                         child: ContextualLookupDropdown(

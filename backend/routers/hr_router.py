@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, status
 from sqlalchemy import and_, inspect, or_, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -12,6 +12,7 @@ from rbac import require_permission, RBACService
 from services.lock_manager import LockManager
 from services.tenant_guard import TenantGuard
 from services.governance_guard import (
+    IdempotencyGuard,
     VerificationLockGuard,
     GovernanceAuditHook,
     SoDGuard,
@@ -1674,14 +1675,46 @@ def _build_company_payroll_previews(
         deduction_rows = [w for w in open_wage_rows if (w.description or "") == "Advance Deduction"]
         payment_rows = [w for w in open_wage_rows if (w.description or "") == "Payment"]
 
-        prev_unpaid = sum(
-            float(p.balance or 0.0)
-            for p in db.query(models.Payroll).filter(
-                models.Payroll.company_id == company_id,
-                models.Payroll.employee_id == emp.id,
-                models.Payroll.status.in_(["Unpaid", "Partial", "Overpaid"]),
-            ).all()
-        )
+        prev_candidates = db.query(models.Payroll).filter(
+            models.Payroll.company_id == company_id,
+            models.Payroll.employee_id == emp.id,
+            models.Payroll.to_date < from_date_str,
+            models.Payroll.status.in_(["Unpaid", "Partial", "Overpaid"]),
+        ).order_by(models.Payroll.from_date.asc(), models.Payroll.id.asc()).all()
+
+        # Guard: exclude any payroll ID already referenced in another active payroll's carried_from_payrolls
+        already_carried_ids: set[int] = set()
+        all_emp_payrolls = db.query(models.Payroll.id, models.Payroll.calculation_breakdown).filter(
+            models.Payroll.company_id == company_id,
+            models.Payroll.employee_id == emp.id,
+        ).all()
+        for _, raw_other_bd in all_emp_payrolls:
+            if not raw_other_bd:
+                continue
+            try:
+                dec_other = json.loads(raw_other_bd) if isinstance(raw_other_bd, str) else raw_other_bd
+                if isinstance(dec_other, dict):
+                    for cf in (dec_other.get("carried_from_payrolls") or []):
+                        if isinstance(cf, dict) and cf.get("id") is not None:
+                            already_carried_ids.add(int(cf["id"]))
+            except Exception:
+                pass
+
+        carried_source_payrolls = []
+        for op in prev_candidates:
+            if op.id in already_carried_ids:
+                continue
+            op_bal = round(float(op.balance or 0.0), 2)
+            if abs(op_bal) > 0.01:
+                carried_source_payrolls.append({
+                    "id": op.id,
+                    "from_date": op.from_date,
+                    "to_date": op.to_date,
+                    "balance": op_bal,
+                    "status": op.status or "Unpaid",
+                })
+
+        prev_unpaid = round(sum(float(item["balance"]) for item in carried_source_payrolls), 2)
 
         rejected_att_ids = _get_rejected_attendance_ids(db, [a.id for a in attendances if a.id is not None])
         round_cfg = get_company_round_off_settings(reg_db, company_id)
@@ -1700,10 +1733,14 @@ def _build_company_payroll_previews(
             rejected_attendance_ids=rejected_att_ids,
             round_settings=round_cfg,
         )
+        if carried_source_payrolls and isinstance(calc.get("breakdown_obj"), dict):
+            calc["breakdown_obj"]["carried_from_payrolls"] = carried_source_payrolls
+            calc["calculation_breakdown"] = json.dumps(calc["breakdown_obj"])
+        calc["carried_from_payrolls"] = carried_source_payrolls
         calc["link_wage_record_ids"] = [
             w.id for w in (job_work_rows + advance_rows + deduction_rows + payment_rows) if w.id is not None
         ]
-        calc["has_previous_arrears"] = prev_unpaid > 0
+        calc["has_previous_arrears"] = len(carried_source_payrolls) > 0
         overlaps = overlapping_by_emp.get(emp.id, [])
         calc["has_overlapping_payroll"] = len(overlaps) > 0
         calc["overlapping_periods"] = [f"{p.from_date} to {p.to_date}" for p in overlaps]
@@ -1737,7 +1774,15 @@ def preview_payroll(
     if req.employee_ids is not None:
         active_items = list(previews)
     else:
-        active_items = [p for p in previews if not (p["gross_salary"] <= 0 and p["wage_rate"] <= 0 and p["net_salary"] == 0)]
+        active_items = [
+            p for p in previews
+            if not (
+                p["gross_salary"] <= 0
+                and p["wage_rate"] <= 0
+                and p["net_salary"] == 0
+                and abs(float(p.get("previous_balance", 0.0) or 0.0)) <= 0.01
+            )
+        ]
 
     missing_attendance = [
         {
@@ -1787,7 +1832,15 @@ def calculate_payroll(
     if req.employee_ids is not None:
         active_previews = list(previews)
     else:
-        active_previews = [p for p in previews if not (p["gross_salary"] <= 0 and p["wage_rate"] <= 0 and p["net_salary"] == 0)]
+        active_previews = [
+            p for p in previews
+            if not (
+                p["gross_salary"] <= 0
+                and p["wage_rate"] <= 0
+                and p["net_salary"] == 0
+                and abs(float(p.get("previous_balance", 0.0) or 0.0)) <= 0.01
+            )
+        ]
 
     if not req.allow_duplicate_period:
         dup_names = [
@@ -1846,14 +1899,32 @@ def calculate_payroll(
         db.add(payroll)
         db.flush()
 
-        # Carry forward old unpaid payrolls cleanly to avoid double-counting arrears
-        if p.get("has_previous_arrears"):
-            db.query(models.Payroll).filter(
+        # Carry forward old unpaid/overpaid payrolls cleanly once, preserving original metadata for reversible deletion
+        carried_items = p.get("carried_from_payrolls") or []
+        carried_ids = [int(item["id"]) for item in carried_items if isinstance(item, dict) and item.get("id") is not None]
+        if p.get("has_previous_arrears") and carried_ids:
+            src_payrolls = db.query(models.Payroll).filter(
                 models.Payroll.company_id == company_id,
                 models.Payroll.employee_id == emp_id,
                 models.Payroll.id != payroll.id,
+                models.Payroll.id.in_(carried_ids),
                 models.Payroll.status.notin_(["Paid", "Carried Forward"]),
-            ).update({"balance": 0.0, "status": "Carried Forward"}, synchronize_session=False)
+            ).all()
+            for sp in src_payrolls:
+                orig_bal = round(float(sp.balance or 0.0), 2)
+                orig_status = sp.status or ("Overpaid" if orig_bal < -0.01 else ("Partial" if float(sp.paid_amount or 0.0) > 0 else "Unpaid"))
+                try:
+                    sp_bd = json.loads(sp.calculation_breakdown) if isinstance(sp.calculation_breakdown, str) else (sp.calculation_breakdown or {})
+                    if not isinstance(sp_bd, dict):
+                        sp_bd = {}
+                except Exception:
+                    sp_bd = {}
+                sp_bd["carried_original_balance"] = orig_bal
+                sp_bd["carried_original_status"] = orig_status
+                sp_bd["carried_to_payroll_id"] = payroll.id
+                sp.calculation_breakdown = json.dumps(sp_bd)
+                sp.balance = 0.0
+                sp.status = "Carried Forward"
 
         link_ids = p.get("link_wage_record_ids") or []
         if link_ids:
@@ -2238,12 +2309,17 @@ def delete_payroll_settlement(
     )
 
     is_final_att_sal = False
+    bd_obj = {}
     if p.calculation_breakdown:
         try:
-            bd = json.loads(p.calculation_breakdown)
-            is_final_att_sal = bool(bd.get("attendance_salary_is_final_payable"))
+            bd_obj = json.loads(p.calculation_breakdown)
+            if isinstance(bd_obj, dict):
+                is_final_att_sal = bool(bd_obj.get("attendance_salary_is_final_payable"))
+            else:
+                bd_obj = {}
         except Exception:
             is_final_att_sal = False
+            bd_obj = {}
 
     gross = float(p.gross_salary or 0.0)
     perm_ded = float(p.permission_deduction or 0.0)
@@ -2254,6 +2330,18 @@ def delete_payroll_settlement(
         adv_ded=0.0,
         paid_amt=0.0,
     )
+
+    if isinstance(bd_obj, dict):
+        prev_b = float(bd_obj.get("previous_balance", 0.0) or 0.0)
+        bd_obj.pop("payment_splits", None)
+        bd_obj["previous_balance_paid"] = 0.0
+        bd_obj["remaining_previous_balance"] = round(prev_b, 2)
+        bd_obj["current_period_paid"] = 0.0
+        bd_obj["remaining_current_balance"] = round(balance - max(0.0, prev_b), 2)
+        try:
+            p.calculation_breakdown = json.dumps(bd_obj)
+        except Exception:
+            pass
 
     before_state = {
         "paid_amount": p.paid_amount,
@@ -2333,26 +2421,32 @@ def record_payroll_payment(
         pay_dt = datetime.strptime(pay_date_str, "%Y-%m-%d")
     except ValueError:
         pay_dt = datetime.utcnow()
-    selected_acc = None
-    if paid_amt > 0 or req.payment_account_id is not None or (req.payment_account or "").strip():
-        if req.payment_account_id is not None:
-            selected_acc = db.query(models.Account).filter(
-                models.Account.id == req.payment_account_id,
-                or_(models.Account.company_id == company.id, models.Account.company_id.is_(None)),
-            ).first()
-            if not selected_acc:
-                raise HTTPException(status_code=403, detail="Selected Payment Account does not belong to this company.")
-        elif (req.payment_account or "").strip():
-            selected_acc = db.query(models.Account).filter(
-                models.Account.name == req.payment_account.strip(),
-                or_(models.Account.company_id == company.id, models.Account.company_id.is_(None)),
-            ).order_by(models.Account.company_id.desc()).first()
 
-        if paid_amt > 0:
-            if not selected_acc:
-                raise HTTPException(status_code=400, detail="A valid active Payment Account is required to record salary payment.")
-            if selected_acc.active == 0:
-                raise HTTPException(status_code=400, detail=f"Payment Account '{selected_acc.name}' is inactive.")
+    from services.multi_payment_service import (
+        build_split_detail_json,
+        normalize_and_validate_payment_splits,
+        serialize_splits_public,
+        summarize_split_accounts,
+    )
+
+    raw_splits = getattr(req, "payment_splits", None)
+    if paid_amt <= 0 and raw_splits:
+        paid_amt = round(sum(float(s.get("amount") or 0.0) for s in raw_splits if isinstance(s, dict)), 2)
+
+    normalized_splits = normalize_and_validate_payment_splits(
+        db,
+        company.id,
+        expected_total=paid_amt,
+        payment_splits=raw_splits,
+        fallback_account_id=req.payment_account_id,
+        fallback_account_name=req.payment_account,
+        fallback_payment_mode="Bank",
+        allow_zero_total=True,
+    )
+    if normalized_splits:
+        LockManager.acquire_level4_accounts_sorted(
+            db, models.Account, [s["payment_account_id"] for s in normalized_splits]
+        )
 
     # Avoid double-counting permission_deduction / daily_salary_adjustments when already inside attendance_salary
     is_final_att_sal = False
@@ -2414,6 +2508,12 @@ def record_payroll_payment(
         final_net_round_mode=round_cfg_pay["round_off_final_net_salary"],
     )
 
+    prev_bal_val = float(bd.get("previous_balance", 0.0) or 0.0)
+    prev_bal_paid = round(min(max(0.0, prev_bal_val), paid_amt), 2) if prev_bal_val > 0 else 0.0
+    rem_prev_bal = round(max(0.0, prev_bal_val - prev_bal_paid), 2) if prev_bal_val > 0 else prev_bal_val
+    cur_sal_paid = round(max(0.0, paid_amt - prev_bal_paid), 2)
+    rem_cur_bal = round(balance - max(0.0, rem_prev_bal), 2)
+
     if isinstance(bd, dict):
         bd["manual_permission_deduction_override"] = abs(perm_ded - auto_perm_ded) > 0.01
         bd["manual_net_salary_override"] = (
@@ -2424,6 +2524,14 @@ def record_payroll_payment(
         bd["final_permission_deduction"] = perm_ded
         bd["final_net_salary"] = net_sal
         bd["round_off_settings"] = round_cfg_pay
+        bd["previous_balance_paid"] = prev_bal_paid
+        bd["remaining_previous_balance"] = rem_prev_bal
+        bd["current_period_paid"] = cur_sal_paid
+        bd["remaining_current_balance"] = rem_cur_bal
+        if normalized_splits:
+            bd["payment_splits"] = serialize_splits_public(normalized_splits)
+        else:
+            bd.pop("payment_splits", None)
         try:
             p.calculation_breakdown = json.dumps(bd)
         except Exception:
@@ -2438,10 +2546,10 @@ def record_payroll_payment(
     p.payment_date = pay_date_str if (paid_amt > 0 or adv_ded > 0) else getattr(p, "payment_date", None)
     if paid_amt == 0 and adv_ded == 0:
         p.payment_date = None
-    if selected_acc is not None:
-        p.payment_account_id = selected_acc.id
-        p.payment_account = selected_acc.name
-    elif paid_amt == 0:
+    if normalized_splits:
+        p.payment_account_id = normalized_splits[0]["payment_account_id"]
+        p.payment_account = summarize_split_accounts(normalized_splits)
+    else:
         p.payment_account_id = None
         p.payment_account = None
 
@@ -2504,8 +2612,8 @@ def record_payroll_payment(
         for pr_row in existing_pay_wr:
             db.delete(pr_row)
 
-    # Idempotent Daily Ledger Transaction sync (prevent duplicates)
-    existing_txn = db.query(models.Transaction).filter(
+    # Idempotent Daily Ledger Transaction sync (1 row per split account, prevent duplicates)
+    existing_txns = db.query(models.Transaction).filter(
         models.Transaction.company_id == company.id,
         or_(
             and_(
@@ -2522,44 +2630,109 @@ def record_payroll_payment(
                 ),
             ),
         ),
-    ).first()
+    ).order_by(models.Transaction.id.asc()).all()
 
-    old_acc_name = (existing_txn.payment_account or "").strip() if existing_txn else ""
-    affected_accounts = set()
-    if old_acc_name:
-        affected_accounts.add(old_acc_name)
+    affected_accounts = {
+        (t.payment_account or "").strip()
+        for t in existing_txns
+        if (t.payment_account or "").strip()
+    }
+    for sp in normalized_splits:
+        affected_accounts.add(sp["payment_account"])
 
-    if (paid_amt > 0 and selected_acc is not None) or adv_ded > 0:
-        acc_label = selected_acc.name if selected_acc is not None else "Advance"
-        if selected_acc is not None and paid_amt > 0:
-            affected_accounts.add(selected_acc.name)
+    if normalized_splits:
         emp_obj = db.query(models.Employee).filter(models.Employee.id == p.employee_id).first()
         emp_label = emp_obj.name if emp_obj else f"Emp ID: {p.employee_id}"
-        if adv_ded > 0:
-            desc = f"Payment & Advance - {emp_label} ({p.from_date} to {p.to_date})"
-            detail_json = json.dumps({
+        split_group_id = f"PAYROLL_{payroll_id}"
+        for idx, sp in enumerate(normalized_splits):
+            sp_amt = sp["amount"]
+            sp_acc_name = sp["payment_account"]
+            sp_mode = sp["payment_mode"]
+            if adv_ded > 0:
+                desc = f"Payment & Advance - {emp_label} ({p.from_date} to {p.to_date})"
+            else:
+                desc = f"Salary Payment - {emp_label} ({p.from_date} to {p.to_date})"
+            if len(normalized_splits) > 1:
+                desc = f"{desc} [{idx + 1}/{len(normalized_splits)}: {sp_acc_name}]"
+            base_det = {
                 "employee_name": emp_label,
-                "payment_amount": round(paid_amt, 2),
+                "payment_amount": sp_amt,
+                "total_payment_amount": round(paid_amt, 2),
                 "advance_deduction": round(adv_ded, 2),
                 "payroll_id": payroll_id,
-            })
-        else:
-            desc = f"Salary Payment - {emp_label} ({p.from_date} to {p.to_date})"
-            detail_json = json.dumps({
-                "employee_name": emp_label,
-                "payment_amount": round(paid_amt, 2),
-                "advance_deduction": 0.0,
-                "payroll_id": payroll_id,
-            })
-
-        if existing_txn:
-            existing_txn.txn_date = pay_date_str
-            existing_txn.amount = round(paid_amt, 2)
-            existing_txn.payment_account = acc_label
-            existing_txn.detail = detail_json
-            existing_txn.description = desc
-            existing_txn.remarks = p.remarks
-            existing_txn.updated_at = datetime.utcnow().isoformat()
+            }
+            detail_json = build_split_detail_json(
+                normalized_splits,
+                base_detail=base_det,
+                split_group=split_group_id,
+                split_index=idx,
+            )
+            off_id = (
+                f"HR_PAYROLL_{payroll_id}_PAY"
+                if len(normalized_splits) == 1
+                else f"HR_PAYROLL_{payroll_id}_PAY_{idx}"
+            )
+            if idx < len(existing_txns):
+                tx = existing_txns[idx]
+                tx.offline_id = off_id
+                tx.txn_date = pay_date_str
+                tx.amount = sp_amt
+                tx.payment_account = sp_acc_name
+                tx.subcategory = sp_mode
+                tx.reference = sp.get("reference_no") or tx.reference
+                tx.detail = detail_json
+                tx.description = desc
+                tx.remarks = p.remarks
+                tx.source_module = "HR_PAYROLL"
+                tx.source_section = "PAYROLL"
+                tx.source_record_id = payroll_id
+                tx.source_transaction_type = "PAYROLL_PAYMENT"
+                tx.updated_at = datetime.utcnow().isoformat()
+            else:
+                db.add(models.Transaction(
+                    company_id=company.id,
+                    offline_id=off_id,
+                    txn_date=pay_date_str,
+                    txn_type="Debit",
+                    module="HR",
+                    category="Salary",
+                    subcategory=sp_mode,
+                    detail=detail_json,
+                    amount=sp_amt,
+                    payment_account=sp_acc_name,
+                    related_record_id=payroll_id,
+                    reference=sp.get("reference_no"),
+                    source_module="HR_PAYROLL",
+                    source_section="PAYROLL",
+                    source_record_id=payroll_id,
+                    source_transaction_type="PAYROLL_PAYMENT",
+                    description=desc,
+                    remarks=p.remarks,
+                    created_at=datetime.utcnow().isoformat(),
+                    updated_at=datetime.utcnow().isoformat(),
+                ))
+        for stale in existing_txns[len(normalized_splits):]:
+            db.delete(stale)
+    elif adv_ded > 0:
+        emp_obj = db.query(models.Employee).filter(models.Employee.id == p.employee_id).first()
+        emp_label = emp_obj.name if emp_obj else f"Emp ID: {p.employee_id}"
+        desc = f"Payment & Advance - {emp_label} ({p.from_date} to {p.to_date})"
+        detail_json = json.dumps({
+            "employee_name": emp_label,
+            "payment_amount": 0.0,
+            "advance_deduction": round(adv_ded, 2),
+            "payroll_id": payroll_id,
+        })
+        if existing_txns:
+            existing_txns[0].txn_date = pay_date_str
+            existing_txns[0].amount = 0.0
+            existing_txns[0].payment_account = "Advance"
+            existing_txns[0].detail = detail_json
+            existing_txns[0].description = desc
+            existing_txns[0].remarks = p.remarks
+            existing_txns[0].updated_at = datetime.utcnow().isoformat()
+            for stale in existing_txns[1:]:
+                db.delete(stale)
         else:
             db.add(models.Transaction(
                 company_id=company.id,
@@ -2568,8 +2741,8 @@ def record_payroll_payment(
                 module="HR",
                 category="Salary",
                 detail=detail_json,
-                amount=round(paid_amt, 2),
-                payment_account=acc_label,
+                amount=0.0,
+                payment_account="Advance",
                 related_record_id=payroll_id,
                 source_module="HR_PAYROLL",
                 source_section="PAYROLL",
@@ -2580,8 +2753,9 @@ def record_payroll_payment(
                 created_at=datetime.utcnow().isoformat(),
                 updated_at=datetime.utcnow().isoformat(),
             ))
-    elif existing_txn is not None:
-        db.delete(existing_txn)
+    else:
+        for stale in existing_txns:
+            db.delete(stale)
 
     db.flush()
     for acc_nm in affected_accounts:
@@ -2607,108 +2781,7 @@ def record_payroll_payment(
             "payment_date": p.payment_date,
             "payment_account_id": p.payment_account_id,
             "payment_account": p.payment_account,
-        },
-    )
-    db.commit()
-    db.refresh(p)
-    return p
-
-
-@router.delete("/payroll/{payroll_id}/payment", response_model=schemas.Payroll)
-def delete_payroll_settlement(
-    payroll_id: int,
-    company: models.Company = Depends(get_current_company),
-    current_user: models.User = Depends(require_permission("hr.payroll", "delete", fallback="hr.payroll.disburse")),
-    db: Session = Depends(get_tenant_db),
-):
-    """
-    Deletes a Payroll payment / advance-deduction settlement from Employee Account Ledger
-    and Daily Ledger without deleting the underlying Payroll batch record, enforcing verification locks
-    and recalculating payment account balances.
-    """
-    _ensure_payroll_payment_columns(db)
-    p = db.query(models.Payroll).filter(
-        or_(models.Payroll.company_id == company.id, models.Payroll.company_id.is_(None)),
-        models.Payroll.id == payroll_id,
-    ).first()
-    if not p:
-        raise HTTPException(status_code=404, detail="Payroll record not found")
-
-    VerificationLockGuard.check_mutation_allowed(
-        db=db,
-        current_user=current_user,
-        entity_type="payrolls",
-        entity_id=payroll_id,
-    )
-
-    from services.ledger_cascade_service import delete_linked_ledger_transactions
-
-    settlement_rows = db.query(models.WageRecord).filter(
-        or_(models.WageRecord.company_id == company.id, models.WageRecord.company_id.is_(None)),
-        models.WageRecord.payroll_id == payroll_id,
-        models.WageRecord.description.in_(["Payment", "Advance Deduction"]),
-    ).all()
-    for sr in settlement_rows:
-        db.delete(sr)
-
-    delete_linked_ledger_transactions(
-        db,
-        company.id,
-        source_modules=("HR_PAYROLL",),
-        record_ids=[payroll_id],
-        module_names=("HR", "Payroll", "HR & Payroll"),
-        source_txn_types=("PAYROLL_PAYMENT",),
-    )
-
-    is_final_att_sal = False
-    if p.calculation_breakdown:
-        try:
-            bd = json.loads(p.calculation_breakdown)
-            is_final_att_sal = bool(bd.get("attendance_salary_is_final_payable"))
-        except Exception:
-            is_final_att_sal = False
-
-    gross = float(p.gross_salary or 0.0)
-    perm_ded = float(p.permission_deduction or 0.0)
-    net_sal, total_deductions, balance, new_status = resolve_payroll_payment_settlement(
-        gross=gross,
-        perm_ded=perm_ded,
-        is_final_att_sal=is_final_att_sal,
-        adv_ded=0.0,
-        paid_amt=0.0,
-    )
-
-    before_state = {
-        "paid_amount": p.paid_amount,
-        "advance_deduction": p.advance_deduction,
-        "payment_date": getattr(p, "payment_date", None),
-        "payment_account": p.payment_account,
-        "status": p.status,
-    }
-    p.advance_deduction = 0.0
-    p.deductions = total_deductions
-    p.net_salary = net_sal
-    p.paid_amount = 0.0
-    p.balance = balance
-    p.status = new_status
-    p.payment_date = None
-    p.payment_account_id = None
-    p.payment_account = None
-
-    GovernanceAuditHook.record_audit(
-        db=db,
-        actor=current_user,
-        action="PAYROLL_SETTLEMENT_DELETED",
-        entity_type="payrolls",
-        entity_id=payroll_id,
-        company_id=company.id,
-        organisation_id=getattr(current_user, "organization_id", None),
-        before_state=before_state,
-        after_state={
-            "paid_amount": 0.0,
-            "advance_deduction": 0.0,
-            "balance": balance,
-            "status": new_status,
+            "payment_splits": serialize_splits_public(normalized_splits),
         },
     )
     db.commit()
@@ -3156,6 +3229,152 @@ def delete_job_work_entry(
     return {"status": "deleted", "id": entry_id, "deleted_wage_records": len(matched_wages)}
 
 
+@router.post("/employees/{employee_id}/advance")
+def create_employee_advance(
+    employee_id: int,
+    payload: dict = Body(...),
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(require_permission("hr.advances", "disburse")),
+    db: Session = Depends(get_tenant_db),
+    x_idempotency_key: Optional[str] = Header(None),
+):
+    """Creates an Employee Advance with single or multi-account payment splits and atomic Daily Ledger posting."""
+    cached = IdempotencyGuard.check_or_reserve(
+        x_idempotency_key, current_user.id, {"employee_id": employee_id, **payload}, tenant_id=company.id
+    )
+    if cached:
+        return cached[1]
+
+    emp_obj = db.query(models.Employee).filter(
+        models.Employee.id == employee_id,
+        or_(models.Employee.company_id == company.id, models.Employee.company_id.is_(None)),
+    ).first()
+    if not emp_obj:
+        raise HTTPException(status_code=404, detail="Employee not found.")
+
+    from services.ledger_cascade_service import _parse_date_str, _parse_dt
+    from services.financial_period_service import ensure_period_open_for_date
+    from services.multi_payment_service import (
+        build_split_detail_json,
+        normalize_and_validate_payment_splits,
+        serialize_splits_public,
+    )
+
+    raw_splits = payload.get("payment_splits")
+    amount = payload.get("amount")
+    if (amount is None or float(amount or 0.0) <= 0) and isinstance(raw_splits, list) and raw_splits:
+        amount = round(sum(float(s.get("amount") or 0.0) for s in raw_splits if isinstance(s, dict)), 2)
+    else:
+        amount = round(float(amount or 0.0), 2)
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="Advance amount must be greater than zero.")
+
+    date_str = _parse_date_str(payload.get("date"))
+    adv_dt = _parse_dt(date_str)
+    ensure_period_open_for_date(db, company.id, date_str, action_label="record employee advance")
+
+    normalized_splits = normalize_and_validate_payment_splits(
+        db,
+        company.id,
+        expected_total=amount,
+        payment_splits=raw_splits,
+        fallback_account_id=payload.get("account_id") if payload.get("account_id") is not None else payload.get("payment_account_id"),
+        fallback_account_name=payload.get("payment_account"),
+        fallback_payment_mode=payload.get("payment_account_type") or payload.get("payment_mode") or "Cash",
+        fallback_reference_no=payload.get("reference"),
+    )
+    LockManager.acquire_level4_accounts_sorted(
+        db, models.Account, [s["payment_account_id"] for s in normalized_splits]
+    )
+
+    remarks = (payload.get("remarks") or "").strip() or None
+    adv = models.WageRecord(
+        company_id=company.id,
+        employee_id=employee_id,
+        date=adv_dt,
+        description="Advance",
+        amount=amount,
+        is_paid=False,
+        payroll_id=0,
+        remarks=remarks,
+    )
+    db.add(adv)
+    db.flush()
+
+    emp_name = emp_obj.name or f"Emp ID: {employee_id}"
+    now_iso = datetime.utcnow().isoformat()
+    affected_accounts = set()
+    for idx, sp in enumerate(normalized_splits):
+        affected_accounts.add(sp["payment_account"])
+        base_desc = f"Employee Advance - {emp_name}: {remarks}" if remarks else f"Employee Advance - {emp_name} (Emp ID: {employee_id})"
+        desc = f"{base_desc} [{idx + 1}/{len(normalized_splits)}: {sp['payment_account']}]" if len(normalized_splits) > 1 else base_desc
+        detail_json = build_split_detail_json(
+            normalized_splits,
+            base_detail={"employee_id": employee_id, "employee_name": emp_name, "wage_id": adv.id},
+            split_group=f"HR_ADV_{adv.id}",
+            split_index=idx,
+        )
+        off_id = f"HR_ADV_{adv.id}" if len(normalized_splits) == 1 else f"HR_ADV_{adv.id}_{idx}"
+        db.add(models.Transaction(
+            company_id=company.id,
+            offline_id=off_id,
+            txn_date=date_str,
+            txn_type="Debit",
+            module="HR",
+            category="Advance",
+            subcategory=sp["payment_mode"],
+            detail=detail_json,
+            amount=sp["amount"],
+            payment_account=sp["payment_account"],
+            related_record_id=adv.id,
+            reference=sp.get("reference_no"),
+            source_module="HR_PAYROLL",
+            source_section="EMPLOYEE_ACCOUNT_LEDGER",
+            source_record_id=adv.id,
+            source_transaction_type="EMPLOYEE_ADVANCE",
+            description=desc,
+            remarks=remarks,
+            created_at=now_iso,
+            updated_at=now_iso,
+        ))
+
+    db.flush()
+    for acc_nm in affected_accounts:
+        _recalculate_account_balance(db, company.id, acc_nm)
+
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="EMPLOYEE_ADVANCE_CREATED",
+        entity_type="wage_records",
+        entity_id=adv.id,
+        company_id=company.id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        after_state={
+            "employee_id": employee_id,
+            "amount": amount,
+            "date": date_str,
+            "payment_splits": serialize_splits_public(normalized_splits),
+            "remarks": remarks,
+        },
+    )
+    db.commit()
+    db.refresh(adv)
+    res_payload = {
+        "id": adv.id,
+        "employee_id": adv.employee_id,
+        "amount": adv.amount,
+        "date": date_str,
+        "remarks": adv.remarks,
+        "payment_splits": serialize_splits_public(normalized_splits),
+    }
+    if x_idempotency_key:
+        IdempotencyGuard.record_completed(
+            x_idempotency_key, current_user.id, 200, res_payload, tenant_id=company.id
+        )
+    return res_payload
+
+
 @router.put("/advances/{wage_id}")
 def update_employee_advance(
     wage_id: int,
@@ -3164,7 +3383,7 @@ def update_employee_advance(
     current_user: models.User = Depends(require_permission("hr.advances", "disburse", fallback="hr.payroll.delete")),
     db: Session = Depends(get_tenant_db),
 ):
-    """Updates an Employee Advance in Employee Account Ledger and syncs its linked Daily Ledger transaction."""
+    """Updates an Employee Advance in Employee Account Ledger and syncs single or multi-split Daily Ledger rows."""
     adv = db.query(models.WageRecord).filter(
         models.WageRecord.id == wage_id,
         or_(models.WageRecord.company_id == company.id, models.WageRecord.company_id.is_(None)),
@@ -3175,7 +3394,11 @@ def update_employee_advance(
     if (adv.description or "").strip() != "Advance":
         raise HTTPException(status_code=400, detail="Only standalone Advance disbursements can be modified via this endpoint.")
 
-    new_amount = round(float(payload.get("amount", adv.amount) or 0.0), 2)
+    raw_splits = payload.get("payment_splits")
+    if isinstance(raw_splits, list) and raw_splits and "amount" not in payload:
+        new_amount = round(sum(float(s.get("amount") or 0.0) for s in raw_splits if isinstance(s, dict)), 2)
+    else:
+        new_amount = round(float(payload.get("amount", adv.amount) or 0.0), 2)
     if new_amount <= 0:
         raise HTTPException(status_code=400, detail="Advance amount must be greater than 0.")
 
@@ -3190,7 +3413,12 @@ def update_employee_advance(
     from services.ledger_cascade_service import (
         _parse_date_str,
         _parse_dt,
-        upsert_linked_ledger_transaction,
+    )
+    from services.multi_payment_service import (
+        build_split_detail_json,
+        normalize_and_validate_payment_splits,
+        serialize_splits_public,
+        summarize_split_accounts,
     )
 
     date_str = _parse_date_str(payload.get("date") or adv.date)
@@ -3202,40 +3430,91 @@ def update_employee_advance(
     if "remarks" in payload:
         adv.remarks = (payload.get("remarks") or "").strip() or None
 
-    payment_account = (payload.get("payment_account") or "").strip()
-    if not payment_account:
-        existing_tx = db.query(models.Transaction).filter(
-            or_(models.Transaction.company_id == company.id, models.Transaction.company_id.is_(None)),
-            models.Transaction.source_module == "HR_PAYROLL",
-            models.Transaction.source_record_id == wage_id,
-        ).first()
-        payment_account = (existing_tx.payment_account if existing_tx else None) or "Cash"
+    existing_txns = db.query(models.Transaction).filter(
+        or_(models.Transaction.company_id == company.id, models.Transaction.company_id.is_(None)),
+        models.Transaction.source_module == "HR_PAYROLL",
+        models.Transaction.source_record_id == wage_id,
+        models.Transaction.source_transaction_type == "EMPLOYEE_ADVANCE",
+    ).order_by(models.Transaction.id.asc()).all()
+
+    fallback_acc = (payload.get("payment_account") or "").strip() or (
+        (existing_txns[0].payment_account if existing_txns else None) or "Cash"
+    )
+    normalized_splits = normalize_and_validate_payment_splits(
+        db,
+        company.id,
+        expected_total=new_amount,
+        payment_splits=raw_splits if isinstance(raw_splits, list) and raw_splits else None,
+        fallback_account_id=payload.get("account_id") if payload.get("account_id") is not None else payload.get("payment_account_id"),
+        fallback_account_name=fallback_acc,
+        fallback_payment_mode=payload.get("payment_account_type") or payload.get("payment_mode") or "Cash",
+        fallback_reference_no=payload.get("reference"),
+    )
 
     emp_obj = db.query(models.Employee).filter(models.Employee.id == adv.employee_id).first()
     emp_name = emp_obj.name if emp_obj else f"Emp ID: {adv.employee_id}"
     remarks = (adv.remarks or "").strip()
-    desc = f"Employee Advance - {emp_name}: {remarks}" if remarks else f"Employee Advance - {emp_name} (Emp ID: {adv.employee_id})"
+    now_iso = datetime.utcnow().isoformat()
 
-    upsert_linked_ledger_transaction(
-        db,
-        company.id,
-        source_module="HR_PAYROLL",
-        source_record_id=wage_id,
-        module="HR",
-        related_record_id=wage_id,
-        source_section="EMPLOYEE_ACCOUNT_LEDGER",
-        source_txn_type="EMPLOYEE_ADVANCE",
-        txn_type="Debit",
-        txn_date=date_str,
-        category="Advance",
-        subcategory=(payload.get("payment_account_type") or "Cash"),
-        amount=new_amount,
-        payment_account=payment_account,
-        reference=(payload.get("reference") or None),
-        description=desc,
-        remarks=remarks or None,
-    )
+    affected_accounts = {
+        (t.payment_account or "").strip() for t in existing_txns if (t.payment_account or "").strip()
+    }
+    for sp in normalized_splits:
+        affected_accounts.add(sp["payment_account"])
 
+    for idx, sp in enumerate(normalized_splits):
+        base_desc = f"Employee Advance - {emp_name}: {remarks}" if remarks else f"Employee Advance - {emp_name} (Emp ID: {adv.employee_id})"
+        desc = f"{base_desc} [{idx + 1}/{len(normalized_splits)}: {sp['payment_account']}]" if len(normalized_splits) > 1 else base_desc
+        detail_json = build_split_detail_json(
+            normalized_splits,
+            base_detail={"employee_id": adv.employee_id, "employee_name": emp_name, "wage_id": wage_id},
+            split_group=f"HR_ADV_{wage_id}",
+            split_index=idx,
+        )
+        off_id = f"HR_ADV_{wage_id}" if len(normalized_splits) == 1 else f"HR_ADV_{wage_id}_{idx}"
+        if idx < len(existing_txns):
+            tx = existing_txns[idx]
+            tx.offline_id = off_id
+            tx.txn_date = date_str
+            tx.amount = sp["amount"]
+            tx.payment_account = sp["payment_account"]
+            tx.subcategory = sp["payment_mode"]
+            tx.reference = sp.get("reference_no") or tx.reference
+            tx.detail = detail_json
+            tx.description = desc
+            tx.remarks = remarks or None
+            tx.updated_at = now_iso
+        else:
+            db.add(models.Transaction(
+                company_id=company.id,
+                offline_id=off_id,
+                txn_date=date_str,
+                txn_type="Debit",
+                module="HR",
+                category="Advance",
+                subcategory=sp["payment_mode"],
+                detail=detail_json,
+                amount=sp["amount"],
+                payment_account=sp["payment_account"],
+                related_record_id=wage_id,
+                reference=sp.get("reference_no"),
+                source_module="HR_PAYROLL",
+                source_section="EMPLOYEE_ACCOUNT_LEDGER",
+                source_record_id=wage_id,
+                source_transaction_type="EMPLOYEE_ADVANCE",
+                description=desc,
+                remarks=remarks or None,
+                created_at=now_iso,
+                updated_at=now_iso,
+            ))
+    for stale in existing_txns[len(normalized_splits):]:
+        db.delete(stale)
+
+    db.flush()
+    for acc_nm in affected_accounts:
+        _recalculate_account_balance(db, company.id, acc_nm)
+
+    payment_account_summary = summarize_split_accounts(normalized_splits)
     GovernanceAuditHook.record_audit(
         db=db,
         actor=current_user,
@@ -3245,7 +3524,13 @@ def update_employee_advance(
         company_id=company.id,
         organisation_id=getattr(current_user, "organization_id", None),
         before_state=old_state,
-        after_state={"amount": new_amount, "date": date_str, "payment_account": payment_account, "remarks": remarks},
+        after_state={
+            "amount": new_amount,
+            "date": date_str,
+            "payment_account": payment_account_summary,
+            "payment_splits": serialize_splits_public(normalized_splits),
+            "remarks": remarks,
+        },
     )
     db.commit()
     db.refresh(adv)
@@ -3254,7 +3539,8 @@ def update_employee_advance(
         "employee_id": adv.employee_id,
         "amount": adv.amount,
         "date": date_str,
-        "payment_account": payment_account,
+        "payment_account": payment_account_summary,
+        "payment_splits": serialize_splits_public(normalized_splits),
         "remarks": adv.remarks,
     }
 

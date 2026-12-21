@@ -7345,111 +7345,29 @@ class ApiService {
     int? accountId,
     String? referenceNumber,
     String? remarks,
+    List<Map<String, dynamic>>? paymentSplits,
   }) async {
-
-    final db = await _db.database;
-
-    final wageId = await db.insert('wage_records', {
-      'employee_id': employeeId,
-      'description': 'Advance',
+    await initBaseUrl();
+    final headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/hr/employees/$employeeId/advance');
+    final body = jsonEncode({
       'amount': amount,
-      'date': date,
-      'is_paid': 0,
-      'payroll_id': 0,
+      'date': date.split('T').first,
+      'payment_account': paymentAccount,
+      'payment_account_type': paymentAccountType,
+      'payment_mode': paymentAccountType,
+      if (accountId != null) 'account_id': accountId,
+      if (referenceNumber != null && referenceNumber.trim().isNotEmpty) 'reference': referenceNumber.trim(),
       if (remarks != null && remarks.trim().isNotEmpty) 'remarks': remarks.trim(),
+      if (paymentSplits != null && paymentSplits.isNotEmpty) 'payment_splits': paymentSplits,
     });
-
-    
-
-    // Central Transaction Engine Integration
-
-    try {
-
-      if (amount > 0) {
-
-        String empName = '';
-
-        try {
-
-          final empRows = await db.query('employees', where: 'id = ?', whereArgs: [employeeId], limit: 1);
-
-          if (empRows.isNotEmpty) {
-
-            empName = empRows.first['name']?.toString() ?? '';
-
-          }
-
-        } catch (_) {}
-
-
-
-        final desc = empName.isNotEmpty
-
-            ? (remarks != null && remarks.trim().isNotEmpty
-
-                ? 'Employee Advance - $empName: ${remarks.trim()}'
-
-                : 'Employee Advance - $empName (Emp ID: $employeeId)')
-
-            : (remarks != null && remarks.trim().isNotEmpty
-
-                ? 'Employee Advance - Emp ID: $employeeId: ${remarks.trim()}'
-
-                : 'Employee Advance - Emp ID: $employeeId');
-
-
-
-        await _txnService.saveTransaction(
-
-          txnDate: date.split('T')[0],
-
-          txnType: 'Debit', // Payment out to employee
-
-          module: 'HR',
-
-          category: 'Advance',
-
-          subcategory: paymentAccountType,
-
-          amount: amount,
-
-          accountId: accountId,
-
-          paymentAccount: paymentAccount,
-
-          relatedRecordId: wageId,
-
-          reference: referenceNumber,
-
-          description: desc,
-
-          remarks: remarks,
-
-          sourceModule: 'HR_PAYROLL',
-
-          sourceSection: 'EMPLOYEE_ACCOUNT_LEDGER',
-
-          sourceRecordId: wageId,
-
-          sourceTransactionType: 'EMPLOYEE_ADVANCE',
-
-        );
-
-      }
-
-    } catch (e) {
-
-      debugPrint('Error saving to Daily Ledger: $e');
-
+    final res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 200 || res.statusCode == 201) {
+      SyncService.notifyDataChanged();
+      return true;
     }
-
-    
-
-    return true;
-
+    throw Exception(_extractApiError(res, 'Failed to record employee advance', uri: uri));
   }
-
-
 
   Future<bool> updatePayrollPayment(
     int payrollId,
@@ -7462,6 +7380,7 @@ class ApiService {
     String? remarks,
     double? netSalary,
     double? permissionDeduction,
+    List<Map<String, dynamic>>? paymentSplits,
   }) async {
     await initBaseUrl();
     final headers = await _getHeaders();
@@ -7478,6 +7397,7 @@ class ApiService {
             if (accountId != null) 'payment_account_id': accountId,
             if (paymentAccount != null && paymentAccount.trim().isNotEmpty)
               'payment_account': paymentAccount.trim(),
+            if (paymentSplits != null && paymentSplits.isNotEmpty) 'payment_splits': paymentSplits,
             if (remarks != null && remarks.trim().isNotEmpty) 'remarks': remarks.trim(),
           }),
         )
@@ -19226,10 +19146,69 @@ class ApiService {
   /// Post an atomic inter-company fund transfer between a Payment Account in the
   /// current company and a selected receiver Payment Account in a sibling active
   /// company within the same Organization.
+  Future<Map<String, dynamic>> createMultiSplitLedgerTransaction(
+    Map<String, dynamic> payload, {
+    String? idempotencyKey,
+  }) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany(idempotencyKey: idempotencyKey);
+    final uri = Uri.parse('$_baseUrl/ledger/multi-transactions');
+    final body = jsonEncode(payload);
+    var res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany(idempotencyKey: idempotencyKey);
+      res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode == 200 || res.statusCode == 201) {
+      SyncService.notifyDataChanged();
+      return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+    }
+    throw Exception(_extractApiError(res, 'Failed to save multi-account transaction', uri: uri));
+  }
+
+  Future<Map<String, dynamic>?> getMultiSplitLedgerTransaction(
+    int sourceRecordId, {
+    String sourceModule = 'GENERAL',
+  }) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/ledger/multi-transactions/$sourceRecordId?source_module=${Uri.encodeComponent(sourceModule)}');
+    var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    }
+    if (res.statusCode == 200) {
+      return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+    }
+    return null;
+  }
+
+  Future<Map<String, dynamic>> updateMultiSplitLedgerTransaction(
+    int sourceRecordId,
+    Map<String, dynamic> payload,
+  ) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/ledger/multi-transactions/$sourceRecordId');
+    final body = jsonEncode(payload);
+    var res = await http.put(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.put(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode == 200) {
+      SyncService.notifyDataChanged();
+      return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+    }
+    throw Exception(_extractApiError(res, 'Failed to update multi-account transaction', uri: uri));
+  }
+
   Future<Map<String, dynamic>> createIntercompanyTransfer({
     required int targetCompanyId,
     int? sourceAccountId,
     String? sourceAccountName,
+    List<Map<String, dynamic>>? sourceSplits,
     int? targetAccountId,
     String? targetAccountName,
     required double amount,
@@ -19245,6 +19224,7 @@ class ApiService {
       'target_company_id': targetCompanyId,
       'source_account_id': ?sourceAccountId,
       'source_account_name': ?sourceAccountName,
+      if (sourceSplits != null && sourceSplits.isNotEmpty) 'source_splits': sourceSplits,
       'target_account_id': ?targetAccountId,
       'target_account_name': ?targetAccountName,
       'amount': amount,
