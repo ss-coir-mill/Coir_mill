@@ -22,6 +22,59 @@ def _get_matching_ratios(db: Session, product_id: int, company_id: int | None):
     return q.all()
 
 
+def _resolve_product_entry_quantities(
+    product,
+    *,
+    unit_type: str,
+    quantity_entered: float,
+    quantity_primary_produced: float | None,
+    quantity_secondary_produced: float | None,
+) -> tuple[float, float | None]:
+    """Resolves (primary_qty, secondary_qty) honoring product auto_convert ON vs OFF."""
+    if not product:
+        return float(quantity_entered or 0.0), quantity_secondary_produced
+
+    sec_str = str(getattr(product, "secondary_unit", "") or "").strip()
+    has_sec = bool(sec_str) and sec_str.lower() != "none"
+    conv = float(getattr(product, "conversion_factor", 1.0) or 1.0)
+    if conv <= 0:
+        conv = 1.0
+    auto_conv = bool(getattr(product, "auto_convert", False))
+    entered = float(quantity_entered or 0.0)
+    unit_l = str(unit_type or "Primary").strip().lower()
+
+    if auto_conv:
+        if unit_l == "secondary" and has_sec:
+            qty_primary = round(entered * conv, 4)
+            qty_sec = round(entered, 4) if has_sec else None
+        else:
+            qty_primary = round(entered, 4)
+            qty_sec = round(qty_primary / conv, 4) if has_sec else None
+        return qty_primary, qty_sec
+
+    # Auto Convert OFF: preserve independent Primary and Secondary quantities without syncing one from the other
+    if quantity_primary_produced is not None and (
+        quantity_secondary_produced is not None
+        or float(quantity_primary_produced) != 0.0
+        or unit_l != "secondary"
+    ):
+        qty_primary = round(float(quantity_primary_produced), 4)
+    elif unit_l == "secondary" and has_sec:
+        qty_primary = round(entered * conv, 4)
+    else:
+        qty_primary = round(entered, 4)
+
+    if not has_sec:
+        qty_sec = None
+    elif quantity_secondary_produced is not None:
+        qty_sec = round(float(quantity_secondary_produced), 4)
+    elif unit_l == "secondary":
+        qty_sec = round(entered, 4)
+    else:
+        qty_sec = round(qty_primary / conv, 4)
+    return qty_primary, qty_sec
+
+
 def create_product_entry(db: Session, entry: schemas.ProductEntryCreate, company_id: int | None = None):
     from routers.inventory_router import (
         _calc_ratio_consumption_qty,
@@ -41,15 +94,17 @@ def create_product_entry(db: Session, entry: schemas.ProductEntryCreate, company
     # 2. Update Product Stock
     product = get_product(db, entry.product_id)
     if product:
-        conv = float(getattr(product, "conversion_factor", 1.0) or 1.0)
-        if conv <= 0:
-            conv = 1.0
-        qty_primary = float(entry.quantity_entered or 0.0)
-        if entry.unit_type == "Secondary":
-            qty_primary = qty_primary * conv
-        qty_sec = float(entry.quantity_entered or 0.0) if entry.unit_type == "Secondary" else (qty_primary / conv)
-
+        qty_primary, qty_sec = _resolve_product_entry_quantities(
+            product,
+            unit_type=entry.unit_type,
+            quantity_entered=entry.quantity_entered,
+            quantity_primary_produced=getattr(entry, "quantity_primary_produced", None)
+            if "quantity_primary_produced" in entry.model_fields_set
+            else None,
+            quantity_secondary_produced=getattr(entry, "quantity_secondary_produced", None),
+        )
         db_entry.quantity_primary_produced = qty_primary
+        db_entry.quantity_secondary_produced = qty_sec
         product.stock_primary = round(float(product.stock_primary or 0.0) + qty_primary, 4)
         _sync_secondary_stock_from_primary(product, delta_primary=qty_primary, delta_secondary=qty_sec)
         affected_products.append(product)
@@ -90,6 +145,8 @@ def create_product_entry(db: Session, entry: schemas.ProductEntryCreate, company
 
 def update_product_entry(db: Session, entry_id: int, entry_update: schemas.ProductEntryUpdate):
     from routers.inventory_router import (
+        _calc_entry_primary_qty,
+        _calc_entry_secondary_qty,
         _calc_ratio_consumption_qty,
         _sync_secondary_stock_from_primary,
         sync_product_stock_from_sources,
@@ -103,9 +160,8 @@ def update_product_entry(db: Session, entry_id: int, entry_update: schemas.Produ
     old_product = get_product(db, db_entry.product_id)
     eff_cid = getattr(db_entry, "company_id", None) or (getattr(old_product, "company_id", None) if old_product else None)
     if old_product:
-        old_conv = float(getattr(old_product, "conversion_factor", 1.0) or 1.0) or 1.0
-        old_qty_p = float(db_entry.quantity_primary_produced or 0.0)
-        old_qty_s = float(db_entry.quantity_entered or 0.0) if (db_entry.unit_type or "Primary") == "Secondary" else (old_qty_p / old_conv)
+        old_qty_p = _calc_entry_primary_qty(db_entry, old_product)
+        old_qty_s = _calc_entry_secondary_qty(db_entry, old_product)
         old_product.stock_primary = round(float(old_product.stock_primary or 0.0) - old_qty_p, 4)
         _sync_secondary_stock_from_primary(old_product, delta_primary=-old_qty_p, delta_secondary=-old_qty_s)
         affected_products.append(old_product)
@@ -124,13 +180,16 @@ def update_product_entry(db: Session, entry_id: int, entry_update: schemas.Produ
 
     new_product = get_product(db, db_entry.product_id)
     if new_product:
-        new_conv = float(getattr(new_product, "conversion_factor", 1.0) or 1.0) or 1.0
-        new_qty_primary = float(db_entry.quantity_entered or 0.0)
-        if db_entry.unit_type == "Secondary":
-            new_qty_primary = new_qty_primary * new_conv
-        new_qty_s = float(db_entry.quantity_entered or 0.0) if db_entry.unit_type == "Secondary" else (new_qty_primary / new_conv)
+        new_qty_primary, new_qty_s = _resolve_product_entry_quantities(
+            new_product,
+            unit_type=db_entry.unit_type,
+            quantity_entered=db_entry.quantity_entered,
+            quantity_primary_produced=update_data.get("quantity_primary_produced", db_entry.quantity_primary_produced),
+            quantity_secondary_produced=update_data.get("quantity_secondary_produced", getattr(db_entry, "quantity_secondary_produced", None)),
+        )
 
         db_entry.quantity_primary_produced = new_qty_primary
+        db_entry.quantity_secondary_produced = new_qty_s
         new_product.stock_primary = round(float(new_product.stock_primary or 0.0) + new_qty_primary, 4)
         _sync_secondary_stock_from_primary(new_product, delta_primary=new_qty_primary, delta_secondary=new_qty_s)
         affected_products.append(new_product)
@@ -157,6 +216,8 @@ def update_product_entry(db: Session, entry_id: int, entry_update: schemas.Produ
 
 def delete_product_entry(db: Session, entry_id: int):
     from routers.inventory_router import (
+        _calc_entry_primary_qty,
+        _calc_entry_secondary_qty,
         _calc_ratio_consumption_qty,
         _sync_secondary_stock_from_primary,
         sync_product_stock_from_sources,
@@ -170,9 +231,8 @@ def delete_product_entry(db: Session, entry_id: int):
     product = get_product(db, db_entry.product_id)
     eff_cid = getattr(db_entry, "company_id", None) or (getattr(product, "company_id", None) if product else None)
     if product:
-        conv = float(getattr(product, "conversion_factor", 1.0) or 1.0) or 1.0
-        old_qty_p = float(db_entry.quantity_primary_produced or 0.0)
-        old_qty_s = float(db_entry.quantity_entered or 0.0) if (db_entry.unit_type or "Primary") == "Secondary" else (old_qty_p / conv)
+        old_qty_p = _calc_entry_primary_qty(db_entry, product)
+        old_qty_s = _calc_entry_secondary_qty(db_entry, product)
         product.stock_primary = round(float(product.stock_primary or 0.0) - old_qty_p, 4)
         _sync_secondary_stock_from_primary(product, delta_primary=-old_qty_p, delta_secondary=-old_qty_s)
         affected_products.append(product)

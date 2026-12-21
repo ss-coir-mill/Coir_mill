@@ -501,6 +501,7 @@ class ProductEntry(Base):
     quantity_entered = Column(Float)
     unit_type = Column(String(255), default="Primary") # Primary or Secondary
     quantity_primary_produced = Column(Float) # Calculated value for stock
+    quantity_secondary_produced = Column(Float, nullable=True) # Stored independent secondary qty when Auto Convert OFF
     date = Column(DateTime, default=datetime.datetime.utcnow)
     handled_by_employee_id = Column(Integer, ForeignKey("employees.id"))
 

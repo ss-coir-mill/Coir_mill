@@ -282,6 +282,7 @@ class ProductEntryBase(BaseModel):
     quantity_entered: float
     unit_type: str = "Primary" 
     quantity_primary_produced: float = 0.0 # Calculated by backend
+    quantity_secondary_produced: Optional[float] = None
     handled_by_employee_id: int
 
 class ProductEntryCreate(ProductEntryBase):
@@ -292,6 +293,7 @@ class ProductEntryUpdate(BaseModel):
     quantity_entered: Optional[float] = None
     unit_type: Optional[str] = None
     quantity_primary_produced: Optional[float] = None
+    quantity_secondary_produced: Optional[float] = None
     handled_by_employee_id: Optional[int] = None
     date: Optional[datetime] = None
 

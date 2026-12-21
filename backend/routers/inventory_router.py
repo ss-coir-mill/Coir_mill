@@ -966,9 +966,17 @@ def _calc_ratio_consumption_qty(entry, ratio, fg_prod, rm_prod) -> float:
         return qty_primary * legacy_req
 
     fg_conv = float(getattr(fg_prod, "conversion_factor", 1.0) or 1.0) if fg_prod else 1.0
+    if fg_conv <= 0:
+        fg_conv = 1.0
     ratio_fg_unit = getattr(ratio, "fg_unit_type", None) or "Primary"
+    explicit_pri = getattr(entry, "quantity_primary_produced", None)
+    explicit_sec = getattr(entry, "quantity_secondary_produced", None)
 
-    if unit_type != ratio_fg_unit:
+    if ratio_fg_unit == "Secondary" and explicit_sec is not None:
+        produced_in_ratio_unit = float(explicit_sec)
+    elif ratio_fg_unit == "Primary" and explicit_pri is not None:
+        produced_in_ratio_unit = float(explicit_pri)
+    elif unit_type != ratio_fg_unit:
         produced_primary = qty_entered * fg_conv if unit_type == "Secondary" else qty_entered
         ratio_fg_primary = fg_ratio_qty * fg_conv if ratio_fg_unit == "Secondary" else fg_ratio_qty
         produced_in_ratio_unit = (produced_primary / ratio_fg_primary) * fg_ratio_qty if ratio_fg_primary > 0 else produced_primary
@@ -1047,11 +1055,31 @@ def _calc_entry_primary_qty(entry, prod) -> float:
     conv = float(getattr(prod, "conversion_factor", 1.0) or 1.0) if prod else 1.0
     if conv <= 0:
         conv = 1.0
+    auto_conv = bool(getattr(prod, "auto_convert", False)) if prod else True
     qp = getattr(entry, "quantity_primary_produced", None)
+    qs = getattr(entry, "quantity_secondary_produced", None)
     entered = float(getattr(entry, "quantity_entered", 0.0) or 0.0)
+    if not auto_conv and qs is not None and qp is not None:
+        return float(qp)
     if qp is None or (float(qp) == 0.0 and entered > 0.0):
         return entered * conv if _is_entry_secondary_unit(entry, prod) else entered
     return float(qp or 0.0)
+
+
+def _calc_entry_secondary_qty(entry, prod) -> float:
+    """Computes secondary-unit produced quantity for a ProductEntry without overwriting manual values."""
+    conv = float(getattr(prod, "conversion_factor", 1.0) or 1.0) if prod else 1.0
+    if conv <= 0:
+        conv = 1.0
+    qty_primary = _calc_entry_primary_qty(entry, prod)
+    if bool(getattr(prod, "auto_convert", False)):
+        return round(qty_primary / conv, 4)
+    qs = getattr(entry, "quantity_secondary_produced", None)
+    if qs is not None:
+        return float(qs)
+    if _is_entry_secondary_unit(entry, prod):
+        return float(entry.quantity_entered or 0.0)
+    return round(qty_primary / conv, 4)
 
 
 def _date_lte_as_of(raw_val, as_of_date_str: Optional[str]) -> bool:
@@ -1148,12 +1176,7 @@ def _compute_detailed_company_stock_breakdown(
             stock_map[pid] += qty_primary
             details[pid]["production_primary"] += qty_primary
             if pid in sec_stock_map:
-                if bool(getattr(prod, "auto_convert", False)):
-                    prod_sec_qty = qty_primary / conv
-                elif _is_entry_secondary_unit(entry, prod):
-                    prod_sec_qty = float(entry.quantity_entered or 0.0)
-                else:
-                    prod_sec_qty = qty_primary / conv
+                prod_sec_qty = _calc_entry_secondary_qty(entry, prod)
                 sec_stock_map[pid] += prod_sec_qty
                 details[pid]["production_secondary"] += prod_sec_qty
         for r in ratios_by_fg.get(pid, []):
@@ -1924,6 +1947,27 @@ def delete_raw_material(
     db.commit()
     return {"status": "deleted"}
 
+def _ensure_product_entry_columns(db: Session):
+    """Safely adds product_entries.quantity_secondary_produced on legacy SQLite/MySQL tables."""
+    try:
+        from sqlalchemy import text as _text
+        bind = db.get_bind()
+        if bind is None:
+            return
+        cols = {c["name"] for c in inspect(bind).get_columns("product_entries")}
+        if "quantity_secondary_produced" not in cols:
+            if bind.dialect.name == "sqlite":
+                db.execute(_text("ALTER TABLE product_entries ADD COLUMN quantity_secondary_produced FLOAT"))
+            else:
+                db.execute(_text("ALTER TABLE product_entries ADD COLUMN quantity_secondary_produced DOUBLE NULL"))
+            db.commit()
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
+
 # --- Production Entry ---
 @router.post("/production", response_model=schemas.ProductEntry)
 def log_production(
@@ -1932,6 +1976,7 @@ def log_production(
     current_user: models.User = Depends(require_permission("inventory", "create", fallback="production.logs.create")),
     db: Session = Depends(get_tenant_db)
 ):
+    _ensure_product_entry_columns(db)
     return crud.create_product_entry(db, entry, company_id=company_id)
 
 @router.get("/production", response_model=list[schemas.ProductEntry])
@@ -1941,6 +1986,7 @@ def get_production_entries(
     current_user: models.User = Depends(require_permission("inventory", "read", fallback="production.logs.view")),
     db: Session = Depends(get_tenant_db)
 ):
+    _ensure_product_entry_columns(db)
     query = db.query(models.ProductEntry).filter(
         (models.ProductEntry.company_id == company_id) | (models.ProductEntry.company_id.is_(None))
     )
@@ -1956,9 +2002,16 @@ def update_production(
     current_user: models.User = Depends(require_permission("inventory", "update", fallback="production.logs.edit")),
     db: Session = Depends(get_tenant_db)
 ):
+    _ensure_product_entry_columns(db)
+    existing = db.query(models.ProductEntry).filter(
+        models.ProductEntry.id == entry_id,
+        (models.ProductEntry.company_id == company_id) | (models.ProductEntry.company_id.is_(None)),
+    ).first()
+    if not existing:
+        raise HTTPException(status_code=404, detail="Production entry not found.")
     entry = crud.update_product_entry(db, entry_id, entry_update)
     if not entry:
-        return {"error": "Not found"}
+        raise HTTPException(status_code=404, detail="Production entry not found.")
     return entry
 
 @router.delete("/production/{entry_id}")
@@ -1968,9 +2021,16 @@ def delete_production(
     current_user: models.User = Depends(require_permission("inventory", "delete", fallback="production.logs.delete")),
     db: Session = Depends(get_tenant_db)
 ):
+    _ensure_product_entry_columns(db)
+    existing = db.query(models.ProductEntry).filter(
+        models.ProductEntry.id == entry_id,
+        (models.ProductEntry.company_id == company_id) | (models.ProductEntry.company_id.is_(None)),
+    ).first()
+    if not existing:
+        raise HTTPException(status_code=404, detail="Production entry not found.")
     success = crud.delete_product_entry(db, entry_id)
     if not success:
-        return {"error": "Not found"}
+        raise HTTPException(status_code=404, detail="Production entry not found.")
     return {"status": "deleted"}
 
 

@@ -9355,7 +9355,13 @@ class ApiService {
 
 
 
-  Future<List<Map<String, dynamic>>> _calculateConsumption(int productId, double qtyEntered, String unitType) async {
+  Future<List<Map<String, dynamic>>> _calculateConsumption(
+    int productId,
+    double qtyEntered,
+    String unitType, {
+    double? qtyPrimary,
+    double? qtySecondary,
+  }) async {
 
     final db = await _db.database;
 
@@ -9368,6 +9374,7 @@ class ApiService {
     final fgProduct = fgList.first;
 
     final double fgConv = _safeDouble(fgProduct['conversion_factor'], 1.0);
+    final double safeFgConv = fgConv > 0 ? fgConv : 1.0;
 
 
 
@@ -9383,21 +9390,25 @@ class ApiService {
 
       if (fgRatioQty <= 0) continue;
 
-
+      final String ratioFgUnit = ratio['fg_unit_type']?.toString() ?? 'Primary';
 
       double producedInRatioUnit = qtyEntered;
 
-      if (unitType != (ratio['fg_unit_type']?.toString() ?? 'Primary')) {
+      if (ratioFgUnit == 'Secondary' && qtySecondary != null) {
+        producedInRatioUnit = qtySecondary;
+      } else if (ratioFgUnit == 'Primary' && qtyPrimary != null) {
+        producedInRatioUnit = qtyPrimary;
+      } else if (unitType != ratioFgUnit) {
 
         double producedPrimary = qtyEntered;
 
-        if (unitType == 'Secondary') producedPrimary *= fgConv;
+        if (unitType == 'Secondary') producedPrimary *= safeFgConv;
 
         
 
         double ratioFGPrimary = fgRatioQty;
 
-        if ((ratio['fg_unit_type']?.toString() ?? 'Primary') == 'Secondary') ratioFGPrimary *= fgConv;
+        if (ratioFgUnit == 'Secondary') ratioFGPrimary *= safeFgConv;
 
         
 
@@ -9457,7 +9468,26 @@ class ApiService {
 
     final String unitType = data['unit_type']?.toString() ?? 'Primary';
 
+    final db = await _db.database;
 
+    final double? qtySecondary = data['quantity_secondary_produced'] != null
+        ? _safeDouble(data['quantity_secondary_produced'])
+        : (unitType.toLowerCase() == 'secondary' ? qtyEntered : null);
+
+    double qtyPrimary = _safeDouble(data['quantity_primary_produced'], -1.0);
+    if (data['quantity_primary_produced'] == null ||
+        qtyPrimary < 0 ||
+        (qtySecondary == null && qtyPrimary == 0.0 && qtyEntered > 0.0)) {
+      double conv = 1.0;
+      if (prodId > 0) {
+        final prods = await db.query('products', where: 'id = ?', whereArgs: [prodId]);
+        if (prods.isNotEmpty) {
+          conv = _safeDouble(prods.first['conversion_factor'], 1.0);
+          if (conv <= 0) conv = 1.0;
+        }
+      }
+      qtyPrimary = unitType.toLowerCase() == 'secondary' ? qtyEntered * conv : qtyEntered;
+    }
 
     // Pre-calculate consumption BEFORE opening transaction to avoid SQLite deadlock
 
@@ -9468,6 +9498,10 @@ class ApiService {
       qtyEntered,
 
       unitType,
+
+      qtyPrimary: qtyPrimary,
+
+      qtySecondary: qtySecondary,
 
     );
 
@@ -9481,27 +9515,19 @@ class ApiService {
       }
     }
 
-    final db = await _db.database;
     await db.transaction((txn) async {
       final insertData = Map<String, dynamic>.from(data);
       insertData.remove('manual_rm_id');
       insertData.remove('manual_rm_qty');
       final int entryId = await txn.insert('product_entries', insertData);
 
-      double qtyPrimary = _safeDouble(data['quantity_primary_produced'], -1.0);
-      if (qtyPrimary < 0 || (qtyPrimary == 0.0 && qtyEntered > 0.0)) {
-        double conv = 1.0;
-        if (prodId > 0) {
-          final prods = await txn.query('products', where: 'id = ?', whereArgs: [prodId]);
-          if (prods.isNotEmpty) {
-            conv = _safeDouble(prods.first['conversion_factor'], 1.0);
-            if (conv <= 0) conv = 1.0;
-          }
-        }
-        qtyPrimary = unitType.toLowerCase() == 'secondary' ? qtyEntered * conv : qtyEntered;
-      }
       if (prodId > 0) {
-        await _applyProductStockDelta(prodId, qtyPrimary, sourceModule: 'Production');
+        await _applyProductStockDelta(
+          prodId,
+          qtyPrimary,
+          deltaSecondary: qtySecondary,
+          sourceModule: 'Production',
+        );
       }
 
       for (var c in consumptions) {
@@ -9585,15 +9611,28 @@ class ApiService {
 
     final String oldUnitType = oldItem['unit_type']?.toString() ?? 'Primary';
 
+    final double? oldQtySec = oldItem['quantity_secondary_produced'] != null
+        ? _safeDouble(oldItem['quantity_secondary_produced'])
+        : (oldUnitType.toLowerCase() == 'secondary' ? oldQtyEntered : null);
+
     final double oldQtyPrimary = _safeDouble(oldItem['quantity_primary_produced'], oldQtyEntered);
 
-
+    final double resolvedOldQtyPrimary = (oldItem['quantity_primary_produced'] != null &&
+            !(oldQtySec == null && _safeDouble(oldItem['quantity_primary_produced'], 0.0) == 0.0 && oldQtyEntered > 0.0))
+        ? oldQtyPrimary
+        : oldQtyEntered;
 
     List<Map<String, dynamic>> oldConsumptions = [];
 
     if (oldProdId > 0) {
 
-      oldConsumptions = await _calculateConsumption(oldProdId, oldQtyEntered, oldUnitType);
+      oldConsumptions = await _calculateConsumption(
+        oldProdId,
+        oldQtyEntered,
+        oldUnitType,
+        qtyPrimary: resolvedOldQtyPrimary,
+        qtySecondary: oldQtySec,
+      );
 
     }
 
@@ -9605,15 +9644,34 @@ class ApiService {
 
     final String newUnitType = data['unit_type']?.toString() ?? 'Primary';
 
+    final double? newQtySec = data['quantity_secondary_produced'] != null
+        ? _safeDouble(data['quantity_secondary_produced'])
+        : (newUnitType.toLowerCase() == 'secondary' ? newQtyEntered : null);
+
     final double newQtyPrimary = _safeDouble(data['quantity_primary_produced'], newQtyEntered);
 
-
+    double resolvedNewQtyPrimary = newQtyPrimary;
+    if (data['quantity_primary_produced'] == null ||
+        (newQtySec == null && _safeDouble(data['quantity_primary_produced'], 0.0) == 0.0 && newQtyEntered > 0.0)) {
+      resolvedNewQtyPrimary = newQtyEntered;
+      if (newProdId > 0 && newUnitType.toLowerCase() == 'secondary') {
+        final pRows = await db.query('products', where: 'id = ?', whereArgs: [newProdId]);
+        final conv = pRows.isNotEmpty ? _safeDouble(pRows.first['conversion_factor'], 1.0) : 1.0;
+        resolvedNewQtyPrimary = newQtyEntered * (conv > 0 ? conv : 1.0);
+      }
+    }
 
     List<Map<String, dynamic>> newConsumptions = [];
 
     if (newProdId > 0) {
 
-      newConsumptions = await _calculateConsumption(newProdId, newQtyEntered, newUnitType);
+      newConsumptions = await _calculateConsumption(
+        newProdId,
+        newQtyEntered,
+        newUnitType,
+        qtyPrimary: resolvedNewQtyPrimary,
+        qtySecondary: newQtySec,
+      );
 
     }
 
@@ -9633,27 +9691,16 @@ class ApiService {
 
     }
 
-    final double resolvedOldQtyPrimary = (oldItem['quantity_primary_produced'] != null &&
-            !(_safeDouble(oldItem['quantity_primary_produced'], 0.0) == 0.0 && oldQtyEntered > 0.0))
-        ? oldQtyPrimary
-        : oldQtyEntered;
-
-    double resolvedNewQtyPrimary = newQtyPrimary;
-    if (data['quantity_primary_produced'] == null ||
-        (_safeDouble(data['quantity_primary_produced'], 0.0) == 0.0 && newQtyEntered > 0.0)) {
-      resolvedNewQtyPrimary = newQtyEntered;
-      if (newProdId > 0 && newUnitType.toLowerCase() == 'secondary') {
-        final pRows = await db.query('products', where: 'id = ?', whereArgs: [newProdId]);
-        final conv = pRows.isNotEmpty ? _safeDouble(pRows.first['conversion_factor'], 1.0) : 1.0;
-        resolvedNewQtyPrimary = newQtyEntered * (conv > 0 ? conv : 1.0);
-      }
-    }
-
     await db.transaction((txn) async {
 
       // 1. Revert old stock impact and any manual RM ledger entries
       if (oldProdId > 0) {
-        await _applyProductStockDelta(oldProdId, -resolvedOldQtyPrimary, sourceModule: 'Production');
+        await _applyProductStockDelta(
+          oldProdId,
+          -resolvedOldQtyPrimary,
+          deltaSecondary: oldQtySec != null ? -oldQtySec : null,
+          sourceModule: 'Production',
+        );
       }
       for (var c in oldConsumptions) {
         final rmId = _safeInt(c['rm_id']);
@@ -9690,7 +9737,12 @@ class ApiService {
 
       // 3. Apply new stock impact
       if (newProdId > 0) {
-        await _applyProductStockDelta(newProdId, resolvedNewQtyPrimary, sourceModule: 'Production');
+        await _applyProductStockDelta(
+          newProdId,
+          resolvedNewQtyPrimary,
+          deltaSecondary: newQtySec,
+          sourceModule: 'Production',
+        );
       }
       for (var c in newConsumptions) {
         final rmId = _safeInt(c['rm_id']);
@@ -9741,13 +9793,29 @@ class ApiService {
 
     final String unitType = item['unit_type']?.toString() ?? 'Primary';
 
+    final double? qtySecondary = item['quantity_secondary_produced'] != null
+        ? _safeDouble(item['quantity_secondary_produced'])
+        : (unitType.toLowerCase() == 'secondary' ? qtyEntered : null);
+
+    final double rawQtyPri = _safeDouble(item['quantity_primary_produced'], -1.0);
+    final double qtyPrimary = (item['quantity_primary_produced'] != null &&
+            !(qtySecondary == null && rawQtyPri == 0.0 && qtyEntered > 0.0))
+        ? rawQtyPri
+        : qtyEntered;
+
 
 
     List<Map<String, dynamic>> consumptions = [];
 
     if (prodId > 0) {
 
-      consumptions = await _calculateConsumption(prodId, qtyEntered, unitType);
+      consumptions = await _calculateConsumption(
+        prodId,
+        qtyEntered,
+        unitType,
+        qtyPrimary: qtyPrimary,
+        qtySecondary: qtySecondary,
+      );
 
     }
 
@@ -9755,12 +9823,13 @@ class ApiService {
 
     await db.transaction((txn) async {
 
-      final double rawQtyPri = _safeDouble(item['quantity_primary_produced'], -1.0);
-      final double qtyPrimary = (item['quantity_primary_produced'] != null && !(rawQtyPri == 0.0 && qtyEntered > 0.0))
-          ? rawQtyPri
-          : qtyEntered;
       if (prodId > 0) {
-        await _applyProductStockDelta(prodId, -qtyPrimary, sourceModule: 'Production');
+        await _applyProductStockDelta(
+          prodId,
+          -qtyPrimary,
+          deltaSecondary: qtySecondary != null ? -qtySecondary : null,
+          sourceModule: 'Production',
+        );
       }
       for (var c in consumptions) {
         final rmId = _safeInt(c['rm_id']);
