@@ -1038,4 +1038,110 @@ class CalculationService {
       'is_locked_status': isLockedStatus,
     };
   }
+
+  /// Computes a party's period balance summary for Purchase / Sales Invoices
+  /// without adding the opening balance into the invoice's own Grand Total and
+  /// without double-counting the current invoice or linked uninvoiced order.
+  static Map<String, dynamic> calculateInvoicePartyBalanceSummary({
+    required bool isPurchase,
+    required Map<String, dynamic>? periodBalance,
+    required double currentInvoiceTotal,
+    double currentInvoicePaid = 0.0,
+    double currentInvoiceDiscount = 0.0,
+    bool isEditMode = false,
+    double savedInvoiceTotal = 0.0,
+    double savedInvoicePaid = 0.0,
+    double savedInvoiceDiscount = 0.0,
+    double recordedPaymentTotal = 0.0,
+    double recordedDiscountTotal = 0.0,
+    bool hasLinkedUninvoicedOrder = false,
+    double linkedOrderTotal = 0.0,
+    double linkedOrderSettled = 0.0,
+    String? periodName,
+  }) {
+    final pb = periodBalance ?? const <String, dynamic>{};
+
+    double parseSignedOpening() {
+      if (pb['opening_signed'] is num) {
+        return (pb['opening_signed'] as num).toDouble();
+      }
+      final rawMag = ((pb['opening_balance'] ?? pb['opening_amount']) as num?)?.toDouble() ?? 0.0;
+      final dir = (pb['opening_direction'] ?? '').toString().trim().toLowerCase();
+      if (isPurchase) {
+        return dir == 'debit' ? -rawMag : rawMag;
+      } else {
+        return dir == 'credit' ? -rawMag : rawMag;
+      }
+    }
+
+    final double openingSigned = parseSignedOpening();
+    final double totalIncreases = (pb['total_increases'] as num?)?.toDouble() ?? 0.0;
+    final double totalDecreases = (pb['total_decreases'] as num?)?.toDouble() ?? 0.0;
+
+    final double currentInputSettled =
+        (currentInvoicePaid < 0 ? 0.0 : currentInvoicePaid) +
+        (currentInvoiceDiscount < 0 ? 0.0 : currentInvoiceDiscount);
+
+    double otherInvoicesTotal = totalIncreases;
+    double otherPaymentsTotal = totalDecreases;
+    double effectiveCurrentSettled = currentInputSettled;
+
+    if (isEditMode) {
+      otherInvoicesTotal = (totalIncreases - savedInvoiceTotal) < 0 ? 0.0 : (totalIncreases - savedInvoiceTotal);
+      final double savedSettledInPeriod = recordedPaymentTotal > 0.005
+          ? (recordedPaymentTotal + recordedDiscountTotal)
+          : (savedInvoicePaid + savedInvoiceDiscount);
+      otherPaymentsTotal = (totalDecreases - savedSettledInPeriod) < 0 ? 0.0 : (totalDecreases - savedSettledInPeriod);
+      if (recordedPaymentTotal > 0.005) {
+        final double recTotal = recordedPaymentTotal + recordedDiscountTotal;
+        effectiveCurrentSettled = currentInputSettled > recTotal ? currentInputSettled : recTotal;
+      }
+    } else if (hasLinkedUninvoicedOrder) {
+      otherInvoicesTotal = (totalIncreases - linkedOrderTotal) < 0 ? 0.0 : (totalIncreases - linkedOrderTotal);
+      otherPaymentsTotal = (totalDecreases - linkedOrderSettled) < 0 ? 0.0 : (totalDecreases - linkedOrderSettled);
+    }
+
+    final double previousBalanceSigned = openingSigned + otherInvoicesTotal - otherPaymentsTotal;
+    final double closingSigned = previousBalanceSigned + currentInvoiceTotal - effectiveCurrentSettled;
+
+    String dirCode(double s) {
+      if (isPurchase) return s >= -0.005 ? 'Cr' : 'Dr';
+      return s >= -0.005 ? 'Dr' : 'Cr';
+    }
+
+    String dirName(double s) => dirCode(s) == 'Cr' ? 'credit' : 'debit';
+
+    String dirLabel(double s) {
+      if (isPurchase) {
+        return s >= -0.005 ? 'Payable (Cr)' : 'Advance (Dr)';
+      }
+      return s >= -0.005 ? 'Receivable (Dr)' : 'Advance (Cr)';
+    }
+
+    double r2(double v) => double.parse(v.toStringAsFixed(2));
+
+    return <String, dynamic>{
+      'period_name': (periodName ?? pb['period_name'])?.toString(),
+      'opening_balance': r2(openingSigned.abs()),
+      'opening_signed': r2(openingSigned),
+      'opening_direction': dirName(openingSigned),
+      'opening_direction_code': dirCode(openingSigned),
+      'opening_direction_label': dirLabel(openingSigned),
+      'other_invoices_total': r2(otherInvoicesTotal),
+      'other_payments_total': r2(otherPaymentsTotal),
+      'previous_balance': r2(previousBalanceSigned.abs()),
+      'previous_balance_signed': r2(previousBalanceSigned),
+      'previous_direction': dirName(previousBalanceSigned),
+      'previous_direction_code': dirCode(previousBalanceSigned),
+      'previous_direction_label': dirLabel(previousBalanceSigned),
+      'current_invoice_total': r2(currentInvoiceTotal),
+      'current_invoice_payments': r2(effectiveCurrentSettled),
+      'total_payments_adjustments': r2(otherPaymentsTotal + effectiveCurrentSettled),
+      'closing_balance': r2(closingSigned.abs()),
+      'closing_signed': r2(closingSigned),
+      'closing_direction': dirName(closingSigned),
+      'closing_direction_code': dirCode(closingSigned),
+      'closing_direction_label': dirLabel(closingSigned),
+    };
+  }
 }

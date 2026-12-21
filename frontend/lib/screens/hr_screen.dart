@@ -3736,224 +3736,49 @@ class _JobWorkTabState extends State<JobWorkTab> {
       return;
     }
 
-    String selectedJobType = jobTypes.first['name']?.toString() ?? '';
-    final priceCtrl = TextEditingController();
-    final qtyCtrl = TextEditingController(text: '1');
-    DateTime selectedDate = DateTime.now();
-    final dateCtrl = TextEditingController(text: FormatService.formatDate(selectedDate));
-    final List<Map<String, dynamic>> selectedEmployees = [];
-
     showDialog(
       context: context,
-      builder: (context) {
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            final price = double.tryParse(priceCtrl.text) ?? 0.0;
-            final qty = double.tryParse(qtyCtrl.text) ?? 0.0;
-            final total = price * qty;
-            final empShare = selectedEmployees.isNotEmpty ? total / selectedEmployees.length : 0.0;
-
-            return AlertDialog(
-              title: const Text('Add Job Work Entry'),
-              content: SizedBox(
-                width: double.maxFinite,
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      DropdownButtonFormField<String>(
-                        value: selectedJobType,
-                        items: jobTypes.map((jt) {
-                          final name = jt['name']?.toString() ?? '';
-                          return DropdownMenuItem<String>(
-                            value: name,
-                            child: Text(name),
-                          );
-                        }).toList(),
-                        onChanged: (v) {
-                          if (v != null) {
-                            setDialogState(() => selectedJobType = v);
-                          }
-                        },
-                        decoration: const InputDecoration(labelText: 'Job Work Type'),
-                      ),
-                      const SizedBox(height: 12),
-                      TextField(
-                        controller: priceCtrl,
-                        decoration: InputDecoration(
-                          labelText: 'Price / Unit (${FormatService.currencySymbol})',
-                          prefixText: '${FormatService.currencySymbol} ',
-                        ),
-                        keyboardType: TextInputType.number,
-                        onChanged: (_) => setDialogState(() {}),
-                      ),
-                      const SizedBox(height: 12),
-                      TextField(
-                        controller: qtyCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Quantity',
-                        ),
-                        keyboardType: TextInputType.number,
-                        onChanged: (_) => setDialogState(() {}),
-                      ),
-                      const SizedBox(height: 12),
-                      InkWell(
-                        onTap: () async {
-                          final date = await showDatePicker(
-                            context: context,
-                            initialDate: selectedDate,
-                            firstDate: DateTime(2020),
-                            lastDate: DateTime(2030),
-                          );
-                          if (date != null) {
-                            setDialogState(() {
-                              selectedDate = date;
-                              dateCtrl.text = FormatService.formatDate(date);
-                            });
-                          }
-                        },
-                        child: IgnorePointer(
-                          child: TextField(
-                            controller: dateCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'Date',
-                              suffixIcon: Icon(Icons.calendar_today),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: Colors.blue.shade50,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Column(
-                          children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                const Text('Total Amount:', style: TextStyle(fontWeight: FontWeight.bold)),
-                                Text('${FormatService.currencySymbol}${total.toStringAsFixed(2)}', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.blue.shade800, fontSize: 16)),
-                              ],
-                            ),
-                            if (selectedEmployees.isNotEmpty) ...[
-                              const Divider(height: 12),
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Text('Per Employee (${selectedEmployees.length}):', style: const TextStyle(fontSize: 12)),
-                                  Text('${FormatService.currencySymbol}${empShare.toStringAsFixed(2)}', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.green.shade800, fontSize: 13)),
-                                ],
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      const Text('Assign Employees:', style: TextStyle(fontWeight: FontWeight.bold)),
-                      const SizedBox(height: 8),
-                      Container(
-                        decoration: BoxDecoration(
-                          border: Border.all(color: Colors.grey.shade300),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: SizedBox(
-                          height: 180,
-                          child: ListView.builder(
-                            itemCount: employees.length,
-                            itemBuilder: (context, idx) {
-                              final emp = Map<String, dynamic>.from(employees[idx]);
-                              final isSelected = selectedEmployees.any((e) => e['id'] == emp['id']);
-                              return CheckboxListTile(
-                                dense: true,
-                                title: Text(emp['name'] ?? ''),
-                                subtitle: Text(emp['designation'] ?? ''),
-                                value: isSelected,
-                                onChanged: (bool? checked) {
-                                  setDialogState(() {
-                                    if (checked == true) {
-                                      selectedEmployees.add(emp);
-                                    } else {
-                                      selectedEmployees.removeWhere((e) => e['id'] == emp['id']);
-                                    }
-                                  });
-                                },
-                              );
-                            },
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+      builder: (dialogCtx) => JobWorkAddDialog(
+        jobTypes: jobTypes,
+        employees: employees,
+        onSave: (payload) async {
+          if (mounted) {
+            setState(() => _isLoading = true);
+          }
+          try {
+            await api.addJobWorkEntry(
+              jobType: payload['jobType'] as String,
+              pricePerUnit: payload['pricePerUnit'] as double,
+              quantity: payload['quantity'] as double,
+              date: payload['date'] as String,
+              selectedEmployees: List<Map<String, dynamic>>.from(
+                payload['selectedEmployees'] as List,
               ),
-              actions: [
-                TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-                FilledButton(
-                  onPressed: () async {
-                    if (selectedJobType.isEmpty) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Please select a valid Job Work Type.')),
-                      );
-                      return;
-                    }
-                    if (price <= 0 || qty <= 0) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Please enter valid Price and Quantity.')),
-                      );
-                      return;
-                    }
-                    if (selectedEmployees.isEmpty) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Please select at least one employee for the job.')),
-                      );
-                      return;
-                    }
-
-                    Navigator.pop(context);
-                    setState(() => _isLoading = true);
-
-                    try {
-                      await api.addJobWorkEntry(
-                        jobType: selectedJobType,
-                        pricePerUnit: price,
-                        quantity: qty,
-                        date: FormatService.toIsoDate(dateCtrl.text),
-                        selectedEmployees: selectedEmployees,
-                      );
-                      if (mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Job Work entry saved successfully!'),
-                            backgroundColor: Colors.teal,
-                          ),
-                        );
-                      }
-                    } catch (e) {
-                      if (mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text('Failed to save Job Work entry: $e'),
-                            backgroundColor: Colors.red,
-                          ),
-                        );
-                      }
-                    } finally {
-                      if (mounted) {
-                        _loadData();
-                      }
-                    }
-                  },
-                  child: const Text('Save Job Work'),
-                ),
-              ],
             );
-          },
-        );
-      },
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Job Work entry saved successfully!'),
+                  backgroundColor: Colors.teal,
+                ),
+              );
+            }
+          } catch (e) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text('Failed to save Job Work entry: $e'),
+                  backgroundColor: Colors.red,
+                ),
+              );
+            }
+          } finally {
+            if (mounted) {
+              _loadData();
+            }
+          }
+        },
+      ),
     );
   }
 
@@ -5644,6 +5469,531 @@ class _PayslipScreenState extends State<PayslipScreen> {
                 ],
               ),
             ),
+    );
+  }
+}
+
+class JobWorkAddDialog extends StatefulWidget {
+  final List<Map<String, dynamic>> jobTypes;
+  final List<dynamic> employees;
+  final Future<void> Function(Map<String, dynamic> payload) onSave;
+
+  const JobWorkAddDialog({
+    super.key,
+    required this.jobTypes,
+    required this.employees,
+    required this.onSave,
+  });
+
+  @override
+  State<JobWorkAddDialog> createState() => _JobWorkAddDialogState();
+}
+
+class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
+  late String _selectedJobType;
+  final TextEditingController _priceCtrl = TextEditingController();
+  final TextEditingController _qtyCtrl = TextEditingController(text: '1');
+  late DateTime _selectedDate;
+  late TextEditingController _dateCtrl;
+  final TextEditingController _empSearchCtrl = TextEditingController();
+  final ScrollController _empScrollCtrl = ScrollController();
+  final List<Map<String, dynamic>> _selectedEmployees = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedJobType = widget.jobTypes.isNotEmpty
+        ? (widget.jobTypes.first['name']?.toString() ?? '')
+        : '';
+    _selectedDate = DateTime.now();
+    _dateCtrl = TextEditingController(
+      text: FormatService.formatDate(_selectedDate),
+    );
+  }
+
+  @override
+  void dispose() {
+    _priceCtrl.dispose();
+    _qtyCtrl.dispose();
+    _dateCtrl.dispose();
+    _empSearchCtrl.dispose();
+    _empScrollCtrl.dispose();
+    super.dispose();
+  }
+
+  bool _isEmployeeSelected(dynamic empId) =>
+      _selectedEmployees.any((e) => e['id'] == empId);
+
+  void _toggleEmployee(Map<String, dynamic> emp, bool checked) {
+    setState(() {
+      if (checked) {
+        if (!_isEmployeeSelected(emp['id'])) {
+          _selectedEmployees.add(emp);
+        }
+      } else {
+        _selectedEmployees.removeWhere((e) => e['id'] == emp['id']);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final price = double.tryParse(_priceCtrl.text) ?? 0.0;
+    final qty = double.tryParse(_qtyCtrl.text) ?? 0.0;
+    final total = price * qty;
+    final empShare =
+        _selectedEmployees.isNotEmpty ? total / _selectedEmployees.length : 0.0;
+
+    final query = _empSearchCtrl.text.trim().toLowerCase();
+    final filteredEmployees = widget.employees.where((e) {
+      if (e is! Map) return false;
+      if (query.isEmpty) return true;
+      final name = (e['name'] ?? '').toString().toLowerCase();
+      final desig = (e['designation'] ?? '').toString().toLowerCase();
+      return name.contains(query) || desig.contains(query);
+    }).toList();
+
+    final mq = MediaQuery.of(context);
+    final double usableHeight = math.max(
+      280.0,
+      mq.size.height - mq.viewInsets.bottom,
+    );
+    final double listHeight = math.min(
+      360.0,
+      math.max(240.0, usableHeight * 0.40),
+    );
+
+    final bool allFilteredSelected = filteredEmployees.isNotEmpty &&
+        filteredEmployees.every((e) => _isEmployeeSelected((e as Map)['id']));
+
+    return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+      titlePadding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+      contentPadding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      title: const Text('Add Job Work Entry'),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 540,
+            maxHeight: usableHeight * 0.78,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                DropdownButtonFormField<String>(
+                  value: widget.jobTypes.any(
+                          (jt) => (jt['name']?.toString() ?? '') == _selectedJobType)
+                      ? _selectedJobType
+                      : null,
+                  isExpanded: true,
+                  items: widget.jobTypes.map((jt) {
+                    final name = jt['name']?.toString() ?? '';
+                    return DropdownMenuItem<String>(
+                      value: name,
+                      child: Text(name, overflow: TextOverflow.ellipsis),
+                    );
+                  }).toList(),
+                  onChanged: (v) {
+                    if (v != null) {
+                      setState(() => _selectedJobType = v);
+                    }
+                  },
+                  decoration: const InputDecoration(
+                    labelText: 'Job Work Type',
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        key: const Key('jw_price_field'),
+                        controller: _priceCtrl,
+                        decoration: InputDecoration(
+                          labelText:
+                              'Price / Unit (${FormatService.currencySymbol})',
+                          prefixText: '${FormatService.currencySymbol} ',
+                          isDense: true,
+                        ),
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: TextField(
+                        key: const Key('jw_qty_field'),
+                        controller: _qtyCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Quantity',
+                          isDense: true,
+                        ),
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                InkWell(
+                  onTap: () async {
+                    final date = await showDatePicker(
+                      context: context,
+                      initialDate: _selectedDate,
+                      firstDate: DateTime(2020),
+                      lastDate: DateTime(2030),
+                    );
+                    if (date != null && mounted) {
+                      setState(() {
+                        _selectedDate = date;
+                        _dateCtrl.text = FormatService.formatDate(date);
+                      });
+                    }
+                  },
+                  child: IgnorePointer(
+                    child: TextField(
+                      controller: _dateCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Date',
+                        isDense: true,
+                        suffixIcon: Icon(Icons.calendar_today, size: 18),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? Colors.blueGrey.shade800
+                        : Colors.blue.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Total Amount:',
+                              style: TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            '${FormatService.currencySymbol}${total.toStringAsFixed(2)}',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: isDark
+                                  ? Colors.lightBlue.shade200
+                                  : Colors.blue.shade800,
+                              fontSize: 15,
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (_selectedEmployees.isNotEmpty) ...[
+                        const Divider(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'Per Employee (${_selectedEmployees.length}):',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              '${FormatService.currencySymbol}${empShare.toStringAsFixed(2)}',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                color: isDark
+                                    ? Colors.greenAccent.shade200
+                                    : Colors.green.shade800,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Assign Employees (${_selectedEmployees.length}/${widget.employees.length})',
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      onPressed: filteredEmployees.isEmpty
+                          ? null
+                          : () {
+                              setState(() {
+                                if (allFilteredSelected) {
+                                  final filteredIds = filteredEmployees
+                                      .map((e) => (e as Map)['id'])
+                                      .toSet();
+                                  _selectedEmployees.removeWhere(
+                                    (e) => filteredIds.contains(e['id']),
+                                  );
+                                } else {
+                                  for (final raw in filteredEmployees) {
+                                    final emp = Map<String, dynamic>.from(
+                                      raw as Map,
+                                    );
+                                    if (!_isEmployeeSelected(emp['id'])) {
+                                      _selectedEmployees.add(emp);
+                                    }
+                                  }
+                                }
+                              });
+                            },
+                      child: Text(
+                        allFilteredSelected ? 'Clear All' : 'Select All',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                TextField(
+                  key: const Key('jw_emp_search_field'),
+                  controller: _empSearchCtrl,
+                  decoration: InputDecoration(
+                    hintText: 'Search employee...',
+                    prefixIcon: const Icon(Icons.search, size: 18),
+                    suffixIcon: query.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.clear, size: 16),
+                            onPressed: () {
+                              _empSearchCtrl.clear();
+                              setState(() {});
+                            },
+                          )
+                        : null,
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+                const SizedBox(height: 8),
+                Container(
+                  height: listHeight,
+                  decoration: BoxDecoration(
+                    border: Border.all(
+                      color: isDark
+                          ? Colors.grey.shade700
+                          : Colors.grey.shade300,
+                    ),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: filteredEmployees.isEmpty
+                      ? const Center(
+                          child: Text(
+                            'No matching employees found.',
+                            style: TextStyle(color: Colors.grey, fontSize: 13),
+                          ),
+                        )
+                      : Scrollbar(
+                          controller: _empScrollCtrl,
+                          thumbVisibility: true,
+                          child: ListView.separated(
+                            key: const Key('jw_assign_employee_list'),
+                            controller: _empScrollCtrl,
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            itemCount: filteredEmployees.length,
+                            separatorBuilder: (_, __) => Divider(
+                              height: 1,
+                              color: isDark
+                                  ? Colors.grey.shade800
+                                  : Colors.grey.shade200,
+                            ),
+                            itemBuilder: (context, idx) {
+                              final emp = Map<String, dynamic>.from(
+                                filteredEmployees[idx] as Map,
+                              );
+                              final isSelected = _isEmployeeSelected(emp['id']);
+                              final name =
+                                  (emp['name'] ?? '').toString().trim();
+                              final designation =
+                                  (emp['designation'] ?? '').toString().trim();
+                              return Material(
+                                type: MaterialType.transparency,
+                                child: InkWell(
+                                  onTap: () => _toggleEmployee(emp, !isSelected),
+                                  child: ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      minHeight: 42,
+                                    ),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 6,
+                                      ),
+                                      child: Row(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.center,
+                                        children: [
+                                          SizedBox(
+                                            width: 24,
+                                            height: 24,
+                                            child: Checkbox(
+                                              value: isSelected,
+                                              materialTapTargetSize:
+                                                  MaterialTapTargetSize
+                                                      .shrinkWrap,
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              onChanged: (checked) =>
+                                                  _toggleEmployee(
+                                                emp,
+                                                checked == true,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 10),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Text(
+                                                  name,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  textAlign: TextAlign.left,
+                                                  style: const TextStyle(
+                                                    fontWeight: FontWeight.w600,
+                                                    fontSize: 13.5,
+                                                  ),
+                                                ),
+                                                if (designation.isNotEmpty)
+                                                  Text(
+                                                    designation,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    textAlign: TextAlign.left,
+                                                    style: TextStyle(
+                                                      fontSize: 11.5,
+                                                      color: isDark
+                                                          ? Colors.grey.shade400
+                                                          : Colors
+                                                              .grey.shade700,
+                                                    ),
+                                                  ),
+                                              ],
+                                            ),
+                                          ),
+                                          if (isSelected && empShare > 0) ...[
+                                            const SizedBox(width: 8),
+                                            Text(
+                                              '${FormatService.currencySymbol}${empShare.toStringAsFixed(2)}',
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                                color: isDark
+                                                    ? Colors.greenAccent.shade200
+                                                    : Colors.green.shade800,
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const Key('jw_save_btn'),
+          onPressed: () async {
+            if (_selectedJobType.isEmpty) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Please select a valid Job Work Type.'),
+                ),
+              );
+              return;
+            }
+            if (price <= 0 || qty <= 0) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Please enter valid Price and Quantity.'),
+                ),
+              );
+              return;
+            }
+            if (_selectedEmployees.isEmpty) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text(
+                    'Please select at least one employee for the job.',
+                  ),
+                ),
+              );
+              return;
+            }
+
+            Navigator.pop(context);
+            await widget.onSave({
+              'jobType': _selectedJobType,
+              'pricePerUnit': price,
+              'quantity': qty,
+              'date': FormatService.toIsoDate(_dateCtrl.text),
+              'selectedEmployees': List<Map<String, dynamic>>.from(
+                _selectedEmployees,
+              ),
+            });
+          },
+          child: const Text('Save Job Work'),
+        ),
+      ],
     );
   }
 }

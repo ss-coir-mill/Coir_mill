@@ -149,6 +149,7 @@ def create_company_financial_period(
 def get_active_entity_period_balances(
     entity_type: str = Query(..., pattern="^(employee_advance|client|vendor|payment_account)$"),
     period_id: Optional[int] = Query(None),
+    as_of_date: Optional[str] = Query(None),
     company: models.Company = Depends(get_current_company),
     current_user: models.User = Depends(auth.get_current_user),
     reg_db: Session = Depends(get_registry_db),
@@ -161,6 +162,7 @@ def get_active_entity_period_balances(
         company_id,
         entity_type,
         period_id=period_id,
+        as_of_date=as_of_date,
         reg_db=reg_db,
     )
 

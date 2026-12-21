@@ -16,6 +16,7 @@ import '../services/transaction_service.dart';
 import '../providers/company_provider.dart';
 import '../widgets/bulk_payment_dialog.dart';
 import '../widgets/invoice_payment_dialog.dart';
+import '../widgets/party_balance_summary_card.dart';
 import '../widgets/read_only_field_display.dart';
 import '../widgets/remark_display.dart';
 import 'package:path/path.dart' as p;
@@ -73,9 +74,13 @@ class _GstInvoiceListTabState extends State<GstInvoiceListTab> {
   }
 
   Future<void> _open(int id) async {
-    final inv = await _svc.getGstInvoiceById(id);
-    if (inv == null || !mounted) return;
     final api = Provider.of<ApiService>(context, listen: false);
+    Map<String, dynamic>? inv;
+    try {
+      inv = await api.getGstInvoiceById(id);
+    } catch (_) {}
+    inv ??= await _svc.getGstInvoiceById(id);
+    if (inv == null || !mounted) return;
     final company = await api.getCompanyProfile() ?? {};
     await _openInBrowser(inv, company);
   }
@@ -382,9 +387,17 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
 
   // Customer
   List<Map<String, dynamic>> _customers = [];
+  List<Map<String, dynamic>> _clientsList = [];
+  List<Map<String, dynamic>> _clientPeriodItems = [];
   int? _selectedCustomerId;
+  int? _saleOrderClientId;
   Map<String, dynamic>? _customerPeriodBalance;
   String? _customerPeriodName;
+  double _originalSavedGrandTotal = 0.0;
+  double _originalSavedPaid = 0.0;
+  double _originalSavedDiscount = 0.0;
+  double _linkedSaleOrigTotal = 0.0;
+  double _linkedSaleOrigSettled = 0.0;
   final _nameCtrl = TextEditingController();
   final _gstinCtrl = TextEditingController();
   final _stateCtrl = TextEditingController();
@@ -562,29 +575,18 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       api.getAppConfigurations(category: 'Payment Mode', status: 'Active').catchError((_) => <Map<String, dynamic>>[]),
       api.getProducts().catchError((_) => <dynamic>[]),
       api.getProductSubTypes().catchError((_) => <Map<String, dynamic>>[]),
+      api.getClients().catchError((_) => <dynamic>[]),
     ]);
     if (!mounted) return;
     _customers = ((initResults[0] as List?) ?? [])
         .whereType<Map>()
         .map((e) => Map<String, dynamic>.from(e))
         .toList();
-    try {
-      final cpResp = await api.getEntityPeriodBalances('client');
-      if (cpResp != null) {
-        final pName = (cpResp['period'] is Map) ? (cpResp['period'] as Map)['name']?.toString() : null;
-        final items = (cpResp['items'] as List?) ?? [];
-        if (_selectedCustomerId != null) {
-          final match = items.whereType<Map>().firstWhere(
-            (r) => _toIntVal(r['entity_id']) == _selectedCustomerId,
-            orElse: () => <String, dynamic>{},
-          );
-          if (match.isNotEmpty) {
-            _customerPeriodBalance = Map<String, dynamic>.from(match);
-            _customerPeriodName = pName;
-          }
-        }
-      }
-    } catch (_) {}
+    _clientsList = ((initResults[6] as List?) ?? [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    await _refreshCustomerPeriodBalances(forDate: _date);
     final Map<String, dynamic>? company = initResults[1] as Map<String, dynamic>?;
     final List<Map<String, dynamic>> pAccs = ((initResults[2] as List?) ?? [])
         .whereType<Map>()
@@ -714,6 +716,15 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       final dAmt = (inv['discount'] as num?)?.toDouble() ?? 0.0;
       _discountCtrl.text = dAmt > 0 ? dAmt.toStringAsFixed(2) : '';
       final grandTotVal = (inv['grand_total'] as num?)?.toDouble() ?? 0.0;
+      _originalSavedGrandTotal = grandTotVal;
+      _originalSavedPaid = pAmt;
+      _originalSavedDiscount = dAmt;
+      if (inv['period_balance'] is Map) {
+        final pb = Map<String, dynamic>.from(inv['period_balance'] as Map);
+        _customerPeriodBalance = pb;
+        _customerPeriodName ??= pb['period_name']?.toString();
+      }
+      _resolveCustomerPeriodBalance();
       if (FormatService.isSalesTotalEditable && grandTotVal > 0) {
         _manualGrandTotal = grandTotVal;
         _manualGrandTotalCtrl.text = grandTotVal.toStringAsFixed(grandTotVal == grandTotVal.roundToDouble() ? 0 : 2);
@@ -934,8 +945,110 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     _paidAmountCtrl.text = p.toStringAsFixed(2);
   }
 
+  Future<void> _refreshCustomerPeriodBalances({DateTime? forDate}) async {
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      final targetDate = forDate ?? _date;
+      final iso = '${targetDate.year.toString().padLeft(4, '0')}-${targetDate.month.toString().padLeft(2, '0')}-${targetDate.day.toString().padLeft(2, '0')}';
+      final cpResp = await api.getEntityPeriodBalances('client', asOfDate: iso);
+      if (cpResp != null) {
+        final pName = (cpResp['period'] is Map) ? (cpResp['period'] as Map)['name']?.toString() : null;
+        final items = ((cpResp['items'] as List?) ?? [])
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        _clientPeriodItems = items;
+        if (pName != null && pName.isNotEmpty) {
+          _customerPeriodName = pName;
+        }
+        _resolveCustomerPeriodBalance();
+        if (mounted) setState(() {});
+      }
+    } catch (_) {}
+  }
+
+  void _resolveCustomerPeriodBalance() {
+    if (_clientPeriodItems.isEmpty) return;
+    int? resolvedClientId = _saleOrderClientId;
+    final gstinNorm = _gstinCtrl.text.trim().toLowerCase();
+    final nameNorm = _nameCtrl.text.trim().toLowerCase();
+
+    if (resolvedClientId == null && _clientsList.isNotEmpty) {
+      if (gstinNorm.isNotEmpty) {
+        final cMatch = _clientsList.firstWhere(
+          (c) => (c['gstin'] ?? '').toString().trim().toLowerCase() == gstinNorm,
+          orElse: () => <String, dynamic>{},
+        );
+        if (cMatch.isNotEmpty) resolvedClientId = _toIntVal(cMatch['id']);
+      }
+      if (resolvedClientId == null && nameNorm.isNotEmpty) {
+        final cMatch = _clientsList.firstWhere(
+          (c) => ((c['company_name'] ?? c['name'] ?? '').toString().trim().toLowerCase()) == nameNorm,
+          orElse: () => <String, dynamic>{},
+        );
+        if (cMatch.isNotEmpty) resolvedClientId = _toIntVal(cMatch['id']);
+      }
+    }
+
+    Map<String, dynamic>? matchedRow;
+    if (resolvedClientId != null) {
+      final hit = _clientPeriodItems.firstWhere(
+        (r) => _toIntVal(r['entity_id']) == resolvedClientId,
+        orElse: () => <String, dynamic>{},
+      );
+      if (hit.isNotEmpty) matchedRow = hit;
+    }
+    if (matchedRow == null && gstinNorm.isNotEmpty) {
+      final hit = _clientPeriodItems.firstWhere(
+        (r) => (r['entity_meta'] ?? '').toString().trim().toLowerCase() == gstinNorm,
+        orElse: () => <String, dynamic>{},
+      );
+      if (hit.isNotEmpty) matchedRow = hit;
+    }
+    if (matchedRow == null && nameNorm.isNotEmpty) {
+      final hit = _clientPeriodItems.firstWhere(
+        (r) => (r['entity_name'] ?? '').toString().trim().toLowerCase() == nameNorm,
+        orElse: () => <String, dynamic>{},
+      );
+      if (hit.isNotEmpty) matchedRow = hit;
+    }
+    if (matchedRow != null) {
+      _customerPeriodBalance = Map<String, dynamic>.from(matchedRow);
+    }
+  }
+
+  Map<String, dynamic>? _currentCustomerPeriodSummary() {
+    if (_customerPeriodBalance == null) return null;
+    final double liveGrandTotal = (_gst['grand_total'] ?? 0.0);
+    final double paidNow = double.tryParse(_paidAmountCtrl.text.trim()) ?? 0.0;
+    final double discNow = double.tryParse(_discountCtrl.text.trim()) ?? 0.0;
+    return CalculationService.calculateInvoicePartyBalanceSummary(
+      isPurchase: false,
+      periodBalance: _customerPeriodBalance,
+      currentInvoiceTotal: liveGrandTotal,
+      currentInvoicePaid: paidNow,
+      currentInvoiceDiscount: discNow,
+      isEditMode: widget.editInvoiceId != null,
+      savedInvoiceTotal: _originalSavedGrandTotal,
+      savedInvoicePaid: _originalSavedPaid,
+      savedInvoiceDiscount: _originalSavedDiscount,
+      recordedPaymentTotal: _recordedPaymentTotal,
+      recordedDiscountTotal: _recordedDiscountTotal,
+      hasLinkedUninvoicedOrder: widget.editInvoiceId == null && _saleId != null && _previousPaid <= 0.005,
+      linkedOrderTotal: _linkedSaleOrigTotal,
+      linkedOrderSettled: _linkedSaleOrigSettled,
+      periodName: _customerPeriodName ?? _customerPeriodBalance?['period_name']?.toString(),
+    );
+  }
+
   Future<void> _applyPendingSaleData(Map<String, dynamic> data) async {
     _saleId = data['saleId'] as int?;
+    _saleOrderClientId = _toIntVal(data['clientId'] ?? data['client_id']);
+    _linkedSaleOrigTotal = (data['total_amount'] as num?)?.toDouble() ??
+        (data['totalAmount'] as num?)?.toDouble() ??
+        0.0;
+    _linkedSaleOrigSettled = ((data['paid_amount'] as num?)?.toDouble() ?? 0.0) +
+        ((data['discount'] as num?)?.toDouble() ?? 0.0);
     final rawSoDate = (data['sale_order_date'] ?? data['order_date'] ?? data['date'] ?? '').toString().trim();
     if (rawSoDate.isNotEmpty) {
       _saleOrderDateStr = _formatDisplayDate(rawSoDate);
@@ -1011,6 +1124,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       _phoneCtrl.text = (data['clientPhone'] ?? '').toString();
       _contactCtrl.text = (data['clientContact'] ?? '').toString();
     }
+    _resolveCustomerPeriodBalance();
 
     _remarksCtrl.text = data['remarks'] ?? '';
     _vehicleCtrl.text = data['vehicle_no'] ?? '';
@@ -1318,6 +1432,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     _addrCtrl.text = c['address'] ?? '';
     _contactCtrl.text = c['contact_person'] ?? '';
     _phoneCtrl.text = c['phone'] ?? '';
+    _resolveCustomerPeriodBalance();
     setState(() {});
   }
 
@@ -1561,19 +1676,29 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         widget.onSaved!();
       }
 
-      final fullInv = updatedFromApi ?? await _svc.getGstInvoiceById(id);
-      if (!mounted) return;
       final api = Provider.of<ApiService>(context, listen: false);
+      Map<String, dynamic>? fetchedFromApi;
+      try {
+        fetchedFromApi = await api.getGstInvoiceById(id);
+      } catch (_) {}
+      final rawFullInv = updatedFromApi ?? fetchedFromApi ?? await _svc.getGstInvoiceById(id);
+      await _refreshCustomerPeriodBalances(forDate: _date);
+      final Map<String, dynamic> fullInv = Map<String, dynamic>.from(rawFullInv ?? invData);
+      if (fullInv['period_balance'] == null) {
+        final fallbackSummary = _currentCustomerPeriodSummary();
+        if (fallbackSummary != null) fullInv['period_balance'] = fallbackSummary;
+      }
+      if (!mounted) return;
       final company = await api.getCompanyProfile() ?? {};
 
-      if (fullInv != null && widget.editInvoiceId == null) {
+      if (widget.editInvoiceId == null) {
         _openInBrowser(fullInv, company);
       }
 
       if (mounted) {
         setState(() {
           _saving = false;
-          _generatedInvoice = fullInv ?? invData;
+          _generatedInvoice = fullInv;
           _errorMessage = null;
         });
       }
@@ -1843,6 +1968,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                       );
                       if (picked != null) {
                         setState(() => _date = picked);
+                        _refreshCustomerPeriodBalances(forDate: picked);
                       }
                     },
                     child: InputDecorator(
@@ -1880,35 +2006,20 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
               required: true,
               readOnly: true,
             ),
-            if (_customerPeriodBalance != null)
-              Container(
-                key: const Key('gst_client_period_balance_banner'),
-                margin: const EdgeInsets.only(bottom: 8),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                decoration: BoxDecoration(
-                  color: Colors.indigo.shade50,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.indigo.shade200),
-                ),
-                child: Wrap(
-                  spacing: 12,
-                  runSpacing: 4,
-                  children: [
-                    Text(
-                      'Period (${_customerPeriodName ?? 'Active'}):',
-                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Colors.indigo.shade900),
-                    ),
-                    Text(
-                      'Opening ${FormatService.formatCurrency(((_customerPeriodBalance!['opening_balance'] ?? _customerPeriodBalance!['opening_amount']) as num? ?? 0).toDouble())} ${_customerPeriodBalance!['opening_direction'] == 'credit' ? 'Cr' : 'Dr'}',
-                      style: TextStyle(fontSize: 11.5, color: Colors.indigo.shade800),
-                    ),
-                    Text(
-                      'Closing Due ${FormatService.formatCurrency(((_customerPeriodBalance!['closing_balance'] ?? _customerPeriodBalance!['closing_amount']) as num? ?? 0).toDouble())} ${_customerPeriodBalance!['closing_direction'] == 'credit' ? 'Cr' : 'Dr'}',
-                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Colors.indigo.shade900),
-                    ),
-                  ],
-                ),
-              ),
+            Builder(
+              builder: (_) {
+                final summary = _currentCustomerPeriodSummary();
+                if (summary == null) return const SizedBox.shrink();
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: PartyBalanceSummaryCard(
+                    key: const Key('gst_client_period_balance_banner'),
+                    isPurchase: false,
+                    summary: summary,
+                  ),
+                );
+              },
+            ),
             Row(
               children: [
                 Expanded(
@@ -3356,6 +3467,14 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                       ],
                     ),
                   ],
+                  if (inv['period_balance'] is Map) ...[
+                    const SizedBox(height: 10),
+                    PartyBalanceSummaryCard(
+                      isPurchase: false,
+                      summary: Map<String, dynamic>.from(inv['period_balance'] as Map),
+                      dense: true,
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -3581,7 +3700,12 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                     if (paidOk == true && mounted) {
                       final invId = inv['id'];
                       if (invId is int) {
-                        final refreshed = await _svc.getGstInvoiceById(invId);
+                        Map<String, dynamic>? refreshed;
+                        try {
+                          refreshed = await api.getGstInvoiceById(invId);
+                        } catch (_) {}
+                        refreshed ??= await _svc.getGstInvoiceById(invId);
+                        await _refreshCustomerPeriodBalances(forDate: _date);
                         if (refreshed != null && mounted) {
                           setState(() => _generatedInvoice = refreshed);
                         }

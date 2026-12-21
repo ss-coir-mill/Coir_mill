@@ -479,6 +479,9 @@ def _serialize_gst_invoice(
     db: Session,
     gi: models.GstInvoice,
     items: list[models.GstInvoiceItem],
+    *,
+    include_period_balance: bool = False,
+    reg_db: Optional[Session] = None,
 ) -> dict:
     from services.invoice_payment_service import (
         compute_gst_invoice_financials,
@@ -518,6 +521,25 @@ def _serialize_gst_invoice(
         db, is_purchase=False, invoice_id=gi.id, company_id=gi.company_id
     )
     fin = compute_gst_invoice_financials(gi)
+    period_bal = None
+    if include_period_balance:
+        try:
+            from services.financial_period_service import get_invoice_party_period_summary
+            period_bal = get_invoice_party_period_summary(
+                db,
+                company_id=gi.company_id or 1,
+                entity_type="client",
+                entity_id=gi.customer_id,
+                party_name=(cust or {}).get("name_board") or (cust or {}).get("company_name"),
+                party_gstin=(cust or {}).get("gstin"),
+                invoice_id=gi.id,
+                linked_order_id=gi.sale_id,
+                invoice_date=gi.date,
+                invoice_grand_total=float(gi.grand_total or 0.0),
+                reg_db=reg_db,
+            )
+        except Exception:
+            period_bal = None
 
     out_items = []
     for it in items:
@@ -625,6 +647,7 @@ def _serialize_gst_invoice(
         "recorded_discount_total": from_paise(rec_d),
         "payment_history_count": rec_cnt,
         "created_at": gi.created_at,
+        **({"period_balance": period_bal} if period_bal is not None else {}),
         "items": out_items,
     }
 
@@ -656,7 +679,7 @@ def get_gst_invoice_detail(
         .order_by(models.GstInvoiceItem.s_no.asc())
         .all()
     )
-    return _serialize_gst_invoice(db, gi, items)
+    return _serialize_gst_invoice(db, gi, items, include_period_balance=True, reg_db=reg_db)
 
 
 @router.put("/gst-invoices/{invoice_id}")
@@ -830,4 +853,4 @@ def update_gst_invoice_detail(
     db.refresh(gi)
     for it in created_items:
         db.refresh(it)
-    return _serialize_gst_invoice(db, gi, created_items)
+    return _serialize_gst_invoice(db, gi, created_items, include_period_balance=True, reg_db=reg_db)

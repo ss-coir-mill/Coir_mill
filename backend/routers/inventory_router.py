@@ -2479,6 +2479,7 @@ def _serialize_purchase_invoice(
     items: list[models.PurchaseInvoiceItem],
     vendor_obj: Optional[models.Vendor] = None,
     recorded_payment_totals: Optional[tuple[float, float, int]] = None,
+    period_balance: Optional[dict] = None,
 ) -> dict:
     vendor_dict = None
     if inv.vendor_snapshot:
@@ -2558,6 +2559,7 @@ def _serialize_purchase_invoice(
         "recorded_discount_total": recorded_payment_totals[1] if recorded_payment_totals else 0.0,
         "payment_history_count": recorded_payment_totals[2] if recorded_payment_totals else 0,
         "created_at": inv.created_at,
+        **({"period_balance": period_balance} if period_balance is not None else {}),
         "items": [
             {
                 "id": it.id,
@@ -2728,8 +2730,30 @@ def get_purchase_invoice(
     rec_p, rec_d, rec_cnt = get_recorded_invoice_payment_totals(
         db, is_purchase=True, invoice_id=inv.id, company_id=inv.company_id or company_id
     )
+    period_bal = None
+    try:
+        from services.financial_period_service import get_invoice_party_period_summary
+        period_bal = get_invoice_party_period_summary(
+            db,
+            company_id=inv.company_id or company_id,
+            entity_type="vendor",
+            entity_id=inv.vendor_id,
+            party_name=vendor_obj.name if vendor_obj else None,
+            party_gstin=vendor_obj.gstin if vendor_obj else None,
+            invoice_id=inv.id,
+            linked_order_id=inv.purchase_id,
+            invoice_date=inv.invoice_date,
+            invoice_grand_total=float(inv.grand_total or 0.0),
+            reg_db=reg_db,
+        )
+    except Exception:
+        period_bal = None
     return _serialize_purchase_invoice(
-        inv, items, vendor_obj, recorded_payment_totals=(from_paise(rec_p), from_paise(rec_d), rec_cnt)
+        inv,
+        items,
+        vendor_obj,
+        recorded_payment_totals=(from_paise(rec_p), from_paise(rec_d), rec_cnt),
+        period_balance=period_bal,
     )
 
 
@@ -2931,7 +2955,25 @@ def create_purchase_invoice(
     db.refresh(db_inv)
     for it in created_items:
         db.refresh(it)
-    result = _serialize_purchase_invoice(db_inv, created_items, vendor_obj)
+    period_bal = None
+    try:
+        from services.financial_period_service import get_invoice_party_period_summary
+        period_bal = get_invoice_party_period_summary(
+            db,
+            company_id=db_inv.company_id or company_id,
+            entity_type="vendor",
+            entity_id=db_inv.vendor_id,
+            party_name=vendor_obj.name if vendor_obj else None,
+            party_gstin=vendor_obj.gstin if vendor_obj else None,
+            invoice_id=db_inv.id,
+            linked_order_id=db_inv.purchase_id,
+            invoice_date=db_inv.invoice_date,
+            invoice_grand_total=float(db_inv.grand_total or 0.0),
+            reg_db=reg_db,
+        )
+    except Exception:
+        period_bal = None
+    result = _serialize_purchase_invoice(db_inv, created_items, vendor_obj, period_balance=period_bal)
     if x_idempotency_key:
         IdempotencyGuard.record_completed(x_idempotency_key, current_user.id, 200, result, tenant_id=company_id)
     return result
@@ -3142,11 +3184,30 @@ def update_purchase_invoice(
         if db_inv.vendor_id
         else None
     )
+    period_bal = None
+    try:
+        from services.financial_period_service import get_invoice_party_period_summary
+        period_bal = get_invoice_party_period_summary(
+            db,
+            company_id=db_inv.company_id or company_id,
+            entity_type="vendor",
+            entity_id=db_inv.vendor_id,
+            party_name=vendor_obj.name if vendor_obj else None,
+            party_gstin=vendor_obj.gstin if vendor_obj else None,
+            invoice_id=db_inv.id,
+            linked_order_id=db_inv.purchase_id,
+            invoice_date=db_inv.invoice_date,
+            invoice_grand_total=float(db_inv.grand_total or 0.0),
+            reg_db=reg_db,
+        )
+    except Exception:
+        period_bal = None
     return _serialize_purchase_invoice(
         db_inv,
         created_items,
         vendor_obj,
         recorded_payment_totals=(from_paise(rec_p), from_paise(rec_d), rec_cnt),
+        period_balance=period_bal,
     )
 
 

@@ -7,6 +7,7 @@ import '../services/purchase_invoice_service.dart';
 import '../services/pdf_invoice_service.dart';
 import '../widgets/bulk_payment_dialog.dart';
 import '../widgets/invoice_payment_dialog.dart';
+import '../widgets/party_balance_summary_card.dart';
 import '../widgets/remark_display.dart';
 import 'purchase_invoice_screen.dart';
 import 'financial_period_ledger_screen.dart';
@@ -407,55 +408,67 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
         title: const Text("Purchase Details"),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _detailRow(
-                "Material",
-                CalculationService.formatProductDisplayName(
-                  p['name'] ?? 'Unknown',
-                  subTypeName: item['sub_type_name'],
-                  product: p,
-                  item: item,
-                ),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 480,
+              maxHeight: MediaQuery.of(context).size.height * 0.72,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _detailRow(
+                    "Material",
+                    CalculationService.formatProductDisplayName(
+                      p['name'] ?? 'Unknown',
+                      subTypeName: item['sub_type_name'],
+                      product: p,
+                      item: item,
+                    ),
+                  ),
+                  _detailRow(
+                    "Quantity",
+                    "${item['unit_type'] == p['secondary_unit'] ? (item['quantity_secondary'] ?? 0) : item['quantity_primary']} ${item['unit_type'] ?? ''}",
+                  ),
+                  if (p['secondary_unit'] != null &&
+                      p['secondary_unit'].toString().trim().isNotEmpty &&
+                      p['secondary_unit'].toString().toLowerCase() != 'none')
+                    _detailRow(
+                      "Equivalent",
+                      "${item['unit_type'] == p['secondary_unit'] ? item['quantity_primary'] : (item['quantity_secondary'] ?? 0)} ${item['unit_type'] == p['secondary_unit'] ? p['primary_unit'] : p['secondary_unit']}",
+                    ),
+                  _detailRow("Price per Unit", "${FormatService.currencySymbol}${item['price_per_unit'] ?? 0}"),
+                  _detailRow("Date", FormatService.formatDate(dt)),
+                  _detailRow("Vendor", (vendor['name'] ?? 'None').toString()),
+                  _detailRow("Handled By", (emp['name'] ?? 'Unknown').toString()),
+                  const Divider(),
+                  const Text(
+                    "Payment Summary",
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: Colors.blue,
+                    ),
+                  ),
+                  _detailRow("Total Cost", "${FormatService.currencySymbol}${effectiveCost.toStringAsFixed(2)}"),
+                  _detailRow("Paid Amount", "${FormatService.currencySymbol}${item['paid_amount'] ?? 0.0}"),
+                  _detailRow("Discount", "${FormatService.currencySymbol}${item['discount'] ?? 0.0}"),
+                  _detailRow(
+                    "Balance",
+                    "${FormatService.currencySymbol}${CalculationService.calculatePendingBalance(totalAmount: effectiveCost, paidAmount: (item['paid_amount'] as num? ?? 0).toDouble(), discount: (item['discount'] as num? ?? 0).toDouble())}",
+                  ),
+                  _detailRow("Status", (item['payment_status'] ?? 'Unpaid').toString()),
+                  if (item['payment_account'] != null && item['payment_account'].toString().isNotEmpty)
+                    _detailRow("Payment Account", item['payment_account'].toString()),
+                  if (item['payment_date'] != null && item['payment_date'].toString().trim().isNotEmpty)
+                    _detailRow("Payment Date", FormatService.formatDate(item['payment_date'])),
+                ],
               ),
-              _detailRow(
-                "Quantity",
-                "${item['unit_type'] == p['secondary_unit'] ? (item['quantity_secondary'] ?? 0) : item['quantity_primary']} ${item['unit_type'] ?? ''}",
-              ),
-              if (p['secondary_unit'] != null && p['secondary_unit'].toString().trim().isNotEmpty && p['secondary_unit'].toString().toLowerCase() != 'none')
-                _detailRow(
-                  "Equivalent",
-                  "${item['unit_type'] == p['secondary_unit'] ? item['quantity_primary'] : (item['quantity_secondary'] ?? 0)} ${item['unit_type'] == p['secondary_unit'] ? p['primary_unit'] : p['secondary_unit']}",
-                ),
-              _detailRow("Price per Unit", "${FormatService.currencySymbol}${item['price_per_unit'] ?? 0}"),
-              _detailRow("Date", FormatService.formatDate(dt)),
-              _detailRow("Vendor", (vendor['name'] ?? 'None').toString()),
-              _detailRow("Handled By", (emp['name'] ?? 'Unknown').toString()),
-              const Divider(),
-              const Text(
-                "Payment Summary",
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  color: Colors.blue,
-                ),
-              ),
-              _detailRow("Total Cost", "${FormatService.currencySymbol}${effectiveCost.toStringAsFixed(2)}"),
-              _detailRow("Paid Amount", "${FormatService.currencySymbol}${item['paid_amount'] ?? 0.0}"),
-              _detailRow("Discount", "${FormatService.currencySymbol}${item['discount'] ?? 0.0}"),
-              _detailRow(
-                "Balance",
-                "${FormatService.currencySymbol}${CalculationService.calculatePendingBalance(totalAmount: effectiveCost, paidAmount: (item['paid_amount'] as num? ?? 0).toDouble(), discount: (item['discount'] as num? ?? 0).toDouble())}",
-              ),
-              _detailRow("Status", item['payment_status'] ?? 'Unpaid'),
-              if (item['payment_account'] != null && item['payment_account'].toString().isNotEmpty)
-                _detailRow("Payment Account", item['payment_account'].toString()),
-              if (item['payment_date'] != null)
-                _detailRow("Payment Date", item['payment_date'].split('T')[0]),
-            ],
+            ),
           ),
         ),
         actions: [
@@ -474,8 +487,17 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text("$label: ", style: const TextStyle(fontWeight: FontWeight.bold)),
-          Expanded(child: Text(value)),
+          SizedBox(
+            width: 118,
+            child: Text(
+              "$label:",
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(value, softWrap: true),
+          ),
         ],
       ),
     );
@@ -815,20 +837,28 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
-                                Text(
-                                  "${FormatService.currencySymbol}${displayTotal.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}",
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    color: Colors.green,
-                                    fontWeight: FontWeight.bold,
+                                FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  alignment: Alignment.centerLeft,
+                                  child: Text(
+                                    "${FormatService.currencySymbol}${displayTotal.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}",
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      color: Colors.green,
+                                      fontWeight: FontWeight.bold,
+                                    ),
                                   ),
                                 ),
                                 if (displayPaid > 0) ...[
-                                  Text(
-                                    "Paid: ${FormatService.currencySymbol}${displayPaid.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}",
-                                    style: const TextStyle(
-                                      fontSize: 9,
-                                      color: Colors.blueGrey,
+                                  FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.centerLeft,
+                                    child: Text(
+                                      "Paid: ${FormatService.currencySymbol}${displayPaid.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}",
+                                      style: const TextStyle(
+                                        fontSize: 9,
+                                        color: Colors.blueGrey,
+                                      ),
                                     ),
                                   ),
                                   if (accName.isNotEmpty)
@@ -839,6 +869,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                                         color: Colors.indigo,
                                         fontWeight: FontWeight.w600,
                                       ),
+                                      maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                     ),
                                 ],
@@ -868,13 +899,19 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                                     color: _getStatusColor(st),
                                     fontWeight: FontWeight.bold,
                                   ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                 ),
                                 if (st != 'Paid')
-                                  Text(
-                                    "Bal: ${FormatService.currencySymbol}${bal.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}",
-                                    style: const TextStyle(
-                                      fontSize: 9,
-                                      color: Colors.red,
+                                  FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.centerLeft,
+                                    child: Text(
+                                      "Bal: ${FormatService.currencySymbol}${bal.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}",
+                                      style: const TextStyle(
+                                        fontSize: 9,
+                                        color: Colors.red,
+                                      ),
                                     ),
                                   ),
                               ],
@@ -895,15 +932,23 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                "Purchases: ${filtered.length}",
-                style: const TextStyle(fontWeight: FontWeight.bold),
+              Flexible(
+                child: Text(
+                  "Purchases: ${filtered.length}",
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
-              Text(
-                "Total Cost: ${FormatService.currencySymbol}${filtered.fold<double>(0, (sum, item) => sum + PurchaseInvoiceService.resolveEffectivePurchaseCost(item)).toStringAsFixed(2)}",
-                style: const TextStyle(
-                  fontWeight: FontWeight.bold,
-                  color: Colors.redAccent,
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  "Total Cost: ${FormatService.currencySymbol}${filtered.fold<double>(0, (sum, item) => sum + PurchaseInvoiceService.resolveEffectivePurchaseCost(item)).toStringAsFixed(2)}",
+                  textAlign: TextAlign.end,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: Colors.redAccent,
+                  ),
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
             ],
@@ -1228,6 +1273,14 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
                     ],
                   ),
                 ),
+                if (inv['period_balance'] is Map) ...[
+                  const SizedBox(height: 8),
+                  PartyBalanceSummaryCard(
+                    isPurchase: true,
+                    summary: Map<String, dynamic>.from(inv['period_balance'] as Map),
+                    dense: true,
+                  ),
+                ],
                 if ((inv['vendor_upi_id'] ?? '').toString().isNotEmpty ||
                     (inv['cheque_no'] ?? '').toString().isNotEmpty ||
                     (inv['vendor_bank_name'] ?? '').toString().isNotEmpty ||
@@ -1325,11 +1378,14 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           child: Row(
             children: [
-              Text(
-                'Purchase Invoices (${_purchaseInvoices.length})',
-                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+              Expanded(
+                child: Text(
+                  'Purchase Invoices (${_purchaseInvoices.length})',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
-              const Spacer(),
+              const SizedBox(width: 8),
               if (company.isSuperAdmin ||
                   company.hasPermission('purchases.payments', 'disburse') ||
                   company.hasPermission('purchases.orders', 'edit') ||
@@ -1483,7 +1539,7 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
           children: [
             Container(width: 4, height: 16, color: Colors.teal.shade700),
             const SizedBox(width: 6),
-            Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+            Expanded(child: Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13))),
           ],
         ),
       );
@@ -1502,9 +1558,10 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
   Widget _summaryRow(String label, double value) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 2),
         child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(label, style: const TextStyle(fontSize: 12)),
+            Expanded(child: Text(label, style: const TextStyle(fontSize: 12))),
+            const SizedBox(width: 8),
             Text('${FormatService.currencySymbol}${value.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
           ],
         ),
@@ -1590,10 +1647,18 @@ class _VendorsTabState extends State<VendorsTab> {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(vendor['name']),
-        content: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+        title: Text(vendor['name']?.toString() ?? 'Vendor Details'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 480,
+              maxHeight: MediaQuery.of(context).size.height * 0.72,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               _infoRow("Contact Person", vendor['contact_person'] ?? '-'),
               _infoRow("Phone", vendor['phone'] ?? '-'),
@@ -1683,6 +1748,8 @@ class _VendorsTabState extends State<VendorsTab> {
             ],
           ),
         ),
+          ),
+        ),
         actions: [
           if (vid != null)
             TextButton.icon(
@@ -1715,12 +1782,23 @@ class _VendorsTabState extends State<VendorsTab> {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2.0),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            "$label: ",
-            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+          SizedBox(
+            width: 112,
+            child: Text(
+              "$label:",
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+            ),
           ),
-          Expanded(child: Text(value, style: const TextStyle(fontSize: 12))),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              value,
+              style: const TextStyle(fontSize: 12),
+              softWrap: true,
+            ),
+          ),
         ],
       ),
     );

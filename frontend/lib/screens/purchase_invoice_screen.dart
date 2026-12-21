@@ -12,6 +12,7 @@ import '../services/purchase_invoice_service.dart';
 import '../services/transaction_service.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
 import '../widgets/invoice_payment_dialog.dart';
+import '../widgets/party_balance_summary_card.dart';
 import '../widgets/read_only_field_display.dart';
 
 class _PurchaseInvoiceItemDraft {
@@ -131,6 +132,12 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
   double _recordedPaymentTotal = 0.0;
   double _recordedDiscountTotal = 0.0;
   int _paymentHistoryCount = 0;
+  double _originalSavedGrandTotal = 0.0;
+  double _originalSavedPaid = 0.0;
+  double _originalSavedDiscount = 0.0;
+  double _linkedPurchaseOrigTotal = 0.0;
+  double _linkedPurchaseOrigSettled = 0.0;
+  Map<String, dynamic>? _loadedPeriodBalance;
 
   // A. Details
   final _invNoCtrl = TextEditingController();
@@ -375,20 +382,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
           .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
-      try {
-        final vpResp = await api.getEntityPeriodBalances('vendor');
-        if (vpResp != null) {
-          if (vpResp['period'] is Map) {
-            _vendorPeriodName = (vpResp['period'] as Map)['name']?.toString();
-          }
-          for (final row in (vpResp['items'] as List?) ?? []) {
-            if (row is Map) {
-              final vid = _toInt(row['entity_id']);
-              if (vid != null) _vendorPeriodBalances[vid] = Map<String, dynamic>.from(row);
-            }
-          }
-        }
-      } catch (_) {}
+      await _refreshVendorPeriodBalances(forDate: _invoiceDate);
     } catch (_) {}
 
     if (widget.editInvoiceId != null) {
@@ -593,12 +587,73 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
     _bankAddrCtrl.text = bank['bank_address'] ?? '';
   }
 
+  Future<void> _refreshVendorPeriodBalances({DateTime? forDate}) async {
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      final targetDate = forDate ?? _invoiceDate;
+      final iso = '${targetDate.year.toString().padLeft(4, '0')}-${targetDate.month.toString().padLeft(2, '0')}-${targetDate.day.toString().padLeft(2, '0')}';
+      final vpResp = await api.getEntityPeriodBalances('vendor', asOfDate: iso);
+      if (vpResp != null) {
+        final Map<int, Map<String, dynamic>> nextMap = {};
+        String? nextPeriodName;
+        if (vpResp['period'] is Map) {
+          nextPeriodName = (vpResp['period'] as Map)['name']?.toString();
+        }
+        for (final row in (vpResp['items'] as List?) ?? []) {
+          if (row is Map) {
+            final vid = _toInt(row['entity_id']);
+            if (vid != null) nextMap[vid] = Map<String, dynamic>.from(row);
+          }
+        }
+        if (mounted) {
+          setState(() {
+            _vendorPeriodBalances = nextMap;
+            _vendorPeriodName = nextPeriodName;
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
+  Map<String, dynamic>? _currentVendorPeriodSummary() {
+    final Map<String, dynamic>? base = (_selectedVendorId != null && _vendorPeriodBalances.containsKey(_selectedVendorId))
+        ? _vendorPeriodBalances[_selectedVendorId]
+        : _loadedPeriodBalance;
+    if (base == null && _selectedVendorId == null) return null;
+    if (base == null) return null;
+    final double liveGrandTotal = (_summary['grand_total'] ?? 0.0) > 0
+        ? (_summary['grand_total'] ?? 0.0)
+        : _originalLinkedGrandTotal;
+    final double paidNow = double.tryParse(_paidAmountCtrl.text.trim()) ?? 0.0;
+    final double discNow = double.tryParse(_discountCtrl.text.trim()) ?? 0.0;
+    return CalculationService.calculateInvoicePartyBalanceSummary(
+      isPurchase: true,
+      periodBalance: base,
+      currentInvoiceTotal: liveGrandTotal,
+      currentInvoicePaid: paidNow,
+      currentInvoiceDiscount: discNow,
+      isEditMode: widget.editInvoiceId != null,
+      savedInvoiceTotal: _originalSavedGrandTotal,
+      savedInvoicePaid: _originalSavedPaid,
+      savedInvoiceDiscount: _originalSavedDiscount,
+      recordedPaymentTotal: _recordedPaymentTotal,
+      recordedDiscountTotal: _recordedDiscountTotal,
+      hasLinkedUninvoicedOrder: widget.editInvoiceId == null && _linkedPurchaseId != null && _previousPaid <= 0.005,
+      linkedOrderTotal: _linkedPurchaseOrigTotal,
+      linkedOrderSettled: _linkedPurchaseOrigSettled,
+      periodName: _vendorPeriodName ?? base['period_name']?.toString(),
+    );
+  }
+
   Future<void> _applyLinkedPurchase(
     Map<String, dynamic> pur, {
     bool overwriteBankFields = true,
     bool loadPayments = true,
   }) async {
     _linkedPurchaseId = _toInt(pur['id']);
+    _linkedPurchaseOrigTotal = PurchaseInvoiceService.resolveEffectivePurchaseCost(pur);
+    _linkedPurchaseOrigSettled = ((pur['paid_amount'] as num?)?.toDouble() ?? 0.0) +
+        ((pur['discount'] as num?)?.toDouble() ?? 0.0);
     if (pur['date'] != null) {
       _purchaseDate = DateTime.tryParse(pur['date'].toString()) ?? DateTime.now();
     }
@@ -767,6 +822,13 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
     _previousPaid = (inv['previous_paid'] as num?)?.toDouble() ?? 0.0;
     final pVal = (inv['paid_amount'] as num?)?.toDouble() ?? 0.0;
     final dVal = (inv['discount'] as num?)?.toDouble() ?? 0.0;
+    _originalSavedGrandTotal = savedGrand ?? 0.0;
+    _originalSavedPaid = pVal;
+    _originalSavedDiscount = dVal;
+    if (inv['period_balance'] is Map) {
+      _loadedPeriodBalance = Map<String, dynamic>.from(inv['period_balance'] as Map);
+      _vendorPeriodName ??= _loadedPeriodBalance!['period_name']?.toString();
+    }
     _paidAmountCtrl.text = pVal > 0 ? pVal.toString() : '';
     _discountCtrl.text = dVal > 0 ? dVal.toString() : '';
     final rawAcc = (inv['payment_account'] ?? '').toString().trim();
@@ -1259,10 +1321,18 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
       _idempotencyKey = null;
       widget.onSaved?.call();
       final fullInv = await _svc.getPurchaseInvoiceById(savedId);
+      await _refreshVendorPeriodBalances(forDate: _invoiceDate);
+      final Map<String, dynamic> resolvedInv = Map<String, dynamic>.from(
+        fullInv ?? {...invData, 'id': savedId, 'items': itemList},
+      );
+      if (resolvedInv['period_balance'] == null) {
+        final fallbackSummary = _currentVendorPeriodSummary();
+        if (fallbackSummary != null) resolvedInv['period_balance'] = fallbackSummary;
+      }
       if (mounted) {
         setState(() {
           _saving = false;
-          _generatedInvoice = fullInv ?? {...invData, 'id': savedId, 'items': itemList};
+          _generatedInvoice = resolvedInv;
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -1379,6 +1449,14 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
           _sumRow('Grand Total', grand, bold: true),
           _sumRow('Current Paid', paid),
           _sumRow('Balance Payable', bal, bold: true),
+          if (inv['period_balance'] is Map) ...[
+            const SizedBox(height: 10),
+            PartyBalanceSummaryCard(
+              isPurchase: true,
+              summary: Map<String, dynamic>.from(inv['period_balance'] as Map),
+              dense: true,
+            ),
+          ],
           if (_pdfStatusMessage != null) ...[
             const SizedBox(height: 8),
             Text(_pdfStatusMessage!, style: TextStyle(fontSize: 12, color: Colors.teal.shade800)),
@@ -1442,6 +1520,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                     );
                     if (paidOk == true && mounted) {
                       final updated = await _svc.getPurchaseInvoiceById((inv['id'] as num).toInt());
+                      await _refreshVendorPeriodBalances(forDate: _invoiceDate);
                       if (updated != null && mounted) {
                         setState(() => _generatedInvoice = updated);
                       }
@@ -1644,7 +1723,10 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                               firstDate: DateTime(2000),
                               lastDate: DateTime(2100),
                             );
-                            if (picked != null && mounted) setState(() => _invoiceDate = picked);
+                            if (picked != null && mounted) {
+                              setState(() => _invoiceDate = picked);
+                              await _refreshVendorPeriodBalances(forDate: picked);
+                            }
                           },
                           child: InputDecorator(
                             decoration: const InputDecoration(
@@ -1715,42 +1797,20 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                         ? null
                         : (val) => setState(() => _applyVendor(val)),
                   ),
-                  if (_selectedVendorId != null && _vendorPeriodBalances.containsKey(_selectedVendorId)) ...[
-                    const SizedBox(height: 6),
-                    Builder(
-                      builder: (_) {
-                        final vb = _vendorPeriodBalances[_selectedVendorId]!;
-                        return Container(
+                  Builder(
+                    builder: (_) {
+                      final summary = _currentVendorPeriodSummary();
+                      if (summary == null) return const SizedBox.shrink();
+                      return Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: PartyBalanceSummaryCard(
                           key: const Key('pinv_vendor_period_balance_banner'),
-                          width: double.infinity,
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                          decoration: BoxDecoration(
-                            color: Colors.teal.shade50,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: Colors.teal.shade200),
-                          ),
-                          child: Wrap(
-                            spacing: 12,
-                            runSpacing: 4,
-                            children: [
-                              Text(
-                                'Period (${_vendorPeriodName ?? 'Active'}):',
-                                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Colors.teal.shade900),
-                              ),
-                              Text(
-                                'Opening ${FormatService.formatCurrency(((vb['opening_balance'] ?? vb['opening_amount']) as num? ?? 0).toDouble())} ${vb['opening_direction'] == 'debit' ? 'Dr' : 'Cr'}',
-                                style: TextStyle(fontSize: 11.5, color: Colors.teal.shade800),
-                              ),
-                              Text(
-                                'Closing Payable ${FormatService.formatCurrency(((vb['closing_balance'] ?? vb['closing_amount']) as num? ?? 0).toDouble())} ${vb['closing_direction'] == 'debit' ? 'Dr' : 'Cr'}',
-                                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Colors.teal.shade900),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
-                  ],
+                          isPurchase: true,
+                          summary: summary,
+                        ),
+                      );
+                    },
+                  ),
                   const SizedBox(height: 8),
                   Row(
                     children: [

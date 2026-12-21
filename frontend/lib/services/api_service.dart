@@ -19628,6 +19628,7 @@ class ApiService {
     String entityType, {
     int? periodId,
     int? companyId,
+    String? asOfDate,
   }) async {
     try {
       await initBaseUrl();
@@ -19635,6 +19636,7 @@ class ApiService {
       final qp = <String, String>{
         'entity_type': entityType,
         if (periodId != null) 'period_id': '$periodId',
+        if (asOfDate != null && asOfDate.trim().isNotEmpty) 'as_of_date': asOfDate.trim(),
       };
       final uri = Uri.parse('$_baseUrl/financial-periods/entity-balances')
           .replace(queryParameters: qp);

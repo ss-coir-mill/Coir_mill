@@ -2013,6 +2013,7 @@ def get_active_entities_period_balances(
     entity_type: str,
     *,
     period_id: Optional[int] = None,
+    as_of_date: Optional[str] = None,
     reg_db: Optional[Session] = None,
 ) -> Dict[str, Any]:
     """Returns period opening/closing summaries for the requested category using the active or selected period."""
@@ -2025,7 +2026,7 @@ def get_active_entities_period_balances(
             .first()
         )
     else:
-        period = get_active_period_for_company(db, company_id)
+        period = get_active_period_for_company(db, company_id, as_of_date=as_of_date)
     if not period:
         return {"has_period": False, "period": None, "entity_type": entity_type, "items": []}
     summary = get_period_balances_summary(
@@ -2276,4 +2277,160 @@ def get_daily_ledger_view(
         },
         "opening_entries": opening_entries,
         "transactions": filtered_txns,
+    }
+
+
+def get_invoice_party_period_summary(
+    db: Session,
+    *,
+    company_id: int,
+    entity_type: str,
+    entity_id: Optional[int],
+    party_name: Optional[str] = None,
+    party_gstin: Optional[str] = None,
+    invoice_id: Optional[int] = None,
+    linked_order_id: Optional[int] = None,
+    invoice_date: Optional[str] = None,
+    invoice_grand_total: float = 0.0,
+    period_id: Optional[int] = None,
+    reg_db: Optional[Session] = None,
+) -> Optional[Dict[str, Any]]:
+    """Computes opening, other period activity, current invoice, payments, and closing balance without double-counting."""
+    if entity_type not in ("client", "vendor"):
+        return None
+    ensure_financial_period_tables(db)
+    period = None
+    if period_id is not None:
+        period = (
+            db.query(models.FinancialPeriod)
+            .filter(models.FinancialPeriod.id == period_id, models.FinancialPeriod.company_id == company_id)
+            .first()
+        )
+    else:
+        period = get_active_period_for_company(db, company_id, as_of_date=invoice_date)
+    if not period:
+        return None
+
+    resolved_entity_id: Optional[int] = None
+    if entity_type == "vendor":
+        resolved_entity_id = int(entity_id) if entity_id is not None else None
+    else:
+        # Resolve canonical models.Client.id cleanly (never confuse GstCustomer.id with Client.id)
+        if linked_order_id is not None:
+            so = db.query(models.Invoice).filter(models.Invoice.id == linked_order_id).first()
+            if so and so.client_id is not None:
+                resolved_entity_id = int(so.client_id)
+        if resolved_entity_id is None:
+            all_clients = _load_entities(db, company_id, "client")
+            clean_gst = (party_gstin or "").strip().lower()
+            clean_name = (party_name or "").strip().lower()
+            if clean_gst:
+                for c in all_clients:
+                    if str(c.get("meta") or "").strip().lower() == clean_gst:
+                        resolved_entity_id = int(c["id"])
+                        break
+            if resolved_entity_id is None and clean_name:
+                for c in all_clients:
+                    if str(c.get("name") or "").strip().lower() == clean_name:
+                        resolved_entity_id = int(c["id"])
+                        break
+            if resolved_entity_id is None and entity_id is not None:
+                for c in all_clients:
+                    if int(c["id"]) == int(entity_id):
+                        resolved_entity_id = int(c["id"])
+                        break
+
+    if resolved_entity_id is None:
+        return None
+
+    entities = _load_entities(db, company_id, entity_type, entity_id=resolved_entity_id)
+    if not entities:
+        return None
+    ent = entities[0]
+
+    ob_row = (
+        db.query(models.PeriodOpeningBalance)
+        .filter(
+            models.PeriodOpeningBalance.company_id == company_id,
+            models.PeriodOpeningBalance.period_id == period.id,
+            models.PeriodOpeningBalance.entity_type == entity_type,
+            models.PeriodOpeningBalance.entity_id == resolved_entity_id,
+        )
+        .first()
+    )
+
+    st = compute_entity_period_statement(
+        db,
+        company_id=company_id,
+        period=period,
+        entity_type=entity_type,
+        entity=ent,
+        opening_row=ob_row,
+        reg_db=reg_db,
+    )
+
+    target_inv_mod = "PURCHASE_INVOICE" if entity_type == "vendor" else "GST_INVOICE"
+    target_legacy_settle_mod = "PURCHASE_INVOICE_PAYMENT" if entity_type == "vendor" else "GST_INVOICE_SETTLEMENT"
+    target_ip_type = "purchase_invoice" if entity_type == "vendor" else "gst_invoice"
+
+    linked_ip_ids: Set[int] = set()
+    if invoice_id is not None and inspect(db.get_bind()).has_table("invoice_payments"):
+        ip_q = db.query(models.InvoicePayment.id).filter(
+            or_(models.InvoicePayment.company_id == company_id, models.InvoicePayment.company_id.is_(None)),
+            models.InvoicePayment.invoice_type == target_ip_type,
+            models.InvoicePayment.invoice_id == invoice_id,
+        )
+        linked_ip_ids = {int(r[0]) for r in ip_q.all()}
+
+    this_inv_increase = Decimal("0.00")
+    this_inv_decrease = Decimal("0.00")
+    if invoice_id is not None:
+        for mv in st.get("transactions") or []:
+            mod = str(mv.get("source_module") or "")
+            sid = int(mv.get("source_id") or 0)
+            if mod == target_inv_mod and sid == int(invoice_id):
+                this_inv_increase += to_dec(mv.get("increase"))
+            elif mod == target_legacy_settle_mod and sid == int(invoice_id):
+                this_inv_decrease += to_dec(mv.get("decrease"))
+            elif mod == "INVOICE_PAYMENT" and sid in linked_ip_ids:
+                this_inv_decrease += to_dec(mv.get("decrease"))
+
+    open_signed = to_dec(st["opening_signed"])
+    tot_inc = to_dec(st["total_increases"])
+    tot_dec = to_dec(st["total_decreases"])
+    other_inc = max(Decimal("0.00"), tot_inc - this_inv_increase)
+    other_dec = max(Decimal("0.00"), tot_dec - this_inv_decrease)
+    prev_bal_signed = open_signed + other_inc - other_dec
+
+    cur_inv_dec = this_inv_increase if this_inv_increase > Decimal("0.00") else to_dec(invoice_grand_total)
+    closing_signed = to_dec(st["closing_signed"])
+    if invoice_id is not None and this_inv_increase == Decimal("0.00") and cur_inv_dec > Decimal("0.00"):
+        closing_signed = prev_bal_signed + cur_inv_dec - this_inv_decrease
+
+    prev_mag, prev_dir = amount_direction_from_signed(entity_type, prev_bal_signed)
+    close_mag, close_dir = amount_direction_from_signed(entity_type, closing_signed)
+
+    return {
+        "period_id": period.id,
+        "period_name": period.name,
+        "entity_type": entity_type,
+        "entity_id": resolved_entity_id,
+        "entity_name": ent["name"],
+        "opening_balance": st["opening_balance"],
+        "opening_direction": st["opening_direction"],
+        "opening_direction_label": st["opening_direction_label"],
+        "opening_signed": st["opening_signed"],
+        "other_invoices_total": to_float(other_inc),
+        "other_payments_total": to_float(other_dec),
+        "previous_balance": to_float(prev_mag),
+        "previous_direction": prev_dir,
+        "previous_direction_label": direction_label(entity_type, prev_bal_signed),
+        "previous_balance_signed": to_float(prev_bal_signed),
+        "current_invoice_total": to_float(cur_inv_dec),
+        "current_invoice_payments": to_float(this_inv_decrease),
+        "total_payments_adjustments": to_float(other_dec + this_inv_decrease),
+        "closing_balance": to_float(close_mag),
+        "closing_direction": close_dir,
+        "closing_direction_label": direction_label(entity_type, closing_signed),
+        "closing_signed": to_float(closing_signed),
     }

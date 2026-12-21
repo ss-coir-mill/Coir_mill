@@ -671,10 +671,101 @@ class PdfInvoiceService {
     );
   }
 
+  pw.Widget _buildPartyPeriodBalancePdfBox({
+    required bool isPurchase,
+    required Map<String, dynamic> periodBalance,
+  }) {
+    final String periodName = (periodBalance['period_name'] ?? '').toString().trim();
+    final double openBal = (periodBalance['opening_balance'] as num?)?.toDouble() ?? 0.0;
+    final double openSigned = (periodBalance['opening_signed'] as num?)?.toDouble() ?? 0.0;
+    final String openCode = (periodBalance['opening_direction_code'] ??
+            (periodBalance['opening_direction'] == 'credit' ? 'Cr' : 'Dr'))
+        .toString();
+    final double otherInv = (periodBalance['other_invoices_total'] as num?)?.toDouble() ?? 0.0;
+    final double otherPay = (periodBalance['other_payments_total'] as num?)?.toDouble() ?? 0.0;
+    final double curInv = (periodBalance['current_invoice_total'] as num?)?.toDouble() ?? 0.0;
+    final double curPaid = (periodBalance['current_invoice_payments'] as num?)?.toDouble() ?? 0.0;
+    final double closeBal = (periodBalance['closing_balance'] as num?)?.toDouble() ?? 0.0;
+    final double closeSigned = (periodBalance['closing_signed'] as num?)?.toDouble() ?? 0.0;
+    final String closeCode = (periodBalance['closing_direction_code'] ??
+            (periodBalance['closing_direction'] == 'credit' ? 'Cr' : 'Dr'))
+        .toString();
+    final String closeLabel = (periodBalance['closing_direction_label'] ?? closeCode).toString().trim();
+    final sym = FormatService.pdfCurrencySymbol;
+
+    final String openText = openSigned < -0.005
+        ? '-$sym ${_fmt(openBal)} ($openCode)'
+        : '$sym ${_fmt(openBal)} $openCode';
+    final String closeText = closeSigned < -0.005
+        ? '$sym ${_fmt(closeBal)} $closeLabel'
+        : '$sym ${_fmt(closeBal)} $closeCode';
+
+    final PdfColor accentBg = isPurchase ? PdfColors.teal50 : PdfColors.blue50;
+    final PdfColor accentBorder = isPurchase ? PdfColors.teal300 : PdfColors.blue300;
+    final PdfColor accentText = isPurchase ? PdfColors.teal900 : PdfColors.blue900;
+
+    return pw.Container(
+      margin: const pw.EdgeInsets.only(top: 6),
+      padding: const pw.EdgeInsets.all(6),
+      decoration: pw.BoxDecoration(
+        color: accentBg,
+        borderRadius: pw.BorderRadius.circular(3),
+        border: pw.Border.all(color: accentBorder, width: 0.6),
+      ),
+      child: pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.Text(
+            'Account Balance Summary${periodName.isNotEmpty ? ' ($periodName)' : ''}',
+            style: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold, color: accentText),
+          ),
+          pw.SizedBox(height: 3),
+          _summaryRow('Previous Period Opening Balance', openText),
+          if (otherInv > 0.005)
+            _summaryRow(
+              isPurchase ? 'Prior Period Purchases' : 'Prior Period Sales',
+              '+ $sym ${_fmt(otherInv)}',
+            ),
+          if (otherPay > 0.005)
+            _summaryRow(
+              isPurchase ? 'Prior Payments / Adj.' : 'Prior Receipts / Adj.',
+              '- $sym ${_fmt(otherPay)}',
+            ),
+          _summaryRow('Current Invoice Grand Total', '+ $sym ${_fmt(curInv)}'),
+          if (curPaid > 0.005)
+            _summaryRow(
+              isPurchase ? 'Invoice Paid / Discount' : 'Invoice Receipt / Disc.',
+              '- $sym ${_fmt(curPaid)}',
+            ),
+          pw.Divider(height: 5, thickness: 0.5, color: accentBorder),
+          pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            children: [
+              pw.Text(
+                isPurchase ? 'Total Outstanding / Payable' : 'Total Outstanding / Receivable',
+                style: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold, color: accentText),
+              ),
+              pw.Text(
+                closeText,
+                style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: accentText),
+              ),
+            ],
+          ),
+          pw.SizedBox(height: 2),
+          pw.Text(
+            'Note: Opening balance is tracked separately and not included in Invoice Grand Total.',
+            style: const pw.TextStyle(fontSize: 6.5, color: PdfColors.grey700),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// Generate PDF bytes for a GST invoice using pure vector layout
   Future<Uint8List> generateGstInvoicePdf({
     required Map<String, dynamic> invoice,
     required Map<String, dynamic> company,
+    Map<String, dynamic>? periodBalance,
   }) async {
     final pdf = pw.Document();
 
@@ -1323,6 +1414,13 @@ class PdfInvoiceService {
                             ];
                           }(),
                         ],
+                        if ((periodBalance ?? invoice['period_balance']) is Map)
+                          _buildPartyPeriodBalancePdfBox(
+                            isPurchase: false,
+                            periodBalance: Map<String, dynamic>.from(
+                              (periodBalance ?? invoice['period_balance']) as Map,
+                            ),
+                          ),
                       ],
                     ),
                   ),
@@ -1962,6 +2060,7 @@ class PdfInvoiceService {
   Future<Uint8List> generatePurchaseInvoicePdf({
     required Map<String, dynamic> invoice,
     required Map<String, dynamic> company,
+    Map<String, dynamic>? periodBalance,
   }) async {
     final pdf = pw.Document();
     final invoiceNo = (invoice['invoice_no'] ?? 'PINV-${invoice['id'] ?? 0}').toString();
@@ -2426,6 +2525,13 @@ class PdfInvoiceService {
                             _summaryRow('Balance Payable', '${FormatService.pdfCurrencySymbol} \${_fmt(remBal)}', isBold: true),
                           ];
                         }(),
+                        if ((periodBalance ?? invoice['period_balance']) is Map)
+                          _buildPartyPeriodBalancePdfBox(
+                            isPurchase: true,
+                            periodBalance: Map<String, dynamic>.from(
+                              (periodBalance ?? invoice['period_balance']) as Map,
+                            ),
+                          ),
                       ],
                     ),
                   ),
