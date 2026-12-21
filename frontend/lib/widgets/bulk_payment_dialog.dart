@@ -62,6 +62,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
   int? _selectedPartyId;
   String _selectedPartyName = '';
   Map<String, dynamic> _selectedPartyObj = {};
+  Map<String, dynamic>? _partyPeriodBalance;
 
   List<Map<String, dynamic>> _eligibleInvoices = [];
   Set<int> _selectedInvoiceIds = {};
@@ -240,6 +241,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
       setState(() {
         _selectedPartyId = null;
         _selectedPartyName = '';
+        _partyPeriodBalance = null;
         _eligibleInvoices = [];
         _invAllocatedPay.clear();
         _invAllocatedDisc.clear();
@@ -250,6 +252,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
 
     setState(() {
       _selectedPartyId = partyId;
+      _partyPeriodBalance = null;
       _loadingInvoices = true;
       _errorMessage = null;
       _globalTargetPay = 0.0;
@@ -308,12 +311,16 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
       final partyObj = widget.isPurchase
           ? Map<String, dynamic>.from((res['vendor'] as Map?) ?? {})
           : Map<String, dynamic>.from((res['client'] as Map?) ?? {});
+      final periodBal = (res['period_balance'] is Map)
+          ? Map<String, dynamic>.from(res['period_balance'] as Map)
+          : null;
 
       if (!mounted) return;
       setState(() {
         _eligibleInvoices = rawInvs;
         _selectedPartyName = (res['party_name'] ?? '').toString();
         _selectedPartyObj = partyObj;
+        _partyPeriodBalance = periodBal;
         _totalPayCtrl.text = '';
         _totalDiscCtrl.text = '';
         _loadingInvoices = false;
@@ -1116,6 +1123,61 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                   ),
                                   const SizedBox(height: 12),
 
+                                  if (!_loadingInvoices && _selectedPartyId != null && _partyPeriodBalance != null) ...[
+                                    Builder(builder: (context) {
+                                      final pb = _partyPeriodBalance!;
+                                      final double openAmt = ((pb['opening_balance'] ?? pb['opening_amount']) as num? ?? 0).toDouble();
+                                      final double openRem = (pb['opening_remaining'] as num? ?? openAmt).toDouble().clamp(0.0, double.infinity);
+                                      final double closingBal = ((pb['closing_balance'] ?? pb['closing_amount']) as num? ?? 0).toDouble();
+                                      final String periodName = (pb['period_name'] ?? '').toString().trim();
+                                      final double invOutstandingSum = _eligibleInvoices.fold<double>(
+                                        0.0,
+                                        (s, i) => s + ((i['outstanding_balance'] as num?)?.toDouble() ?? 0.0),
+                                      );
+                                      return Container(
+                                        key: const Key('bulk_party_period_balance_card'),
+                                        width: double.infinity,
+                                        margin: const EdgeInsets.only(bottom: 10),
+                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                        decoration: BoxDecoration(
+                                          color: Colors.blueGrey.shade50,
+                                          borderRadius: BorderRadius.circular(8),
+                                          border: Border.all(color: Colors.blueGrey.shade200),
+                                        ),
+                                        child: Wrap(
+                                          spacing: 14,
+                                          runSpacing: 4,
+                                          children: [
+                                            Text(
+                                              'Account${periodName.isNotEmpty ? ' ($periodName)' : ''}:',
+                                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                                            ),
+                                            Text(
+                                              'Opening Due: ${FormatService.currencySymbol}${openRem.toStringAsFixed(2)}',
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                                color: openRem > 0.01 ? Colors.deepOrange.shade800 : Colors.grey.shade700,
+                                              ),
+                                            ),
+                                            Text(
+                                              'Unpaid Invoices: ${FormatService.currencySymbol}${invOutstandingSum.toStringAsFixed(2)}',
+                                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                            ),
+                                            Text(
+                                              'Total Account ${widget.isPurchase ? 'Payable' : 'Outstanding'}: ${FormatService.currencySymbol}${closingBal.toStringAsFixed(2)}',
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.bold,
+                                                color: widget.isPurchase ? Colors.teal.shade900 : Colors.indigo.shade900,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                    }),
+                                  ],
+
                                   if (_loadingInvoices)
                                     const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator()))
                                   else if (_selectedPartyId != null && _eligibleInvoices.isEmpty)
@@ -1128,7 +1190,13 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                         border: Border.all(color: Colors.teal.shade200),
                                       ),
                                       child: Text(
-                                        'No unpaid or partially paid invoices found for $_selectedPartyName.',
+                                        () {
+                                          final openRem = ((_partyPeriodBalance?['opening_remaining'] ?? _partyPeriodBalance?['opening_balance']) as num? ?? 0).toDouble();
+                                          if (openRem > 0.01) {
+                                            return 'No unpaid or partially paid invoices found for $_selectedPartyName. Remaining Opening Balance of ${FormatService.currencySymbol}${openRem.toStringAsFixed(2)} can be settled from Account Ledger or upon creating an invoice.';
+                                          }
+                                          return 'No unpaid or partially paid invoices found for $_selectedPartyName.';
+                                        }(),
                                         style: const TextStyle(fontWeight: FontWeight.w600),
                                       ),
                                     )

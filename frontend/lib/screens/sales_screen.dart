@@ -12,6 +12,7 @@ import '../widgets/invoice_success_dialog.dart';
 import '../services/pdf_invoice_service.dart';
 import '../services/calculation_service.dart';
 import '../services/format_service.dart';
+import '../services/sync_service.dart';
 import '../services/transaction_service.dart';
 import '../widgets/invoice_payment_dialog.dart';
 
@@ -1835,7 +1836,20 @@ class _ClientsTabState extends State<ClientsTab> {
   @override
   void initState() {
     super.initState();
+    InvoiceService.gstInvoiceUpdateNotifier.addListener(_onExternalClientUpdate);
+    SyncService.dataChangeNotifier.addListener(_onExternalClientUpdate);
     _loadClients();
+  }
+
+  void _onExternalClientUpdate() {
+    if (mounted) _loadClients();
+  }
+
+  @override
+  void dispose() {
+    InvoiceService.gstInvoiceUpdateNotifier.removeListener(_onExternalClientUpdate);
+    SyncService.dataChangeNotifier.removeListener(_onExternalClientUpdate);
+    super.dispose();
   }
 
   Future<void> _loadClients() async {
@@ -1923,20 +1937,29 @@ class _ClientsTabState extends State<ClientsTab> {
                       borderRadius: BorderRadius.circular(8),
                       border: Border.all(color: Colors.indigo.shade200),
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Financial Period Balance${_activePeriodName != null ? ' ($_activePeriodName)' : ''}',
-                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.indigo.shade900),
-                        ),
-                        const SizedBox(height: 4),
-                        _infoRow("Opening Balance", "${FormatService.formatCurrency(((pBal['opening_balance'] ?? pBal['opening_amount']) as num? ?? 0).toDouble())} (${pBal['opening_direction'] == 'credit' ? 'Cr' : 'Dr'})"),
-                        _infoRow("Sales / Debits", FormatService.formatCurrency((pBal['total_increases'] as num? ?? 0).toDouble())),
-                        _infoRow("Receipts / Credits", FormatService.formatCurrency((pBal['total_decreases'] as num? ?? 0).toDouble())),
-                        _infoRow("Closing Balance", "${FormatService.formatCurrency(((pBal['closing_balance'] ?? pBal['closing_amount']) as num? ?? 0).toDouble())} (${pBal['closing_direction'] == 'credit' ? 'Cr' : 'Dr'})"),
-                      ],
-                    ),
+                    child: Builder(builder: (context) {
+                      final double openAmt = ((pBal['opening_balance'] ?? pBal['opening_amount']) as num? ?? 0).toDouble();
+                      final double openSettled = (pBal['opening_settled'] as num? ?? 0).toDouble();
+                      final double openRem = (pBal['opening_remaining'] as num? ?? (openAmt - openSettled)).toDouble();
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Account Balance${_activePeriodName != null ? ' ($_activePeriodName)' : ''}',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.indigo.shade900),
+                          ),
+                          const SizedBox(height: 4),
+                          _infoRow("Opening Balance", "${FormatService.formatCurrency(openAmt)} (${pBal['opening_direction'] == 'credit' ? 'Cr' : 'Dr'})"),
+                          if (openSettled > 0.005)
+                            _infoRow("Opening Settled", FormatService.formatCurrency(openSettled)),
+                          if (openSettled > 0.005 || openRem > 0.005)
+                            _infoRow("Remaining Opening Due", FormatService.formatCurrency(openRem < 0 ? 0 : openRem)),
+                          _infoRow("Sales / Debits", FormatService.formatCurrency((pBal['total_increases'] as num? ?? 0).toDouble())),
+                          _infoRow("Receipts / Credits", FormatService.formatCurrency((pBal['total_decreases'] as num? ?? 0).toDouble())),
+                          _infoRow("Total Outstanding (Closing)", "${FormatService.formatCurrency(((pBal['closing_balance'] ?? pBal['closing_amount']) as num? ?? 0).toDouble())} (${pBal['closing_direction'] == 'credit' ? 'Cr' : 'Dr'})"),
+                        ],
+                      );
+                    }),
                   ),
                 ],
                 const Divider(),

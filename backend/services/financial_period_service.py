@@ -883,14 +883,15 @@ def _collect_client_movements(
                 continue
             movements.append({
                 "date": ds,
-                "source_module": "INVOICE_PAYMENT",
+                "source_module": "OPENING_BALANCE_SETTLEMENT" if itype == "opening_balance" else "INVOICE_PAYMENT",
                 "source_id": ipid,
                 "reference": ip.bulk_payment_ref or ip.invoice_no or f"RCPT-{ipid}",
                 "description": (
-                    f"Receipt {ip.invoice_no or ''} ({ip.payment_mode or 'Payment'})"
+                    f"{'Opening Balance Receipt' if itype == 'opening_balance' else 'Receipt'} {ip.invoice_no or ''} ({ip.payment_mode or 'Payment'})"
                     + (f" + Discount {to_float(to_dec(ip.discount_amount)):.2f}" if to_dec(ip.discount_amount) > 0 else "")
                 ).strip(),
                 "remarks": (ip.remarks or "").strip() or None,
+                "is_opening_settlement": itype == "opening_balance",
                 "direction": "decrease",
                 "increase": 0.0,
                 "decrease": to_float(total_credit),
@@ -1048,11 +1049,15 @@ def _collect_vendor_movements(
                 continue
             movements.append({
                 "date": ds,
-                "source_module": "INVOICE_PAYMENT",
+                "source_module": "OPENING_BALANCE_SETTLEMENT" if itype == "opening_balance" else "INVOICE_PAYMENT",
                 "source_id": ipid,
                 "reference": ip.bulk_payment_ref or ip.invoice_no or f"VPAY-{ipid}",
-                "description": f"Vendor Payment {ip.invoice_no or ''}".strip(),
+                "description": (
+                    f"{'Opening Balance Payment' if itype == 'opening_balance' else 'Vendor Payment'} {ip.invoice_no or ''}"
+                    + (f" + Discount {to_float(to_dec(ip.discount_amount)):.2f}" if to_dec(ip.discount_amount) > 0 else "")
+                ).strip(),
                 "remarks": (ip.remarks or "").strip() or None,
+                "is_opening_settlement": itype == "opening_balance",
                 "direction": "decrease",
                 "increase": 0.0,
                 "decrease": to_float(total_paid),
@@ -1314,10 +1319,13 @@ def compute_entity_period_statement(
     window_movements: List[Dict[str, Any]] = []
     tot_inc = Decimal("0.00")
     tot_dec = Decimal("0.00")
+    opening_settled_dec = Decimal("0.00")
     running_signed = period_open_signed
 
     for mv in all_movements:
         delta = to_dec(mv["signed_delta"])
+        if mv.get("is_opening_settlement"):
+            opening_settled_dec += to_dec(mv["decrease"])
         if mv["date"] < eff_from:
             pre_window_delta += delta
             running_signed += delta
@@ -1325,7 +1333,7 @@ def compute_entity_period_statement(
             running_signed += delta
             tot_inc += to_dec(mv["increase"])
             tot_dec += to_dec(mv["decrease"])
-            clean_mv = {k: v for k, v in mv.items() if k != "signed_delta"}
+            clean_mv = {k: v for k, v in mv.items() if k not in ("signed_delta", "is_opening_settlement")}
             mag_r, dir_r = amount_direction_from_signed(entity_type, running_signed)
             clean_mv["running_balance"] = to_float(mag_r)
             clean_mv["running_signed"] = to_float(running_signed)
@@ -1335,6 +1343,11 @@ def compute_entity_period_statement(
 
     effective_open_signed = period_open_signed + pre_window_delta
     closing_signed = effective_open_signed + tot_inc - tot_dec
+    opening_remaining_dec = (
+        max(Decimal("0.00"), period_open_signed - opening_settled_dec)
+        if entity_type in ("client", "vendor") and period_open_signed > Decimal("0.00")
+        else Decimal("0.00")
+    )
 
     open_mag, open_dir = amount_direction_from_signed(entity_type, effective_open_signed)
     close_mag, close_dir = amount_direction_from_signed(entity_type, closing_signed)
@@ -1352,6 +1365,8 @@ def compute_entity_period_statement(
         "opening_balance": to_float(open_mag),
         "opening_direction": open_dir,
         "opening_direction_label": direction_label(entity_type, effective_open_signed),
+        "opening_settled": to_float(opening_settled_dec),
+        "opening_remaining": to_float(opening_remaining_dec),
         "opening_source_type": open_source,
         "opening_date": open_date,
         "opening_reference": open_ref,
@@ -2420,6 +2435,8 @@ def get_invoice_party_period_summary(
         "opening_direction": st["opening_direction"],
         "opening_direction_label": st["opening_direction_label"],
         "opening_signed": st["opening_signed"],
+        "opening_settled": st.get("opening_settled", 0.0),
+        "opening_remaining": st.get("opening_remaining", 0.0),
         "other_invoices_total": to_float(other_inc),
         "other_payments_total": to_float(other_dec),
         "previous_balance": to_float(prev_mag),

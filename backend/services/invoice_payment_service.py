@@ -463,6 +463,7 @@ def serialize_invoice_payment(pay: models.InvoicePayment) -> dict:
         "cheque_date": pay.cheque_date,
         "bank_details": pay.bank_details,
         "remarks": pay.remarks,
+        "target": "opening_balance" if str(pay.invoice_type or "").lower() == "opening_balance" else "invoice",
         "ledger_transaction_id": pay.ledger_transaction_id,
         "idempotency_key": pay.idempotency_key,
         "created_by": pay.created_by,
@@ -661,6 +662,22 @@ def resolve_eligible_purchase_invoices(
     for row in eligible:
         row.pop("sort_key", None)
 
+    period_bal = None
+    try:
+        from services.financial_period_service import get_invoice_party_period_summary
+        period_bal = get_invoice_party_period_summary(
+            db,
+            company_id=company_id,
+            entity_type="vendor",
+            entity_id=vendor.id,
+            party_name=vendor.name,
+            party_gstin=vendor.gstin,
+            invoice_id=None,
+            invoice_grand_total=0.0,
+        )
+    except Exception:
+        period_bal = None
+
     return {
         "party_type": "vendor",
         "party_id": vendor.id,
@@ -673,6 +690,7 @@ def resolve_eligible_purchase_invoices(
             "bank_accounts": vendor.bank_accounts,
             "upi_ids": vendor.upi_ids,
         },
+        **({"period_balance": period_bal} if period_bal is not None else {}),
         "invoices": eligible,
     }
 
@@ -835,6 +853,22 @@ def resolve_eligible_sales_invoices(
     for row in eligible:
         row.pop("sort_key", None)
 
+    period_bal = None
+    try:
+        from services.financial_period_service import get_invoice_party_period_summary
+        period_bal = get_invoice_party_period_summary(
+            db,
+            company_id=company_id,
+            entity_type="client",
+            entity_id=client_obj.id,
+            party_name=client_obj.company_name,
+            party_gstin=client_obj.gstin,
+            invoice_id=None,
+            invoice_grand_total=0.0,
+        )
+    except Exception:
+        period_bal = None
+
     return {
         "party_type": "client",
         "party_id": client_obj.id,
@@ -847,6 +881,7 @@ def resolve_eligible_sales_invoices(
             "bank_accounts": client_obj.bank_accounts,
             "upi_ids": client_obj.upi_ids,
         },
+        **({"period_balance": period_bal} if period_bal is not None else {}),
         "invoices": eligible,
     }
 
@@ -1154,6 +1189,134 @@ def _apply_payment_to_invoice_record(
     return inv_pay, txn
 
 
+def _apply_opening_balance_settlement(
+    db: Session,
+    *,
+    is_purchase: bool,
+    period_id: int,
+    period_name: str,
+    origin_inv_id: int,
+    origin_inv_no: str,
+    open_pay_p: int,
+    open_disc_p: int,
+    party_id: int,
+    party_name: str,
+    payment_date: str,
+    pay_acc: Optional[models.Account],
+    payment_mode: Optional[str],
+    reference_no: Optional[str],
+    upi_id: Optional[str],
+    cheque_no: Optional[str],
+    cheque_date: Optional[str],
+    bank_details: Optional[str],
+    remarks: Optional[str],
+    idem_key: Optional[str],
+    current_user: models.User,
+    company_id: int,
+    reg_db: Optional[Session],
+) -> Tuple[models.InvoicePayment, Optional[models.Transaction]]:
+    if open_pay_p > 0 and pay_acc is None:
+        raise HTTPException(status_code=400, detail="Valid active Payment Account is required when payment amount > 0.")
+
+    now_iso = datetime.utcnow().isoformat()
+    now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    open_label = f"OPEN-{period_name}"
+    rem_base = str(remarks or "").strip()
+    alloc_note = f"Opening balance settlement via invoice {origin_inv_no}"
+    combined_remark = f"{rem_base} | {alloc_note}" if rem_base else alloc_note
+
+    inv_pay = models.InvoicePayment(
+        company_id=company_id,
+        invoice_type="opening_balance",
+        invoice_id=period_id,
+        source_order_id=origin_inv_id,
+        party_type="vendor" if is_purchase else "client",
+        party_id=party_id,
+        party_name=party_name,
+        invoice_no=open_label,
+        bulk_payment_ref=None,
+        payment_date=payment_date,
+        amount=from_paise(open_pay_p),
+        discount_amount=from_paise(open_disc_p),
+        payment_account_id=pay_acc.id if pay_acc else None,
+        payment_account=pay_acc.name if pay_acc else None,
+        payment_mode=payment_mode,
+        reference_no=reference_no,
+        upi_id=upi_id,
+        cheque_no=cheque_no,
+        cheque_date=cheque_date,
+        bank_details=bank_details,
+        remarks=combined_remark,
+        idempotency_key=idem_key,
+        created_by=current_user.id,
+        created_at=now_iso,
+    )
+    db.add(inv_pay)
+    db.flush()
+
+    txn = None
+    if open_pay_p > 0 and pay_acc is not None:
+        txn_date = parse_ledger_date_str(payment_date)
+        disc_note = f" | Discount: Rs.{from_paise(open_disc_p):.2f}" if open_disc_p > 0 else ""
+        ref_note = f" | Ref: {reference_no}" if reference_no else ""
+        txn = models.Transaction(
+            company_id=company_id,
+            offline_id=f"OPENPAY_{inv_pay.id}",
+            txn_date=txn_date,
+            txn_type="Debit" if is_purchase else "Credit",
+            module="Purchase" if is_purchase else "Sales",
+            category="Opening Balance Payment" if is_purchase else "Opening Balance Receipt",
+            subcategory=payment_mode or "Opening Balance Settlement",
+            payment_account=pay_acc.name,
+            amount=from_paise(open_pay_p),
+            related_record_id=origin_inv_id,
+            reference=reference_no or open_label,
+            description=(
+                f"{'Opening Balance Payment' if is_purchase else 'Opening Balance Receipt'} "
+                f"({period_name}) - {party_name} via {origin_inv_no}{disc_note}"
+            ).strip(),
+            detail=f"Account: {pay_acc.name}{f' ({payment_mode})' if payment_mode else ''}{ref_note}{disc_note} | {alloc_note}",
+            remarks=combined_remark,
+            source_module="OPENING_BALANCE_SETTLEMENT",
+            source_section="PURCHASE_OPENING_BALANCE" if is_purchase else "SALES_OPENING_BALANCE",
+            source_record_id=period_id,
+            source_transaction_type="VENDOR_OPENING_PAYMENT" if is_purchase else "CLIENT_OPENING_RECEIPT",
+            created_at=now_str,
+            updated_at=now_str,
+        )
+        db.add(txn)
+        db.flush()
+        inv_pay.ledger_transaction_id = txn.id
+        db.flush()
+
+        recalculate_account_balance_common_aware(
+            db,
+            company_id,
+            account_name=pay_acc.name,
+            account_id=pay_acc.id,
+            reg_db=reg_db,
+        )
+        GovernanceAuditHook.record_audit(
+            db=db,
+            actor=current_user,
+            action="CREATE",
+            entity_type="transactions",
+            entity_id=txn.id,
+            company_id=company_id,
+            organisation_id=getattr(current_user, "organization_id", None),
+            after_state={
+                "txn_date": txn_date,
+                "txn_type": txn.txn_type,
+                "payment_account": pay_acc.name,
+                "amount": from_paise(open_pay_p),
+                "opening_payment_id": inv_pay.id,
+                "period_id": period_id,
+                "origin_invoice_id": origin_inv_id,
+            },
+        )
+    return inv_pay, txn
+
+
 def process_individual_payment(
     db: Session,
     *,
@@ -1190,7 +1353,7 @@ def process_individual_payment(
 
     payment_mode = str(payload.get("payment_mode") or "").strip() or None
     payment_date = str(payload.get("payment_date") or datetime.utcnow().strftime("%Y-%m-%d")).strip()
-    from services.financial_period_service import ensure_period_open_for_date
+    from services.financial_period_service import ensure_period_open_for_date, get_invoice_party_period_summary
     ensure_period_open_for_date(db, company_id, payment_date, action_label="record invoice payment")
 
     model_cls = models.PurchaseInvoice if is_purchase else models.GstInvoice
@@ -1205,9 +1368,11 @@ def process_individual_payment(
 
     party_id = getattr(inv, "vendor_id", None) if is_purchase else getattr(inv, "customer_id", None)
     party_name = ""
+    party_gstin = ""
     if is_purchase and inv.vendor_id:
         v = db.query(models.Vendor).filter(models.Vendor.id == inv.vendor_id).first()
         party_name = v.name if v else ""
+        party_gstin = (v.gstin or "") if v else ""
     elif not is_purchase:
         if inv.sale_id:
             s_obj = db.query(models.Invoice).filter(models.Invoice.id == inv.sale_id).first()
@@ -1215,37 +1380,155 @@ def process_individual_payment(
                 party_id = s_obj.client_id
                 c_obj = db.query(models.Client).filter(models.Client.id == s_obj.client_id).first()
                 party_name = c_obj.company_name if c_obj else ""
+                party_gstin = (c_obj.gstin or "") if c_obj else ""
         if not party_name and inv.customer_snapshot:
             try:
                 snap = json.loads(inv.customer_snapshot)
                 party_name = str(snap.get("name_board") or snap.get("company_name") or "")
+                party_gstin = str(snap.get("gstin") or "")
             except Exception:
                 pass
+        if not party_name and inv.customer_id:
+            gc = db.query(models.GstCustomer).filter(models.GstCustomer.id == inv.customer_id).first()
+            if gc:
+                party_name = gc.name_board or ""
+                party_gstin = gc.gstin or ""
 
+    include_opening = bool(payload.get("include_opening_balance"))
+    alloc_order = str(payload.get("allocation_order") or "opening_first").strip().lower()
+    period_summary = None
     try:
-        inv_pay, txn = _apply_payment_to_invoice_record(
+        period_summary = get_invoice_party_period_summary(
             db,
-            is_purchase=is_purchase,
-            inv=inv,
-            pay_p=pay_p,
-            disc_p=disc_p,
-            party_id=party_id,
+            company_id=inv.company_id or company_id,
+            entity_type="vendor" if is_purchase else "client",
+            entity_id=party_id,
             party_name=party_name,
-            payment_date=payment_date,
-            pay_acc=pay_acc,
-            payment_mode=payment_mode,
-            reference_no=str(payload.get("reference_no") or "").strip() or None,
-            upi_id=str(payload.get("upi_id") or "").strip() or None,
-            cheque_no=str(payload.get("cheque_no") or "").strip() or None,
-            cheque_date=str(payload.get("cheque_date") or "").strip() or None,
-            bank_details=str(payload.get("bank_details") or "").strip() or None,
-            remarks=str(payload.get("remarks") or "").strip() or None,
-            bulk_ref=None,
-            idem_key=eff_idem,
-            current_user=current_user,
-            company_id=company_id,
+            party_gstin=party_gstin,
+            invoice_id=inv.id,
+            linked_order_id=None if is_purchase else inv.sale_id,
+            invoice_date=(inv.invoice_date if is_purchase else inv.date) or payment_date,
+            invoice_grand_total=float(inv.grand_total or 0.0),
             reg_db=reg_db,
         )
+    except Exception:
+        period_summary = None
+
+    resolved_party_id = (period_summary.get("entity_id") if period_summary else None) or party_id
+    open_rem_p = to_paise(period_summary.get("opening_remaining") if period_summary else 0.0)
+    active_period_id = period_summary.get("period_id") if period_summary else None
+    active_period_name = (period_summary.get("period_name") or "") if period_summary else ""
+
+    fin = (
+        compute_purchase_invoice_financials(inv)
+        if is_purchase
+        else compute_gst_invoice_financials(inv)
+    )
+    inv_avail_p = (
+        0
+        if str(fin["status"] or "").strip().lower() in (EXCLUDED_STATUSES | {"paid"})
+        else max(0, fin["outstanding_paise"])
+    )
+
+    open_pay_p = 0
+    open_disc_p = 0
+    inv_pay_p = pay_p
+    inv_disc_p = disc_p
+
+    if include_opening and active_period_id is not None and open_rem_p > 0:
+        combined_avail_p = inv_avail_p + open_rem_p
+        if combined_avail_p <= 1:
+            raise HTTPException(
+                status_code=400,
+                detail="Both invoice and previous opening balance are already settled.",
+            )
+        if pay_p + disc_p > combined_avail_p:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Allocation Rs.{from_paise(pay_p + disc_p):.2f} exceeds combined balance "
+                    f"Rs.{from_paise(combined_avail_p):.2f} (Opening Rs.{from_paise(open_rem_p):.2f} + "
+                    f"Invoice Rs.{from_paise(inv_avail_p):.2f})."
+                ),
+            )
+        if alloc_order == "invoice_first":
+            inv_pay_p = min(pay_p, inv_avail_p)
+            inv_disc_p = min(disc_p, max(0, inv_avail_p - inv_pay_p))
+            open_pay_p = pay_p - inv_pay_p
+            open_disc_p = disc_p - inv_disc_p
+        else:
+            open_pay_p = min(pay_p, open_rem_p)
+            open_disc_p = min(disc_p, max(0, open_rem_p - open_pay_p))
+            inv_pay_p = pay_p - open_pay_p
+            inv_disc_p = disc_p - open_disc_p
+
+    inv_no = getattr(inv, "invoice_no", None) or (f"PINV-{inv.id}" if is_purchase else f"INV-{inv.id}")
+    ref_no = str(payload.get("reference_no") or "").strip() or None
+    upi_id = str(payload.get("upi_id") or "").strip() or None
+    cheque_no = str(payload.get("cheque_no") or "").strip() or None
+    cheque_date = str(payload.get("cheque_date") or "").strip() or None
+    bank_details = str(payload.get("bank_details") or "").strip() or None
+    remarks = str(payload.get("remarks") or "").strip() or None
+
+    open_pay_row = None
+    open_txn = None
+    inv_pay = None
+    txn = None
+    try:
+        if (open_pay_p > 0 or open_disc_p > 0) and resolved_party_id is not None and active_period_id is not None:
+            open_pay_row, open_txn = _apply_opening_balance_settlement(
+                db,
+                is_purchase=is_purchase,
+                period_id=int(active_period_id),
+                period_name=active_period_name,
+                origin_inv_id=inv.id,
+                origin_inv_no=inv_no,
+                open_pay_p=open_pay_p,
+                open_disc_p=open_disc_p,
+                party_id=int(resolved_party_id),
+                party_name=party_name,
+                payment_date=payment_date,
+                pay_acc=pay_acc,
+                payment_mode=payment_mode,
+                reference_no=ref_no,
+                upi_id=upi_id,
+                cheque_no=cheque_no,
+                cheque_date=cheque_date,
+                bank_details=bank_details,
+                remarks=remarks,
+                idem_key=f"{eff_idem}_open" if (eff_idem and (inv_pay_p > 0 or inv_disc_p > 0)) else eff_idem,
+                current_user=current_user,
+                company_id=company_id,
+                reg_db=reg_db,
+            )
+
+        if inv_pay_p > 0 or inv_disc_p > 0:
+            inv_pay, txn = _apply_payment_to_invoice_record(
+                db,
+                is_purchase=is_purchase,
+                inv=inv,
+                pay_p=inv_pay_p,
+                disc_p=inv_disc_p,
+                party_id=resolved_party_id,
+                party_name=party_name,
+                payment_date=payment_date,
+                pay_acc=pay_acc,
+                payment_mode=payment_mode,
+                reference_no=ref_no,
+                upi_id=upi_id,
+                cheque_no=cheque_no,
+                cheque_date=cheque_date,
+                bank_details=bank_details,
+                remarks=remarks,
+                bulk_ref=None,
+                idem_key=eff_idem,
+                current_user=current_user,
+                company_id=company_id,
+                reg_db=reg_db,
+            )
+        elif open_pay_row is not None:
+            # Pure opening-balance settlement from invoice screen; still ensure payment-mode metadata doesn't touch invoice financials
+            pass
         db.commit()
     except HTTPException:
         db.rollback()
@@ -1258,11 +1541,40 @@ def process_individual_payment(
             IdempotencyGuard.record_failed(eff_idem, current_user.id, tenant_id=company_id)
         raise HTTPException(status_code=400, detail=f"Failed to record payment: {str(exc)}")
 
-    db.refresh(inv_pay)
+    if inv_pay is not None:
+        db.refresh(inv_pay)
+    if open_pay_row is not None:
+        db.refresh(open_pay_row)
     db.refresh(inv)
+    refreshed_period_bal = None
+    try:
+        refreshed_period_bal = get_invoice_party_period_summary(
+            db,
+            company_id=inv.company_id or company_id,
+            entity_type="vendor" if is_purchase else "client",
+            entity_id=resolved_party_id,
+            party_name=party_name,
+            party_gstin=party_gstin,
+            invoice_id=inv.id,
+            linked_order_id=None if is_purchase else inv.sale_id,
+            invoice_date=(inv.invoice_date if is_purchase else inv.date) or payment_date,
+            invoice_grand_total=float(inv.grand_total or 0.0),
+            reg_db=reg_db,
+        )
+    except Exception:
+        refreshed_period_bal = None
+
     res = {
         "status": "success",
-        "payment": serialize_invoice_payment(inv_pay),
+        "payment": serialize_invoice_payment(inv_pay or open_pay_row),
+        **({"opening_payment": serialize_invoice_payment(open_pay_row)} if open_pay_row is not None else {}),
+        "allocation": {
+            "opening_paid": from_paise(open_pay_p),
+            "opening_discount": from_paise(open_disc_p),
+            "invoice_paid": from_paise(inv_pay_p),
+            "invoice_discount": from_paise(inv_disc_p),
+            "allocation_order": alloc_order if (include_opening and open_rem_p > 0) else "invoice_only",
+        },
         "invoice": {
             "id": inv.id,
             "invoice_no": inv.invoice_no,
@@ -1272,7 +1584,8 @@ def process_individual_payment(
             "balance_amount": inv.balance_amount,
             "status": inv.status,
         },
-        "ledger_transaction_id": txn.id if txn else None,
+        **({"period_balance": refreshed_period_bal} if refreshed_period_bal is not None else {}),
+        "ledger_transaction_id": (txn.id if txn else (open_txn.id if open_txn else None)),
     }
     if eff_idem:
         IdempotencyGuard.record_completed(eff_idem, current_user.id, 200, res, tenant_id=company_id)
@@ -1492,8 +1805,15 @@ def list_invoice_payments(
     rows = (
         db.query(models.InvoicePayment)
         .filter(
-            models.InvoicePayment.invoice_type == inv_type,
-            models.InvoicePayment.invoice_id == invoice_id,
+            (
+                (models.InvoicePayment.invoice_type == inv_type)
+                & (models.InvoicePayment.invoice_id == invoice_id)
+            )
+            | (
+                (models.InvoicePayment.invoice_type == "opening_balance")
+                & (models.InvoicePayment.source_order_id == invoice_id)
+                & (models.InvoicePayment.party_type == ("vendor" if is_purchase else "client"))
+            ),
             (models.InvoicePayment.company_id == company_id) | (models.InvoicePayment.company_id.is_(None)),
         )
         .order_by(models.InvoicePayment.id.desc())

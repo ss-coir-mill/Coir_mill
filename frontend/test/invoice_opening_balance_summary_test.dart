@@ -9,6 +9,7 @@ import 'package:frontend/screens/purchase_invoice_screen.dart';
 import 'package:frontend/services/api_service.dart';
 import 'package:frontend/services/calculation_service.dart';
 import 'package:frontend/services/pdf_invoice_service.dart';
+import 'package:frontend/widgets/invoice_payment_dialog.dart';
 import 'package:frontend/widgets/party_balance_summary_card.dart';
 
 class _FakeOpeningBalApiService extends ApiService {
@@ -71,7 +72,44 @@ class _FakeOpeningBalApiService extends ApiService {
         ],
       };
     }
+    if (entityType == 'client') {
+      return {
+        'has_period': true,
+        'period': {'id': 1, 'name': 'FY 2026-27'},
+        'items': [
+          {
+            'entity_id': 22,
+            'entity_name': 'Green Earth Exports',
+            'opening_balance': 10000.0,
+            'opening_direction': 'debit',
+            'opening_signed': 10000.0,
+            'opening_settled': 0.0,
+            'opening_remaining': 10000.0,
+            'total_increases': 5000.0,
+            'total_decreases': 0.0,
+            'closing_balance': 15000.0,
+            'closing_direction': 'debit',
+            'closing_signed': 15000.0,
+          },
+        ],
+      };
+    }
     return null;
+  }
+
+  Map<String, dynamic>? lastGstPaymentPayload;
+
+  @override
+  Future<List<Map<String, dynamic>>> getGstInvoicePayments(int invoiceId) async => [];
+
+  @override
+  Future<Map<String, dynamic>> recordGstInvoicePayment(
+    int invoiceId,
+    Map<String, dynamic> payload, {
+    String? idempotencyKey,
+  }) async {
+    lastGstPaymentPayload = Map<String, dynamic>.from(payload);
+    return {'status': 'ok'};
   }
 }
 
@@ -276,6 +314,114 @@ void main() {
       );
       expect(sBytes.length, greaterThan(1000));
       expect(String.fromCharCodes(sBytes.take(4)), '%PDF');
+    });
+
+    test('allocatePaymentAcrossOpeningAndInvoice splits combined payment and discount FIFO in exact paise', () {
+      // Case 1: Opening Remaining = 10,000, Invoice Remaining = 5,000, Combined Pay = 12,500
+      final alloc = CalculationService.allocatePaymentAcrossOpeningAndInvoice(
+        openingRemaining: 10000.0,
+        invoiceRemaining: 5000.0,
+        paymentAmount: 12500.0,
+        discountAmount: 500.0,
+        includeOpeningBalance: true,
+        allocationOrder: 'opening_first',
+      );
+      expect(alloc['opening_paid'], 10000.0);
+      expect(alloc['opening_discount'], 0.0);
+      expect(alloc['invoice_paid'], 2500.0);
+      expect(alloc['invoice_discount'], 500.0);
+      expect(alloc['remaining_opening'], 0.0);
+      expect(alloc['remaining_invoice'], 2000.0);
+      expect(alloc['remaining_total'], 2000.0);
+
+      // Case 2: Discount-only or Cash+Discount settling part of Opening Due (4,000 + 1,000 on 10,000 Opening)
+      final allocOpenOnly = CalculationService.allocatePaymentAcrossOpeningAndInvoice(
+        openingRemaining: 10000.0,
+        invoiceRemaining: 5000.0,
+        paymentAmount: 4000.0,
+        discountAmount: 1000.0,
+        includeOpeningBalance: true,
+        allocationOrder: 'opening_first',
+      );
+      expect(allocOpenOnly['opening_paid'], 4000.0);
+      expect(allocOpenOnly['opening_discount'], 1000.0);
+      expect(allocOpenOnly['invoice_paid'], 0.0);
+      expect(allocOpenOnly['remaining_opening'], 5000.0);
+      expect(allocOpenOnly['remaining_invoice'], 5000.0);
+      expect(allocOpenOnly['remaining_total'], 10000.0);
+    });
+
+    testWidgets('InvoicePaymentDialog settles both Opening Balance and Current Invoice with FIFO preview', (tester) async {
+      final api = _FakeOpeningBalApiService();
+      final companyProvider = CompanyProvider();
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<ApiService>.value(value: api),
+            ChangeNotifierProvider<CompanyProvider>.value(value: companyProvider),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: InvoicePaymentDialog(
+                isPurchase: false,
+                invoice: const {
+                  'id': 501,
+                  'invoice_no': 'GINV-OB-501',
+                  'date': '20/04/2026',
+                  'customer_name': 'Green Earth Exports',
+                  'grand_total': 5000.0,
+                  'paid_amount': 0.0,
+                  'discount': 0.0,
+                  'balance_amount': 5000.0,
+                  'status': 'Unpaid',
+                  'period_balance': {
+                    'period_name': 'FY 2026-27',
+                    'opening_balance': 10000.0,
+                    'opening_settled': 0.0,
+                    'opening_remaining': 10000.0,
+                    'closing_balance': 15000.0,
+                    'closing_direction': 'debit',
+                  },
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Shows Include Opening Balance toggle (enabled by default) & Combined Total = 15,000
+      final chkFinder = find.byKey(const Key('inv_pay_include_opening_chk'));
+      expect(chkFinder, findsOneWidget);
+      expect(tester.widget<CheckboxListTile>(chkFinder).value, isTrue);
+      expect(find.textContaining('15000.00'), findsWidgets);
+
+      // Enter combined payment of 12,000 (10,000 Opening + 2,000 Invoice)
+      await tester.ensureVisible(find.byKey(const Key('inv_pay_amount_field')));
+      await tester.enterText(find.byKey(const Key('inv_pay_amount_field')), '12000');
+      await tester.pumpAndSettle();
+
+      // Live preview displays 10,000 Opening + 2,000 Invoice and 3,000 Remaining Total
+      expect(find.byKey(const Key('inv_pay_allocation_preview')), findsOneWidget);
+      expect(find.textContaining('10000.00'), findsWidgets);
+      expect(find.textContaining('2000.00'), findsWidgets);
+      expect(find.textContaining('3000.00'), findsWidgets);
+
+      // Select Payment Account & submit
+      await tester.ensureVisible(find.byKey(const Key('inv_pay_account_dropdown')));
+      await tester.tap(find.byKey(const Key('inv_pay_account_dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cash Drawer').last);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byKey(const Key('inv_pay_submit_btn')));
+      await tester.tap(find.byKey(const Key('inv_pay_submit_btn')));
+      await tester.pumpAndSettle();
+
+      expect(api.lastGstPaymentPayload, isNotNull);
+      expect(api.lastGstPaymentPayload!['amount'], 12000.0);
+      expect(api.lastGstPaymentPayload!['include_opening_balance'], isTrue);
+      expect(api.lastGstPaymentPayload!['allocation_order'], 'opening_first');
     });
   });
 }

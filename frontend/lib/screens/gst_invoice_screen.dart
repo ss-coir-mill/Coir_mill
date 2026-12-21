@@ -393,6 +393,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
   int? _saleOrderClientId;
   Map<String, dynamic>? _customerPeriodBalance;
   String? _customerPeriodName;
+  bool _includeOpeningInPayment = false;
   double _originalSavedGrandTotal = 0.0;
   double _originalSavedPaid = 0.0;
   double _originalSavedDiscount = 0.0;
@@ -931,6 +932,20 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     final origGrand = gstGrand > 0 ? gstGrand : fallbackGrandTotal;
     final curPaid = double.tryParse(_paidAmountCtrl.text) ?? 0.0;
     final curDisc = double.tryParse(_discountCtrl.text) ?? 0.0;
+    final openRem = _currentCustomerOpeningRemaining();
+    if (widget.editInvoiceId == null && _includeOpeningInPayment && openRem > 0.005) {
+      final invRemBefore = (origGrand - _previousPaid).clamp(0.0, double.infinity);
+      final alloc = CalculationService.allocatePaymentAcrossOpeningAndInvoice(
+        openingRemaining: openRem,
+        invoiceRemaining: invRemBefore,
+        paymentAmount: curPaid,
+        discountAmount: curDisc,
+        includeOpeningBalance: true,
+        allocationOrder: 'opening_first',
+      );
+      _balanceAmountCtrl.text = (alloc['remaining_invoice'] ?? 0.0).toStringAsFixed(2);
+      return;
+    }
     final rem = (origGrand - _previousPaid - curPaid - curDisc)
         .clamp(0.0, double.infinity);
     _balanceAmountCtrl.text = rem.toStringAsFixed(2);
@@ -940,7 +955,10 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     final origGrand = _gst['grand_total'] ?? 0.0;
     final b = double.tryParse(_balanceAmountCtrl.text) ?? 0.0;
     final curDisc = double.tryParse(_discountCtrl.text) ?? 0.0;
-    final p = (origGrand - _previousPaid - b - curDisc)
+    final openRem = (widget.editInvoiceId == null && _includeOpeningInPayment)
+        ? _currentCustomerOpeningRemaining()
+        : 0.0;
+    final p = (openRem + origGrand - _previousPaid - b - curDisc)
         .clamp(0.0, double.infinity);
     _paidAmountCtrl.text = p.toStringAsFixed(2);
   }
@@ -1039,6 +1057,17 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       linkedOrderSettled: _linkedSaleOrigSettled,
       periodName: _customerPeriodName ?? _customerPeriodBalance?['period_name']?.toString(),
     );
+  }
+
+  double _currentCustomerOpeningRemaining() {
+    final pb = _customerPeriodBalance;
+    if (pb == null) return 0.0;
+    if (pb.containsKey('opening_remaining') && pb['opening_remaining'] != null) {
+      return ((pb['opening_remaining'] as num?)?.toDouble() ?? 0.0).clamp(0.0, double.infinity);
+    }
+    final signed = (pb['opening_signed'] as num?)?.toDouble();
+    if (signed != null) return signed > 0 ? signed : 0.0;
+    return ((pb['opening_balance'] ?? pb['opening_amount']) as num? ?? 0).toDouble().clamp(0.0, double.infinity);
   }
 
   Future<void> _applyPendingSaleData(Map<String, dynamic> data) async {
@@ -1487,6 +1516,18 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       final paidAmt = double.tryParse(_paidAmountCtrl.text) ?? 0.0;
       final discAmt = double.tryParse(_discountCtrl.text) ?? 0.0;
       final grandTot = gstResult['grand_total'] ?? 0.0;
+      final double openingRem = _currentCustomerOpeningRemaining();
+      final bool splitOpeningPayment =
+          widget.editInvoiceId == null && _includeOpeningInPayment && openingRem > 0.005 && (paidAmt > 0 || discAmt > 0);
+      final double invRemainingBefore = (grandTot - _previousPaid).clamp(0.0, double.infinity);
+      if (splitOpeningPayment && (paidAmt + discAmt) > (invRemainingBefore + openingRem + 0.01)) {
+        setState(() {
+          _saving = false;
+          _errorMessage =
+              'Paid + Discount cannot exceed Combined Outstanding (Opening Due + Current Invoice Balance: ${FormatService.currencySymbol}${(invRemainingBefore + openingRem).toStringAsFixed(2)}).';
+        });
+        return;
+      }
       if (widget.editInvoiceId != null && _recordedPaymentTotal > 0) {
         if (paidAmt + 0.01 < _recordedPaymentTotal) {
           setState(() {
@@ -1513,11 +1554,13 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
           return;
         }
       }
-      final cumulativePaid = _previousPaid + paidAmt;
-      final balAmt = (grandTot - cumulativePaid - discAmt).clamp(0.0, double.infinity);
+      final double persistedPaidAmt = splitOpeningPayment ? 0.0 : paidAmt;
+      final double persistedDiscAmt = splitOpeningPayment ? 0.0 : discAmt;
+      final cumulativePaid = _previousPaid + persistedPaidAmt;
+      final balAmt = (grandTot - cumulativePaid - persistedDiscAmt).clamp(0.0, double.infinity);
 
       String computedStatus;
-      if (balAmt <= 0.01 || (grandTot > 0 && cumulativePaid + discAmt >= grandTot - 0.01)) {
+      if (balAmt <= 0.01 || (grandTot > 0 && cumulativePaid + persistedDiscAmt >= grandTot - 0.01)) {
         computedStatus = 'Paid';
       } else if (cumulativePaid > 0.01) {
         computedStatus = 'Partial';
@@ -1584,8 +1627,8 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         'grand_total': gstResult['grand_total'],
         'remarks': _remarksCtrl.text.trim(),
         'bank_details': _bankCtrl.text.trim(),
-        'paid_amount': paidAmt,
-        'discount': discAmt,
+        'paid_amount': persistedPaidAmt,
+        'discount': persistedDiscAmt,
         'balance_amount': balAmt,
         'payment_date': _date.toIso8601String(),
         'created_at': (widget.editInvoiceId != null && (_originalCreatedAt ?? '').isNotEmpty)
@@ -1670,6 +1713,25 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
           invoiceData: invData,
           items: itemList,
         );
+        if (splitOpeningPayment && id > 0) {
+          final apiSvc = Provider.of<ApiService>(context, listen: false);
+          await apiSvc.recordGstInvoicePayment(
+            id,
+            {
+              'amount': paidAmt,
+              'discount_amount': discAmt,
+              'payment_date': _date.toIso8601String().split('T')[0],
+              'payment_account_id': matchedAccId,
+              'payment_account_name': _selectedPaymentAccount,
+              'payment_mode': _selectedPaymentAccountType ?? _paymentMethod,
+              'reference_no': modeClass == 'cash' ? '' : _refNoCtrl.text.trim(),
+              'bank_details': _bankCtrl.text.trim(),
+              'remarks': _remarksCtrl.text.trim(),
+              'include_opening_balance': true,
+              'allocation_order': 'opening_first',
+            },
+          );
+        }
       }
 
       if (widget.onSaved != null) {
@@ -2769,6 +2831,93 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                       ],
                     ),
                     const SizedBox(height: 8),
+                    Builder(builder: (_) {
+                      final double openRem = _currentCustomerOpeningRemaining();
+                      final double curGrand = gstResult['grand_total'] ?? 0.0;
+                      final double invRemBefore = (curGrand - _previousPaid).clamp(0.0, double.infinity);
+                      final double payNow = double.tryParse(_paidAmountCtrl.text.trim()) ?? 0.0;
+                      final double discNow = double.tryParse(_discountCtrl.text.trim()) ?? 0.0;
+                      final bool splitActive = widget.editInvoiceId == null && _includeOpeningInPayment && openRem > 0.005;
+                      final alloc = CalculationService.allocatePaymentAcrossOpeningAndInvoice(
+                        openingRemaining: openRem,
+                        invoiceRemaining: invRemBefore,
+                        paymentAmount: payNow,
+                        discountAmount: discNow,
+                        includeOpeningBalance: splitActive,
+                        allocationOrder: 'opening_first',
+                      );
+                      if (openRem <= 0.005) return const SizedBox.shrink();
+                      return Container(
+                        key: const Key('gst_combined_opening_payment_box'),
+                        margin: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.indigo.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.indigo.shade200),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text('Combined Client Outstanding Summary', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                                if (widget.editInvoiceId == null)
+                                  TextButton(
+                                    onPressed: () {
+                                      setState(() {
+                                        _includeOpeningInPayment = true;
+                                        _paidAmountCtrl.text = (openRem + invRemBefore).toStringAsFixed(2);
+                                        _discountCtrl.text = '0';
+                                        _recalculateBalanceFromInputs();
+                                      });
+                                    },
+                                    style: TextButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                      minimumSize: Size.zero,
+                                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                    ),
+                                    child: Text('Pay Combined (${FormatService.currencySymbol}${(openRem + invRemBefore).toStringAsFixed(2)})', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Opening Balance Due: ${FormatService.currencySymbol}${openRem.toStringAsFixed(2)}  •  Invoice Total: ${FormatService.currencySymbol}${curGrand.toStringAsFixed(2)}  •  Total Outstanding: ${FormatService.currencySymbol}${(openRem + invRemBefore).toStringAsFixed(2)}',
+                              style: TextStyle(fontSize: 11.5, color: Colors.indigo.shade900, fontWeight: FontWeight.w600),
+                            ),
+                            if (widget.editInvoiceId == null)
+                              Material(
+                                type: MaterialType.transparency,
+                                child: CheckboxListTile(
+                                  key: const Key('gst_include_opening_chk'),
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  controlAffinity: ListTileControlAffinity.leading,
+                                  value: _includeOpeningInPayment,
+                                  onChanged: (v) {
+                                    setState(() {
+                                      _includeOpeningInPayment = v ?? false;
+                                      _recalculateBalanceFromInputs();
+                                    });
+                                  },
+                                  title: const Text(
+                                    'Include Previous Opening Balance in Payment (Settle Opening First)',
+                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                              ),
+                            if (splitActive && (payNow > 0 || discNow > 0))
+                              Text(
+                                'Allocation Preview → Opening: ${FormatService.currencySymbol}${((alloc['opening_paid'] ?? 0) + (alloc['opening_discount'] ?? 0)).toStringAsFixed(2)} | Invoice: ${FormatService.currencySymbol}${((alloc['invoice_paid'] ?? 0) + (alloc['invoice_discount'] ?? 0)).toStringAsFixed(2)} | Remaining Total Outstanding: ${FormatService.currencySymbol}${(alloc['remaining_total'] ?? 0).toStringAsFixed(2)}',
+                                key: const Key('gst_opening_allocation_preview'),
+                                style: TextStyle(fontSize: 11.5, color: Colors.teal.shade900, fontWeight: FontWeight.bold),
+                              ),
+                          ],
+                        ),
+                      );
+                    }),
                     Builder(
                       builder: (_) {
                         final p = double.tryParse(_paidAmountCtrl.text) ?? 0.0;

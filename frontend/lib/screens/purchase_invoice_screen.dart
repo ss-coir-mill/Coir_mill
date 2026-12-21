@@ -111,6 +111,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
   int? _selectedVendorId;
   Map<int, Map<String, dynamic>> _vendorPeriodBalances = {};
   String? _vendorPeriodName;
+  bool _includeOpeningInPayment = false;
   DateTime _invoiceDate = DateTime.now();
   DateTime _purchaseDate = DateTime.now();
   int? _activeCompanyId;
@@ -645,6 +646,19 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
     );
   }
 
+  double _currentVendorOpeningRemaining() {
+    final Map<String, dynamic>? pb = (_selectedVendorId != null && _vendorPeriodBalances.containsKey(_selectedVendorId))
+        ? _vendorPeriodBalances[_selectedVendorId]
+        : _loadedPeriodBalance;
+    if (pb == null) return 0.0;
+    if (pb.containsKey('opening_remaining') && pb['opening_remaining'] != null) {
+      return ((pb['opening_remaining'] as num?)?.toDouble() ?? 0.0).clamp(0.0, double.infinity);
+    }
+    final signed = (pb['opening_signed'] as num?)?.toDouble();
+    if (signed != null) return signed > 0 ? signed : 0.0;
+    return ((pb['opening_balance'] ?? pb['opening_amount']) as num? ?? 0).toDouble().clamp(0.0, double.infinity);
+  }
+
   Future<void> _applyLinkedPurchase(
     Map<String, dynamic> pur, {
     bool overwriteBankFields = true,
@@ -1056,6 +1070,20 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
     final origGrand = summaryGrand > 0 ? summaryGrand : fallbackGrandTotal;
     final curPaid = double.tryParse(_paidAmountCtrl.text.trim()) ?? 0.0;
     final curDisc = double.tryParse(_discountCtrl.text.trim()) ?? 0.0;
+    final openRem = _currentVendorOpeningRemaining();
+    if (widget.editInvoiceId == null && _includeOpeningInPayment && openRem > 0.005) {
+      final invRemBefore = (origGrand - _previousPaid).clamp(0.0, double.infinity);
+      final alloc = CalculationService.allocatePaymentAcrossOpeningAndInvoice(
+        openingRemaining: openRem,
+        invoiceRemaining: invRemBefore,
+        paymentAmount: curPaid,
+        discountAmount: curDisc,
+        includeOpeningBalance: true,
+        allocationOrder: 'opening_first',
+      );
+      _balanceAmountCtrl.text = (alloc['remaining_invoice'] ?? 0.0).toStringAsFixed(2);
+      return;
+    }
     final rem = CalculationService.calculatePurchaseInvoiceBalance(
       grandTotal: origGrand,
       previousPaid: _previousPaid,
@@ -1070,7 +1098,10 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
     final origGrand = summaryGrand > 0 ? summaryGrand : _originalLinkedGrandTotal;
     final bal = double.tryParse(_balanceAmountCtrl.text.trim()) ?? 0.0;
     final disc = double.tryParse(_discountCtrl.text.trim()) ?? 0.0;
-    final paid = (origGrand - _previousPaid - bal - disc).clamp(0.0, double.infinity);
+    final openRem = (widget.editInvoiceId == null && _includeOpeningInPayment)
+        ? _currentVendorOpeningRemaining()
+        : 0.0;
+    final paid = (openRem + origGrand - _previousPaid - bal - disc).clamp(0.0, double.infinity);
     _paidAmountCtrl.text = paid.toStringAsFixed(2);
   }
 
@@ -1129,6 +1160,18 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
       final grandTotal = (summary['grand_total'] ?? 0.0) > 0
           ? (summary['grand_total'] ?? 0.0)
           : _originalLinkedGrandTotal;
+      final double openingRem = _currentVendorOpeningRemaining();
+      final bool splitOpeningPayment =
+          widget.editInvoiceId == null && _includeOpeningInPayment && openingRem > 0.005 && (paidAmt > 0 || discAmt > 0);
+      final double invRemainingBefore = (grandTotal - _previousPaid).clamp(0.0, double.infinity);
+      if (splitOpeningPayment && (paidAmt + discAmt) > (invRemainingBefore + openingRem + 0.01)) {
+        setState(() {
+          _saving = false;
+          _errorMessage =
+              'Paid + Discount cannot exceed Combined Payable (Opening Due + Current Invoice Balance: ${FormatService.currencySymbol}${(invRemainingBefore + openingRem).toStringAsFixed(2)}).';
+        });
+        return;
+      }
       if (widget.editInvoiceId != null && _recordedPaymentTotal > 0) {
         if (paidAmt + 0.01 < _recordedPaymentTotal) {
           setState(() {
@@ -1156,12 +1199,14 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
           return;
         }
       }
-      final cumulativePaid = _previousPaid + paidAmt;
+      final double persistedPaidAmt = splitOpeningPayment ? 0.0 : paidAmt;
+      final double persistedDiscAmt = splitOpeningPayment ? 0.0 : discAmt;
+      final cumulativePaid = _previousPaid + persistedPaidAmt;
       final balAmt = CalculationService.calculatePurchaseInvoiceBalance(
         grandTotal: grandTotal,
         previousPaid: _previousPaid,
-        currentPaid: paidAmt,
-        discount: discAmt,
+        currentPaid: persistedPaidAmt,
+        discount: persistedDiscAmt,
       );
 
       String computedStatus = 'Unpaid';
@@ -1247,8 +1292,8 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
         'round_off': summary['round_off'],
         'grand_total': summary['grand_total'],
         'previous_paid': _previousPaid,
-        'paid_amount': paidAmt,
-        'discount': discAmt,
+        'paid_amount': persistedPaidAmt,
+        'discount': persistedDiscAmt,
         'balance_amount': balAmt,
         'status': computedStatus,
         'payment_account': _selectedPaymentAccount,
@@ -1316,6 +1361,26 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
           items: itemList,
           idempotencyKey: _idempotencyKey,
         );
+        if (splitOpeningPayment && savedId > 0) {
+          final api = Provider.of<ApiService>(context, listen: false);
+          await api.recordPurchaseInvoicePayment(
+            savedId,
+            {
+              'amount': paidAmt,
+              'discount_amount': discAmt,
+              'payment_date': _paymentDate.toIso8601String().split('T')[0],
+              'payment_account_id': accId,
+              'payment_account_name': _selectedPaymentAccount,
+              'payment_mode': _selectedPaymentMode,
+              'reference_no': modeClass == 'cash' ? '' : _refNoCtrl.text.trim(),
+              'bank_details': formattedBankSummary,
+              'remarks': _remarksCtrl.text.trim(),
+              'include_opening_balance': true,
+              'allocation_order': 'opening_first',
+            },
+            idempotencyKey: '${_idempotencyKey ?? savedId}_openpay',
+          );
+        }
       }
 
       _idempotencyKey = null;
@@ -2608,6 +2673,95 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                     ],
                   ),
                   const SizedBox(height: 8),
+                  Builder(builder: (_) {
+                    final double openRem = _currentVendorOpeningRemaining();
+                    final double curGrand = (_summary['grand_total'] ?? 0.0) > 0
+                        ? (_summary['grand_total'] ?? 0.0)
+                        : _originalLinkedGrandTotal;
+                    final double invRemBefore = (curGrand - _previousPaid).clamp(0.0, double.infinity);
+                    final double payNow = double.tryParse(_paidAmountCtrl.text.trim()) ?? 0.0;
+                    final double discNow = double.tryParse(_discountCtrl.text.trim()) ?? 0.0;
+                    final bool splitActive = widget.editInvoiceId == null && _includeOpeningInPayment && openRem > 0.005;
+                    final alloc = CalculationService.allocatePaymentAcrossOpeningAndInvoice(
+                      openingRemaining: openRem,
+                      invoiceRemaining: invRemBefore,
+                      paymentAmount: payNow,
+                      discountAmount: discNow,
+                      includeOpeningBalance: splitActive,
+                      allocationOrder: 'opening_first',
+                    );
+                    if (openRem <= 0.005) return const SizedBox.shrink();
+                    return Container(
+                      key: const Key('pinv_combined_opening_payment_box'),
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Colors.teal.shade50,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: Colors.teal.shade200),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              const Text('Combined Vendor Payable Summary', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                              if (widget.editInvoiceId == null)
+                                TextButton(
+                                  onPressed: () {
+                                    setState(() {
+                                      _includeOpeningInPayment = true;
+                                      _paidAmountCtrl.text = (openRem + invRemBefore).toStringAsFixed(2);
+                                      _discountCtrl.text = '0';
+                                      _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                                    });
+                                  },
+                                  style: TextButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  child: Text('Pay Combined (${FormatService.currencySymbol}${(openRem + invRemBefore).toStringAsFixed(2)})', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Opening Balance Due: ${FormatService.currencySymbol}${openRem.toStringAsFixed(2)}  •  Invoice Total: ${FormatService.currencySymbol}${curGrand.toStringAsFixed(2)}  •  Total Payable: ${FormatService.currencySymbol}${(openRem + invRemBefore).toStringAsFixed(2)}',
+                            style: TextStyle(fontSize: 11.5, color: Colors.teal.shade900, fontWeight: FontWeight.w600),
+                          ),
+                          if (widget.editInvoiceId == null)
+                            Material(
+                              type: MaterialType.transparency,
+                              child: CheckboxListTile(
+                                key: const Key('pinv_include_opening_chk'),
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                controlAffinity: ListTileControlAffinity.leading,
+                                value: _includeOpeningInPayment,
+                                onChanged: (v) {
+                                  setState(() {
+                                    _includeOpeningInPayment = v ?? false;
+                                    _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                                  });
+                                },
+                                title: const Text(
+                                  'Include Previous Opening Balance in Payment (Settle Opening First)',
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                            ),
+                          if (splitActive && (payNow > 0 || discNow > 0))
+                            Text(
+                              'Allocation Preview → Opening: ${FormatService.currencySymbol}${((alloc['opening_paid'] ?? 0) + (alloc['opening_discount'] ?? 0)).toStringAsFixed(2)} | Invoice: ${FormatService.currencySymbol}${((alloc['invoice_paid'] ?? 0) + (alloc['invoice_discount'] ?? 0)).toStringAsFixed(2)} | Remaining Total Payable: ${FormatService.currencySymbol}${(alloc['remaining_total'] ?? 0).toStringAsFixed(2)}',
+                              key: const Key('pinv_opening_allocation_preview'),
+                              style: TextStyle(fontSize: 11.5, color: Colors.indigo.shade900, fontWeight: FontWeight.bold),
+                            ),
+                        ],
+                      ),
+                    );
+                  }),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [

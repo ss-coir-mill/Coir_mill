@@ -1119,6 +1119,10 @@ class CalculationService {
     }
 
     double r2(double v) => double.parse(v.toStringAsFixed(2));
+    final double openingSettled = (pb['opening_settled'] as num?)?.toDouble() ?? 0.0;
+    final double openingRemaining = pb['opening_remaining'] is num
+        ? (pb['opening_remaining'] as num).toDouble()
+        : (openingSigned > 0 ? ((openingSigned - openingSettled) < 0 ? 0.0 : (openingSigned - openingSettled)) : 0.0);
 
     return <String, dynamic>{
       'period_name': (periodName ?? pb['period_name'])?.toString(),
@@ -1127,6 +1131,8 @@ class CalculationService {
       'opening_direction': dirName(openingSigned),
       'opening_direction_code': dirCode(openingSigned),
       'opening_direction_label': dirLabel(openingSigned),
+      'opening_settled': r2(openingSettled),
+      'opening_remaining': r2(openingRemaining),
       'other_invoices_total': r2(otherInvoicesTotal),
       'other_payments_total': r2(otherPaymentsTotal),
       'previous_balance': r2(previousBalanceSigned.abs()),
@@ -1142,6 +1148,59 @@ class CalculationService {
       'closing_direction': dirName(closingSigned),
       'closing_direction_code': dirCode(closingSigned),
       'closing_direction_label': dirLabel(closingSigned),
+    };
+  }
+
+  /// Splits a payment + discount allocation between Previous Opening Balance
+  /// and Current Invoice Balance using exact integer paise arithmetic.
+  static Map<String, double> allocatePaymentAcrossOpeningAndInvoice({
+    required double paymentAmount,
+    required double discountAmount,
+    required double openingRemaining,
+    required double invoiceRemaining,
+    bool includeOpeningBalance = true,
+    String allocationOrder = 'opening_first',
+  }) {
+    int toP(double v) => v <= 0 ? 0 : (v * 100).round();
+    double fromP(int p) => double.parse((p / 100.0).toStringAsFixed(2));
+
+    final int payP = toP(paymentAmount);
+    final int discP = toP(discountAmount);
+    final int openRemP = includeOpeningBalance ? toP(openingRemaining) : 0;
+    final int invRemP = toP(invoiceRemaining);
+
+    int openPayP = 0;
+    int openDiscP = 0;
+    int invPayP = payP;
+    int invDiscP = discP;
+
+    if (includeOpeningBalance && openRemP > 0) {
+      if (allocationOrder == 'invoice_first') {
+        invPayP = payP < invRemP ? payP : invRemP;
+        final int invLeft = (invRemP - invPayP) < 0 ? 0 : (invRemP - invPayP);
+        invDiscP = discP < invLeft ? discP : invLeft;
+        openPayP = (payP - invPayP) < 0 ? 0 : (payP - invPayP);
+        openDiscP = (discP - invDiscP) < 0 ? 0 : (discP - invDiscP);
+      } else {
+        openPayP = payP < openRemP ? payP : openRemP;
+        final int openLeft = (openRemP - openPayP) < 0 ? 0 : (openRemP - openPayP);
+        openDiscP = discP < openLeft ? discP : openLeft;
+        invPayP = (payP - openPayP) < 0 ? 0 : (payP - openPayP);
+        invDiscP = (discP - openDiscP) < 0 ? 0 : (discP - openDiscP);
+      }
+    }
+
+    final int remOpenAfter = (openRemP - openPayP - openDiscP) < 0 ? 0 : (openRemP - openPayP - openDiscP);
+    final int remInvAfter = (invRemP - invPayP - invDiscP) < 0 ? 0 : (invRemP - invPayP - invDiscP);
+
+    return {
+      'opening_paid': fromP(openPayP),
+      'opening_discount': fromP(openDiscP),
+      'invoice_paid': fromP(invPayP),
+      'invoice_discount': fromP(invDiscP),
+      'remaining_opening': fromP(remOpenAfter),
+      'remaining_invoice': fromP(remInvAfter),
+      'remaining_total': fromP(remOpenAfter + remInvAfter),
     };
   }
 }

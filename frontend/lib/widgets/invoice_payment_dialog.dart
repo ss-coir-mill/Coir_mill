@@ -58,6 +58,9 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
   List<Map<String, String>> _savedBanks = [];
   List<Map<String, String>> _savedUpis = [];
   List<Map<String, dynamic>> _paymentHistory = [];
+  Map<String, dynamic>? _periodBalance;
+  bool _includeOpeningBalance = true;
+  final String _allocationOrder = 'opening_first';
 
   bool _loading = true;
   bool _saving = false;
@@ -86,10 +89,26 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
     return calc;
   }
 
+  double get _openingRemaining {
+    final pb = _periodBalance ?? (widget.invoice['period_balance'] is Map ? Map<String, dynamic>.from(widget.invoice['period_balance'] as Map) : null);
+    if (pb == null) return 0.0;
+    return ((pb['opening_remaining'] ?? pb['opening_balance']) as num?)?.toDouble().clamp(0.0, double.infinity) ?? 0.0;
+  }
+
+  double get _maxPayable {
+    if (_includeOpeningBalance && _openingRemaining > 0.005) {
+      return CalculationService.roundStockQuantity(_outstanding + _openingRemaining, decimals: 2);
+    }
+    return _outstanding;
+  }
+
   @override
   void initState() {
     super.initState();
-    _amountCtrl.text = _outstanding.toStringAsFixed(2);
+    if (widget.invoice['period_balance'] is Map) {
+      _periodBalance = Map<String, dynamic>.from(widget.invoice['period_balance'] as Map);
+    }
+    _amountCtrl.text = _maxPayable.toStringAsFixed(2);
     // Keep payment remark field clean so new remarks append without duplicating old lines
     _initData();
   }
@@ -137,6 +156,7 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
       final pModes = await api.getAppConfigurations(category: 'Payment Mode', status: 'Active');
 
       List<Map<String, dynamic>> history = [];
+      Map<String, dynamic>? fetchedPeriodBal = _periodBalance;
       final invId = widget.invoice['id'];
       final int? idInt = invId is int ? invId : int.tryParse(invId?.toString() ?? '');
       if (idInt != null && idInt > 0) {
@@ -145,13 +165,29 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
               ? await api.getPurchaseInvoicePayments(idInt)
               : await api.getGstInvoicePayments(idInt);
         } catch (_) {}
+        if (fetchedPeriodBal == null) {
+          try {
+            final full = widget.isPurchase
+                ? await api.getPurchaseInvoiceById(idInt)
+                : await api.getGstInvoiceById(idInt);
+            if (full != null && full['period_balance'] is Map) {
+              fetchedPeriodBal = Map<String, dynamic>.from(full['period_balance'] as Map);
+            }
+          } catch (_) {}
+        }
       }
 
       if (mounted) {
+        final double oldDefault = _outstanding;
         setState(() {
           _paymentAccounts = combinedAccs;
           _paymentModes = pModes;
           _paymentHistory = history;
+          _periodBalance = fetchedPeriodBal;
+          final curTxtAmt = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
+          if (_openingRemaining > 0.005 && (curTxtAmt - oldDefault).abs() < 0.02) {
+            _amountCtrl.text = _maxPayable.toStringAsFixed(2);
+          }
           _selectedPaymentAccount = _resolveInitialAccount();
           _selectedPaymentMode = _resolveInitialMode();
           _loadBankAndUpiDefaults();
@@ -327,7 +363,7 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
       case 'bank_transfer':
       default:
         return [
-          if (_bankNameCtrl.text.trim().isNotEmpty) 'Bank: ${_bankNameCtrl.text.trim()} (${_bankAcType})',
+          if (_bankNameCtrl.text.trim().isNotEmpty) 'Bank: ${_bankNameCtrl.text.trim()} ($_bankAcType)',
           if (_bankAcNoCtrl.text.trim().isNotEmpty) 'A/C: ${_bankAcNoCtrl.text.trim()}',
           if (_bankIfscCtrl.text.trim().isNotEmpty) 'IFSC: ${_bankIfscCtrl.text.trim()}',
           if (_refNoCtrl.text.trim().isNotEmpty) 'Ref: ${_refNoCtrl.text.trim()}',
@@ -349,9 +385,9 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
       setState(() => _errorMessage = 'Enter a payment amount or discount greater than 0.');
       return;
     }
-    if (amt + disc > _outstanding + 0.01) {
+    if (amt + disc > _maxPayable + 0.01) {
       setState(() => _errorMessage =
-          'Payment + Discount (${FormatService.currencySymbol}${(amt + disc).toStringAsFixed(2)}) cannot exceed Outstanding Balance (${FormatService.currencySymbol}${_outstanding.toStringAsFixed(2)}).');
+          'Payment + Discount (${FormatService.currencySymbol}${(amt + disc).toStringAsFixed(2)}) cannot exceed ${_includeOpeningBalance && _openingRemaining > 0.005 ? 'Combined Balance' : 'Outstanding Balance'} (${FormatService.currencySymbol}${_maxPayable.toStringAsFixed(2)}).');
       return;
     }
     if (amt > 0 && (_selectedPaymentAccount == null || _selectedPaymentAccount!.trim().isEmpty)) {
@@ -392,6 +428,8 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
         'cheque_date': modeClass == 'cheque' ? _chequeDateCtrl.text.trim() : null,
         'bank_details': _composeModeBankSummary(modeClass),
         'remarks': _remarksCtrl.text.trim(),
+        'include_opening_balance': _includeOpeningBalance && _openingRemaining > 0.005,
+        'allocation_order': _allocationOrder,
         'idempotency_key': _idempotencyKey,
       };
 
@@ -458,7 +496,16 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
     final modeClass = CalculationService.classifyPaymentMode(_selectedPaymentMode);
     final double curAmt = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
     final double curDisc = double.tryParse(_discountCtrl.text.trim()) ?? 0.0;
-    final double afterBal = (_outstanding - curAmt - curDisc).clamp(0.0, double.infinity);
+    final bool openingActive = _openingRemaining > 0.005;
+    final allocPreview = CalculationService.allocatePaymentAcrossOpeningAndInvoice(
+      paymentAmount: curAmt,
+      discountAmount: curDisc,
+      openingRemaining: _openingRemaining,
+      invoiceRemaining: _outstanding,
+      includeOpeningBalance: _includeOpeningBalance && openingActive,
+      allocationOrder: _allocationOrder,
+    );
+    final double afterBal = allocPreview['remaining_total'] ?? (_maxPayable - curAmt - curDisc).clamp(0.0, double.infinity);
 
     return Dialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
@@ -521,20 +568,98 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                               ),
                               child: Column(
                                 children: [
-                                  _kvRow('Grand Total', '${FormatService.currencySymbol}${_grandTotal.toStringAsFixed(2)}'),
-                                  _kvRow('Previously Paid', '${FormatService.currencySymbol}${_prevPaid.toStringAsFixed(2)}'),
+                                  if (openingActive)
+                                    _kvRow(
+                                      'Previous Opening Due${(_periodBalance?['period_name'] ?? '').toString().isNotEmpty ? ' (${_periodBalance!['period_name']})' : ''}',
+                                      '${FormatService.currencySymbol}${_openingRemaining.toStringAsFixed(2)}',
+                                      color: Colors.indigo.shade800,
+                                    ),
+                                  _kvRow('Grand Total (Current Invoice)', '${FormatService.currencySymbol}${_grandTotal.toStringAsFixed(2)}'),
+                                  _kvRow('Previously Paid on Invoice', '${FormatService.currencySymbol}${_prevPaid.toStringAsFixed(2)}'),
                                   if (_prevDiscount > 0)
-                                    _kvRow('Discount Applied', '${FormatService.currencySymbol}${_prevDiscount.toStringAsFixed(2)}'),
-                                  const Divider(height: 12),
+                                    _kvRow('Invoice Discount Applied', '${FormatService.currencySymbol}${_prevDiscount.toStringAsFixed(2)}'),
                                   _kvRow(
-                                    'Outstanding Balance',
+                                    'Current Invoice Balance',
                                     '${FormatService.currencySymbol}${_outstanding.toStringAsFixed(2)}',
-                                    bold: true,
-                                    color: Colors.red.shade800,
+                                    bold: !openingActive,
+                                    color: !openingActive ? Colors.red.shade800 : null,
                                   ),
+                                  if (openingActive) ...[
+                                    const Divider(height: 12),
+                                    _kvRow(
+                                      widget.isPurchase
+                                          ? 'Total Combined Payable (Opening + Invoice)'
+                                          : 'Total Combined Outstanding (Opening + Invoice)',
+                                      '${FormatService.currencySymbol}${(_outstanding + _openingRemaining).toStringAsFixed(2)}',
+                                      bold: true,
+                                      color: Colors.red.shade800,
+                                    ),
+                                  ],
                                 ],
                               ),
                             ),
+                            if (openingActive) ...[
+                              const SizedBox(height: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                decoration: BoxDecoration(
+                                  color: Colors.indigo.shade50,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: Colors.indigo.shade200),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Material(
+                                      type: MaterialType.transparency,
+                                      child: CheckboxListTile(
+                                        key: const Key('inv_pay_include_opening_chk'),
+                                        dense: true,
+                                        contentPadding: EdgeInsets.zero,
+                                        controlAffinity: ListTileControlAffinity.leading,
+                                        value: _includeOpeningBalance,
+                                        title: const Text(
+                                          'Include Previous Opening Balance in this payment',
+                                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                        ),
+                                        onChanged: (val) {
+                                          setState(() {
+                                            _includeOpeningBalance = val == true;
+                                            _amountCtrl.text = _maxPayable.toStringAsFixed(2);
+                                          });
+                                        },
+                                      ),
+                                    ),
+                                    Wrap(
+                                      spacing: 8,
+                                      runSpacing: 4,
+                                      children: [
+                                        ActionChip(
+                                          visualDensity: VisualDensity.compact,
+                                          label: Text('Invoice Only (${FormatService.currencySymbol}${_outstanding.toStringAsFixed(2)})', style: const TextStyle(fontSize: 11)),
+                                          onPressed: () {
+                                            setState(() {
+                                              _includeOpeningBalance = false;
+                                              _amountCtrl.text = _outstanding.toStringAsFixed(2);
+                                            });
+                                          },
+                                        ),
+                                        ActionChip(
+                                          visualDensity: VisualDensity.compact,
+                                          label: Text('Combined Total (${FormatService.currencySymbol}${(_outstanding + _openingRemaining).toStringAsFixed(2)})', style: const TextStyle(fontSize: 11)),
+                                          onPressed: () {
+                                            setState(() {
+                                              _includeOpeningBalance = true;
+                                              _amountCtrl.text = (_outstanding + _openingRemaining).toStringAsFixed(2);
+                                            });
+                                          },
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                             const SizedBox(height: 14),
 
                             if (_errorMessage != null) ...[
@@ -641,10 +766,39 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                               ],
                             ),
                             const SizedBox(height: 8),
+                            if (openingActive && _includeOpeningBalance && (curAmt > 0 || curDisc > 0))
+                              Container(
+                                key: const Key('inv_pay_allocation_preview'),
+                                width: double.infinity,
+                                margin: const EdgeInsets.only(bottom: 6),
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                decoration: BoxDecoration(
+                                  color: Colors.amber.shade50,
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(color: Colors.amber.shade300),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Payment Allocation (${_allocationOrder == 'opening_first' ? 'Opening Balance First' : 'Invoice First'}):',
+                                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.amber.shade900),
+                                    ),
+                                    Text(
+                                      '• Opening Balance: ${FormatService.currencySymbol}${((allocPreview['opening_paid'] ?? 0) + (allocPreview['opening_discount'] ?? 0)).toStringAsFixed(2)} (Remaining: ${FormatService.currencySymbol}${(allocPreview['remaining_opening'] ?? 0).toStringAsFixed(2)})',
+                                      style: const TextStyle(fontSize: 11),
+                                    ),
+                                    Text(
+                                      '• Current Invoice: ${FormatService.currencySymbol}${((allocPreview['invoice_paid'] ?? 0) + (allocPreview['invoice_discount'] ?? 0)).toStringAsFixed(2)} (Remaining: ${FormatService.currencySymbol}${(allocPreview['remaining_invoice'] ?? 0).toStringAsFixed(2)})',
+                                      style: const TextStyle(fontSize: 11),
+                                    ),
+                                  ],
+                                ),
+                              ),
                             Align(
                               alignment: Alignment.centerRight,
                               child: Text(
-                                'Remaining After This Payment: ${FormatService.currencySymbol}${afterBal.toStringAsFixed(2)}',
+                                '${openingActive && _includeOpeningBalance ? 'Remaining Combined Balance' : 'Remaining After This Payment'}: ${FormatService.currencySymbol}${afterBal.toStringAsFixed(2)}',
                                 style: TextStyle(
                                   fontWeight: FontWeight.bold,
                                   fontSize: 12,
@@ -878,12 +1032,13 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                                 final pAmt = (p['amount'] as num?)?.toDouble() ?? 0.0;
                                 final pDisc = (p['discount_amount'] as num?)?.toDouble() ?? 0.0;
                                 final bulk = (p['bulk_payment_ref'] ?? '').toString();
+                                final isOpenAlloc = (p['target'] == 'opening_balance') || (p['invoice_type'] == 'opening_balance');
                                 return Card(
                                   margin: const EdgeInsets.only(bottom: 4),
                                   child: ListTile(
                                     dense: true,
                                     title: Text(
-                                      '${FormatService.currencySymbol}${pAmt.toStringAsFixed(2)}${pDisc > 0 ? ' + Disc ${FormatService.currencySymbol}${pDisc.toStringAsFixed(2)}' : ''} • ${p['payment_mode'] ?? ''} (${p['payment_account'] ?? 'N/A'})',
+                                      '${isOpenAlloc ? '[Opening Balance] ' : ''}${FormatService.currencySymbol}${pAmt.toStringAsFixed(2)}${pDisc > 0 ? ' + Disc ${FormatService.currencySymbol}${pDisc.toStringAsFixed(2)}' : ''} • ${p['payment_mode'] ?? ''} (${p['payment_account'] ?? 'N/A'})',
                                       style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
                                     ),
                                     subtitle: Column(
@@ -942,10 +1097,18 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
         padding: const EdgeInsets.symmetric(vertical: 2),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(label, style: TextStyle(fontSize: 12, fontWeight: bold ? FontWeight.bold : FontWeight.w500)),
+            Expanded(
+              child: Text(
+                label,
+                style: TextStyle(fontSize: 12, fontWeight: bold ? FontWeight.bold : FontWeight.w500),
+              ),
+            ),
+            const SizedBox(width: 8),
             Text(
               val,
+              textAlign: TextAlign.right,
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: bold ? FontWeight.bold : FontWeight.w600,
