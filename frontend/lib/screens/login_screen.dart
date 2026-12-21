@@ -200,13 +200,13 @@ class _LoginScreenState extends State<LoginScreen> {
                       : () async {
                           setDialogState(() {
                             isTesting = true;
-                            testStatus = "Testing connection to server...";
+                            testStatus = "Waking/testing server (may take up to ~45s if idle)...";
                           });
                           final testUrl = urlController.text.trim().replaceAll(RegExp(r'/+$'), '');
                           final stopwatch = Stopwatch()..start();
                           try {
                             final uri = Uri.parse('$testUrl/health');
-                            final res = await http.get(uri).timeout(const Duration(seconds: 15));
+                            final res = await http.get(uri).timeout(const Duration(seconds: 65));
                             stopwatch.stop();
                             if (res.statusCode == 200) {
                               try {

@@ -4917,17 +4917,24 @@ class ApiService {
 
       final uri = Uri.parse('$_baseUrl/auth/token');
 
-      // 45-second timeout ensures cold-starting Render instances have sufficient time to boot
+      // 75-second timeout + 1 automatic retry accommodates Render cold-start wake-up (~43s)
+      Future<http.Response> _sendLoginPost() => http.post(
+            uri,
+            headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+            body: {'username': username, 'password': password},
+          ).timeout(const Duration(seconds: 75));
 
-      final response = await http.post(
-
-        uri,
-
-        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-
-        body: {'username': username, 'password': password},
-
-      ).timeout(const Duration(seconds: 45));
+      http.Response response;
+      try {
+        response = await _sendLoginPost();
+        if (response.statusCode == 502 || response.statusCode == 503 || response.statusCode == 429) {
+          await Future.delayed(const Duration(seconds: 2));
+          response = await _sendLoginPost();
+        }
+      } catch (_) {
+        await Future.delayed(const Duration(seconds: 2));
+        response = await _sendLoginPost();
+      }
 
 
 

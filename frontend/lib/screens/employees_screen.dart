@@ -13,6 +13,7 @@ import '../widgets/contextual_lookup_dropdown.dart';
 import '../widgets/employee_report_tab.dart';
 import '../widgets/governance_badge.dart';
 import '../services/governance_service.dart';
+import '../widgets/payment_splits_editor.dart';
 import '../widgets/request_edit_delete_dialog.dart';
 import '../widgets/remark_display.dart';
 import 'financial_period_ledger_screen.dart';
@@ -1203,6 +1204,8 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
   String _selectedPaymentAccountType = 'Cash';
   List<Map<String, dynamic>> _paymentAccounts = [];
   String? _selectedRealPaymentAccount;
+  bool _useAdvanceMultiSplits = false;
+  final List<PaymentSplitEntry> _advanceSplitEntries = [];
   VoidCallback? _syncListener;
   VoidCallback? _formatListener;
 
@@ -1249,6 +1252,9 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     _aadhaarCtrl.dispose();
     _advanceAmountCtrl.dispose();
     _advanceRemarksCtrl.dispose();
+    for (final s in _advanceSplitEntries) {
+      s.dispose();
+    }
     super.dispose();
   }
 
@@ -1561,8 +1567,26 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       return;
     }
 
-    final amount = double.tryParse(_advanceAmountCtrl.text);
-    if (amount == null || amount <= 0) return;
+    final amount = _useAdvanceMultiSplits
+        ? PaymentSplitsHelper.totalAmount(_advanceSplitEntries)
+        : (double.tryParse(_advanceAmountCtrl.text) ?? 0.0);
+    if (amount <= 0) return;
+
+    List<Map<String, dynamic>>? splitsPayload;
+    if (_useAdvanceMultiSplits) {
+      final splitErr = PaymentSplitsHelper.validate(
+        _advanceSplitEntries,
+        expectedTotal: amount,
+        requireAtLeastOnePositive: true,
+      );
+      if (splitErr != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(splitErr), backgroundColor: Colors.red.shade700),
+        );
+        return;
+      }
+      splitsPayload = PaymentSplitsHelper.toPayloadList(_advanceSplitEntries);
+    }
 
     setState(() => _isLoading = true);
     try {
@@ -1570,16 +1594,24 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       final date = _selectedAdvanceDate.toIso8601String().split('T').first;
       final empId = int.tryParse(_empData['id'].toString()) ?? _empData['id'] as int;
       await api.addEmployeeAdvance(
-        empId, 
-        amount, 
-        date, 
-        paymentAccount: _selectedRealPaymentAccount ?? 'Cash',
+        empId,
+        amount,
+        date,
+        paymentAccount: _useAdvanceMultiSplits
+            ? (PaymentSplitsHelper.summarize(_advanceSplitEntries))
+            : (_selectedRealPaymentAccount ?? 'Cash'),
         paymentAccountType: _selectedPaymentAccountType,
         remarks: _advanceRemarksCtrl.text.trim(),
+        paymentSplits: splitsPayload,
       );
       _advanceAmountCtrl.clear();
       _advanceRemarksCtrl.clear();
+      for (final s in _advanceSplitEntries) {
+        s.dispose();
+      }
+      _advanceSplitEntries.clear();
       setState(() {
+        _useAdvanceMultiSplits = false;
         _selectedAdvanceDate = DateTime.now();
       });
       await _loadAccountData();
@@ -1593,6 +1625,22 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
   Future<void> _editAdvanceEntry(Map<String, dynamic> item) async {
     final int? wageId = (item['wage_id'] as num?)?.toInt();
     if (wageId == null || wageId <= 0) return;
+
+    final parsedSplits = PaymentSplitsHelper.parseSplitsFromDetail(item['detail']);
+    bool editUseMulti = parsedSplits.length > 1;
+    final List<PaymentSplitEntry> editSplits = parsedSplits.isNotEmpty
+        ? parsedSplits
+            .map(
+              (sp) => PaymentSplitEntry(
+                paymentAccountId: int.tryParse(sp['payment_account_id']?.toString() ?? ''),
+                paymentAccountName: sp['payment_account']?.toString(),
+                paymentMode: sp['payment_mode']?.toString() ?? 'Cash',
+                initialAmount: (((sp['amount'] as num?)?.toDouble() ?? 0.0)).toStringAsFixed(2),
+                initialReference: (sp['reference_no'] ?? '').toString(),
+              ),
+            )
+            .toList()
+        : <PaymentSplitEntry>[];
 
     final amountCtrl = TextEditingController(
       text: ((item['amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2),
@@ -1620,9 +1668,10 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
               children: [
                 TextField(
                   controller: amountCtrl,
+                  readOnly: editUseMulti,
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
                   decoration: InputDecoration(
-                    labelText: 'Advance Amount *',
+                    labelText: editUseMulti ? 'Total Advance Amount (Auto) *' : 'Advance Amount *',
                     prefixText: '${FormatService.currencySymbol} ',
                     border: const OutlineInputBorder(),
                   ),
@@ -1642,20 +1691,67 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                     if (d != null) setDlgState(() => pickedDate = d);
                   },
                 ),
-                const SizedBox(height: 8),
-                DropdownButtonFormField<String>(
-                  value: selectedAccount,
-                  decoration: const InputDecoration(
-                    labelText: 'Payment Account',
-                    border: OutlineInputBorder(),
+                const SizedBox(height: 6),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    onPressed: () {
+                      setDlgState(() {
+                        editUseMulti = !editUseMulti;
+                        if (editUseMulti && editSplits.isEmpty) {
+                          final matchedAcc = _paymentAccounts.cast<Map<String, dynamic>?>().firstWhere(
+                                (a) => (a?['name'] ?? '').toString() == selectedAccount,
+                                orElse: () => null,
+                              );
+                          editSplits.add(
+                            PaymentSplitEntry(
+                              paymentAccountId: int.tryParse(matchedAcc?['id']?.toString() ?? ''),
+                              paymentAccountName: selectedAccount,
+                              paymentMode: 'Cash',
+                              initialAmount: amountCtrl.text.trim(),
+                            ),
+                          );
+                        }
+                      });
+                    },
+                    icon: Icon(editUseMulti ? Icons.looks_one_outlined : Icons.call_split, size: 16),
+                    label: Text(editUseMulti ? 'Use Single Account' : 'Split Across Multiple Accounts', style: const TextStyle(fontSize: 12)),
                   ),
-                  items: accountNames
-                      .map((a) => DropdownMenuItem(value: a, child: Text(a)))
-                      .toList(),
-                  onChanged: (v) {
-                    if (v != null) setDlgState(() => selectedAccount = v);
-                  },
                 ),
+                if (editUseMulti)
+                  PaymentSplitsEditor(
+                    keyPrefix: 'emp_edit_adv_splits',
+                    entries: editSplits,
+                    accounts: _paymentAccounts,
+                    paymentModes: const ['Cash', 'UPI', 'Bank Transfer', 'NEFT', 'RTGS', 'Cheque', 'Other'],
+                    showPaymentMode: true,
+                    showReference: true,
+                    onAddRow: () => setDlgState(() => editSplits.add(PaymentSplitEntry(paymentMode: 'Cash'))),
+                    onRemoveRow: (i) {
+                      if (editSplits.length <= 1) return;
+                      editSplits.removeAt(i).dispose();
+                      amountCtrl.text = PaymentSplitsHelper.totalAmount(editSplits).toStringAsFixed(2);
+                      setDlgState(() {});
+                    },
+                    onChanged: () {
+                      amountCtrl.text = PaymentSplitsHelper.totalAmount(editSplits).toStringAsFixed(2);
+                      setDlgState(() {});
+                    },
+                  )
+                else
+                  DropdownButtonFormField<String>(
+                    value: selectedAccount,
+                    decoration: const InputDecoration(
+                      labelText: 'Payment Account',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: accountNames
+                        .map((a) => DropdownMenuItem(value: a, child: Text(a)))
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) setDlgState(() => selectedAccount = v);
+                    },
+                  ),
                 const SizedBox(height: 12),
                 TextField(
                   controller: remarksCtrl,
@@ -1677,14 +1773,41 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         ),
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !mounted) {
+      for (final s in editSplits) {
+        s.dispose();
+      }
+      return;
+    }
 
-    final parsedAmt = double.tryParse(amountCtrl.text.trim());
+    final parsedAmt = editUseMulti
+        ? PaymentSplitsHelper.totalAmount(editSplits)
+        : double.tryParse(amountCtrl.text.trim());
     if (parsedAmt == null || parsedAmt <= 0) {
+      for (final s in editSplits) {
+        s.dispose();
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Please enter a valid positive amount')),
       );
       return;
+    }
+    List<Map<String, dynamic>>? editSplitsPayload;
+    if (editUseMulti) {
+      final err = PaymentSplitsHelper.validate(editSplits, expectedTotal: parsedAmt);
+      if (err != null) {
+        for (final s in editSplits) {
+          s.dispose();
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(err), backgroundColor: Colors.red.shade700),
+        );
+        return;
+      }
+      editSplitsPayload = PaymentSplitsHelper.toPayloadList(editSplits);
+    }
+    for (final s in editSplits) {
+      s.dispose();
     }
 
     setState(() => _isLoading = true);
@@ -1693,6 +1816,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       await api.updateEmployeeAdvance(wageId, {
         'amount': parsedAmt,
         'date': pickedDate.toIso8601String().split('T').first,
+        if (editSplitsPayload != null) 'payment_splits': editSplitsPayload,
         'payment_account': selectedAccount,
         'remarks': remarksCtrl.text.trim(),
       });
@@ -2562,12 +2686,15 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                         Expanded(
                           child: TextField(
                             controller: _advanceAmountCtrl,
+                            readOnly: _useAdvanceMultiSplits,
                             decoration: InputDecoration(
-                              labelText: 'Advance Amount (${FormatService.currencySymbol})',
+                              labelText: _useAdvanceMultiSplits
+                                  ? 'Total Advance (${FormatService.currencySymbol})'
+                                  : 'Advance Amount (${FormatService.currencySymbol})',
                               border: const OutlineInputBorder(),
                               isDense: true,
                             ),
-                            keyboardType: TextInputType.number,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
                           ),
                         ),
                         const SizedBox(width: 8),
@@ -2580,7 +2707,76 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 6),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        key: const Key('emp_detail_enable_splits_btn'),
+                        onPressed: () {
+                          this.setState(() {
+                            _useAdvanceMultiSplits = !_useAdvanceMultiSplits;
+                            if (_useAdvanceMultiSplits && _advanceSplitEntries.isEmpty) {
+                              final matchedAcc = _paymentAccounts.cast<Map<String, dynamic>?>().firstWhere(
+                                    (a) => (a?['name'] ?? '').toString() == _selectedRealPaymentAccount,
+                                    orElse: () => null,
+                                  );
+                              _advanceSplitEntries.add(
+                                PaymentSplitEntry(
+                                  paymentAccountId: int.tryParse(matchedAcc?['id']?.toString() ?? ''),
+                                  paymentAccountName: _selectedRealPaymentAccount,
+                                  paymentMode: _selectedPaymentAccountType,
+                                  initialAmount: _advanceAmountCtrl.text.trim(),
+                                ),
+                              );
+                            }
+                          });
+                        },
+                        icon: Icon(_useAdvanceMultiSplits ? Icons.looks_one_outlined : Icons.call_split, size: 16),
+                        label: Text(
+                          _useAdvanceMultiSplits ? 'Use Single Account' : 'Split Across Multiple Accounts',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ),
+                    if (_useAdvanceMultiSplits)
+                      StatefulBuilder(
+                        builder: (context, setSplitState) {
+                          final api = Provider.of<ApiService>(context, listen: false);
+                          final paymentModes = api.getConfigList('Payment Mode', [
+                            'Cash', 'Bank Transfer', 'UPI', 'Cheque',
+                          ]);
+                          return PaymentSplitsEditor(
+                            keyPrefix: 'emp_detail_adv_splits',
+                            entries: _advanceSplitEntries,
+                            accounts: _paymentAccounts,
+                            paymentModes: paymentModes,
+                            showPaymentMode: true,
+                            showReference: true,
+                            onAddRow: () {
+                              this.setState(() {
+                                _advanceSplitEntries.add(
+                                  PaymentSplitEntry(
+                                    paymentMode: paymentModes.isNotEmpty ? paymentModes.first : 'Cash',
+                                  ),
+                                );
+                              });
+                            },
+                            onRemoveRow: (i) {
+                              if (_advanceSplitEntries.length <= 1) return;
+                              _advanceSplitEntries.removeAt(i).dispose();
+                              final tot = PaymentSplitsHelper.totalAmount(_advanceSplitEntries);
+                              _advanceAmountCtrl.text = tot > 0 ? tot.toStringAsFixed(2) : '';
+                              this.setState(() {});
+                            },
+                            onChanged: () {
+                              final tot = PaymentSplitsHelper.totalAmount(_advanceSplitEntries);
+                              _advanceAmountCtrl.text = tot > 0 ? tot.toStringAsFixed(2) : '';
+                              this.setState(() {});
+                            },
+                          );
+                        },
+                      )
+                    else
                     StatefulBuilder(
                       builder: (context, setState) {
                         final api = Provider.of<ApiService>(context, listen: false);

@@ -172,7 +172,7 @@ class AppUpdateService {
         await api.initBaseUrl();
       }
       final uri = Uri.parse('${api.baseUrl}/app/version');
-      final response = await httpClient.get(uri).timeout(const Duration(seconds: 8));
+      final response = await httpClient.get(uri).timeout(const Duration(seconds: 35));
       if (response.statusCode != 200) {
         debugPrint('[AppUpdateService] /app/version HTTP ${response.statusCode}');
         return null;
