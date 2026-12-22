@@ -7387,6 +7387,7 @@ class ApiService {
     String date, {
     String? paymentAccount,
     int? accountId,
+    String? paymentMode,
     bool forcePaidWhenZeroBalance = false,
     String? remarks,
     double? netSalary,
@@ -7408,6 +7409,8 @@ class ApiService {
             if (accountId != null) 'payment_account_id': accountId,
             if (paymentAccount != null && paymentAccount.trim().isNotEmpty)
               'payment_account': paymentAccount.trim(),
+            if (paymentMode != null && paymentMode.trim().isNotEmpty)
+              'payment_mode': paymentMode.trim(),
             if (paymentSplits != null && paymentSplits.isNotEmpty) 'payment_splits': paymentSplits,
             if (remarks != null && remarks.trim().isNotEmpty) 'remarks': remarks.trim(),
           }),

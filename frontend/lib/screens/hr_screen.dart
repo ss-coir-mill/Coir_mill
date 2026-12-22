@@ -4452,6 +4452,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
   List<Map<String, dynamic>> _advanceEntries = [];
   double _advanceBalance = 0;
   List<Map<String, dynamic>> _paymentAccountOptions = [];
+  List<String> _paymentModes = ['Cash', 'UPI', 'Bank Transfer', 'NEFT', 'RTGS', 'Cheque', 'Other'];
   int? _selectedPaymentAccountId;
   String? _selectedPaymentAccountName;
   final List<PaymentSplitEntry> _paymentSplitEntries = [];
@@ -4612,9 +4613,23 @@ class _PayslipScreenState extends State<PayslipScreen> {
     if (!mounted) return;
 
     List<Map<String, dynamic>> loadedOptions = [];
+    List<String> loadedModes = ['Cash', 'UPI', 'Bank Transfer', 'NEFT', 'RTGS', 'Cheque', 'Other'];
     int? chosenId;
     String? chosenName;
+    String? savedTxnMode;
     try {
+      try {
+        final modeConfigs = await api.getAppConfigurations(category: 'Payment Mode', status: 'Active');
+        final parsedModes = modeConfigs
+            .map((m) => (m['name'] ?? '').toString().trim())
+            .where((s) => s.isNotEmpty)
+            .toSet()
+            .toList();
+        if (parsedModes.isNotEmpty) {
+          loadedModes = parsedModes;
+        }
+      } catch (_) {}
+
       // Strictly fetch active accounts from Settings & Config -> Finance -> Payment Account Lookup
       final activeConfigs = await api.getAppConfigurations(category: 'Payment Account', status: 'Active');
       final seenIds = <int>{};
@@ -4632,8 +4647,9 @@ class _PayslipScreenState extends State<PayslipScreen> {
       final rawSavedId = widget.payroll['payment_account_id'];
       final savedId = rawSavedId is int ? rawSavedId : int.tryParse(rawSavedId?.toString() ?? '');
       String? savedName = widget.payroll['payment_account']?.toString().trim();
+      final existingTxn = await TransactionService().getTransactionBySource('HR_PAYROLL', payrollId, 'PAYROLL_PAYMENT');
+      savedTxnMode = existingTxn?['subcategory']?.toString().trim();
       if ((savedName == null || savedName.isEmpty) && savedId == null) {
-        final existingTxn = await TransactionService().getTransactionBySource('HR_PAYROLL', payrollId, 'PAYROLL_PAYMENT');
         savedName = existingTxn?['payment_account']?.toString().trim();
       }
 
@@ -4762,11 +4778,14 @@ class _PayslipScreenState extends State<PayslipScreen> {
     }
     if (_paymentSplitEntries.isEmpty) {
       final double initPaid = double.tryParse(_paidCtrl.text.trim()) ?? 0.0;
+      final defaultMode = (savedTxnMode != null && savedTxnMode.isNotEmpty)
+          ? savedTxnMode
+          : (loadedModes.isNotEmpty ? loadedModes.first : 'Cash');
       _paymentSplitEntries.add(
         PaymentSplitEntry(
           paymentAccountId: chosenId,
           paymentAccountName: chosenName,
-          paymentMode: 'Bank',
+          paymentMode: defaultMode,
           initialAmount: initPaid > 0 ? initPaid.toStringAsFixed(2) : '',
         ),
       );
@@ -4778,6 +4797,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
       _advanceEntries = advEntries;
       _advanceBalance = double.parse((bal + alreadyCountedDed).toStringAsFixed(2));
       _paymentAccountOptions = loadedOptions;
+      _paymentModes = loadedModes;
       _selectedPaymentAccountId = chosenId;
       _selectedPaymentAccountName = chosenName;
       if (explicitSavedDate != null) {
@@ -4873,6 +4893,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
         date,
         paymentAccount: (primarySplit?['payment_account'] ?? _selectedPaymentAccountName)?.toString(),
         accountId: (primarySplit?['payment_account_id'] as int?) ?? _selectedPaymentAccountId,
+        paymentMode: primarySplit?['payment_mode']?.toString(),
         paymentSplits: splitsPayload,
         forcePaidWhenZeroBalance: isSettledToZero,
         remarks: _remarkCtrl.text.trim(),
@@ -5492,8 +5513,17 @@ class _PayslipScreenState extends State<PayslipScreen> {
                                     Colors.blueGrey.shade800,
                                   ),
                                 ),
-                          ] else
+                          ] else ...[
                             _payslipRow('Payment Account', 0, Colors.grey.shade700, customValue: paidAccountDisplay),
+                            if (_paymentSplitEntries.isNotEmpty &&
+                                (_paymentSplitEntries.first.paymentMode ?? '').trim().isNotEmpty)
+                              _payslipRow(
+                                'Payment Mode',
+                                0,
+                                Colors.grey.shade700,
+                                customValue: _paymentSplitEntries.first.paymentMode!.trim(),
+                              ),
+                          ],
                         ] else ...[
                     InkWell(
                       key: const Key('payslip_payment_date_field'),
@@ -5558,11 +5588,13 @@ class _PayslipScreenState extends State<PayslipScreen> {
                         keyPrefix: 'payslip_splits',
                         entries: _paymentSplitEntries,
                         accounts: _paymentAccountOptions,
+                        paymentModes: _paymentModes,
                         expectedTotal: (double.tryParse(_paidCtrl.text.trim()) ?? 0.0) > 0
                             ? double.tryParse(_paidCtrl.text.trim())
                             : null,
-                        showPaymentMode: false,
-                        title: 'Payment Account(s) & Split Amounts',
+                        showPaymentMode: true,
+                        showReference: true,
+                        title: 'Payment Account(s), Mode & Split Amounts',
                         onChanged: () {
                           final tot = PaymentSplitsHelper.totalAmount(_paymentSplitEntries);
                           if (_paymentSplitEntries.length > 1 || (tot > 0 && _paidCtrl.text.trim().isEmpty)) {
@@ -5582,7 +5614,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
                               PaymentSplitEntry(
                                 paymentAccountId: int.tryParse(def['id']?.toString() ?? ''),
                                 paymentAccountName: def['name']?.toString(),
-                                paymentMode: 'Bank',
+                                paymentMode: _paymentModes.isNotEmpty ? _paymentModes.first : 'Cash',
                               ),
                             );
                           });

@@ -191,6 +191,8 @@ void main() {
       await tester.tap(find.byKey(const Key('test_splits_add_btn')));
       await tester.pumpAndSettle();
       expect(entries.length, 2);
+      expect(find.byKey(const Key('test_splits_mode_0')), findsOneWidget);
+      expect(find.byKey(const Key('test_splits_mode_1')), findsOneWidget);
 
       await tester.enterText(find.byKey(const Key('test_splits_amt_1')), '2000');
       await tester.pumpAndSettle();

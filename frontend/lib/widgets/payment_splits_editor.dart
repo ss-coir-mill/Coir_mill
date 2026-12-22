@@ -218,7 +218,9 @@ class PaymentSplitsEditor extends StatelessWidget {
             final matchedId = (row.paymentAccountId != null && accIds.contains(row.paymentAccountId))
                 ? row.paymentAccountId
                 : null;
-            final modeOptions = List<String>.from(paymentModes);
+            final modeOptions = paymentModes.isNotEmpty
+                ? List<String>.from(paymentModes)
+                : <String>['Cash', 'UPI', 'Bank Transfer', 'NEFT', 'RTGS', 'Cheque', 'Other'];
             if (row.paymentMode != null && row.paymentMode!.trim().isNotEmpty && !modeOptions.contains(row.paymentMode)) {
               modeOptions.insert(0, row.paymentMode!);
             }

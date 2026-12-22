@@ -2482,7 +2482,7 @@ def record_payroll_payment(
         payment_splits=raw_splits,
         fallback_account_id=req.payment_account_id,
         fallback_account_name=req.payment_account,
-        fallback_payment_mode="Bank",
+        fallback_payment_mode=(getattr(req, "payment_mode", None) or "").strip() or "Bank",
         allow_zero_total=True,
     )
     if normalized_splits:

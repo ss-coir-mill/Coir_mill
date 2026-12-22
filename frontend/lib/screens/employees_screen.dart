@@ -1653,6 +1653,25 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       ..._paymentAccounts.map((a) => a['name'].toString()),
       if (selectedAccount.isNotEmpty) selectedAccount,
     }.toList();
+    final apiForModes = Provider.of<ApiService>(context, listen: false);
+    final List<String> modeNames = apiForModes.getConfigList('Payment Mode', const [
+      'Cash',
+      'UPI',
+      'Bank Transfer',
+      'NEFT',
+      'RTGS',
+      'Cheque',
+      'Other',
+    ]);
+    String selectedMode = (parsedSplits.isNotEmpty
+            ? parsedSplits.first['payment_mode']?.toString()
+            : (item['payment_mode'] ?? item['subcategory'])?.toString()) ??
+        (modeNames.isNotEmpty ? modeNames.first : 'Cash');
+    if (selectedMode.trim().isEmpty) {
+      selectedMode = modeNames.isNotEmpty ? modeNames.first : 'Cash';
+    } else if (!modeNames.contains(selectedMode)) {
+      modeNames.insert(0, selectedMode);
+    }
     final remarksCtrl = TextEditingController(
       text: (item['remarks'] ?? '').toString(),
     );
@@ -1707,7 +1726,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                             PaymentSplitEntry(
                               paymentAccountId: int.tryParse(matchedAcc?['id']?.toString() ?? ''),
                               paymentAccountName: selectedAccount,
-                              paymentMode: 'Cash',
+                              paymentMode: selectedMode,
                               initialAmount: amountCtrl.text.trim(),
                             ),
                           );
@@ -1723,10 +1742,10 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                     keyPrefix: 'emp_edit_adv_splits',
                     entries: editSplits,
                     accounts: _paymentAccounts,
-                    paymentModes: const ['Cash', 'UPI', 'Bank Transfer', 'NEFT', 'RTGS', 'Cheque', 'Other'],
+                    paymentModes: modeNames,
                     showPaymentMode: true,
                     showReference: true,
-                    onAddRow: () => setDlgState(() => editSplits.add(PaymentSplitEntry(paymentMode: 'Cash'))),
+                    onAddRow: () => setDlgState(() => editSplits.add(PaymentSplitEntry(paymentMode: selectedMode))),
                     onRemoveRow: (i) {
                       if (editSplits.length <= 1) return;
                       editSplits.removeAt(i).dispose();
@@ -1738,7 +1757,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                       setDlgState(() {});
                     },
                   )
-                else
+                else ...[
                   DropdownButtonFormField<String>(
                     value: selectedAccount,
                     decoration: const InputDecoration(
@@ -1752,6 +1771,20 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                       if (v != null) setDlgState(() => selectedAccount = v);
                     },
                   ),
+                  const SizedBox(height: 12),
+                  ContextualLookupDropdown(
+                    key: const Key('emp_edit_adv_payment_mode_dropdown'),
+                    value: selectedMode,
+                    items: modeNames,
+                    lookupCategory: 'Payment Mode',
+                    labelText: 'Payment Mode',
+                    onChanged: (v) {
+                      if (v != null && v.trim().isNotEmpty) {
+                        setDlgState(() => selectedMode = v.trim());
+                      }
+                    },
+                  ),
+                ],
                 const SizedBox(height: 12),
                 TextField(
                   controller: remarksCtrl,
@@ -1818,6 +1851,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         'date': pickedDate.toIso8601String().split('T').first,
         if (editSplitsPayload != null) 'payment_splits': editSplitsPayload,
         'payment_account': selectedAccount,
+        'payment_mode': selectedMode,
         'remarks': remarksCtrl.text.trim(),
       });
       await _loadAccountData();
