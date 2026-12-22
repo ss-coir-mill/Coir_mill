@@ -422,3 +422,46 @@ def test_general_transaction_party_linking_all_types_split_edit_delete_no_double
     op_bal_del = client.get(f"/financial-periods/entity-balances?entity_type=other_party&period_id={pid}", headers=h).json()["items"][0]
     assert op_bal_del["closing_balance"] == pytest.approx(0.0)
     assert _acc_bal(db, bank1_id) == pytest.approx(54000.0)
+
+
+def test_general_income_category_seed_create_and_active_filter(pm_env):
+    h = pm_env["headers"]
+    db = pm_env["db"]
+
+    # 1. Fetching General Income Category automatically seeds defaults when tenant has none
+    res_seed = client.get("/config/items?category=General+Income+Category&status=Active", headers=h)
+    assert res_seed.status_code == 200, res_seed.text
+    seeded_names = [r["name"] for r in res_seed.json()]
+    assert "Scrap & Waste Sale" in seeded_names
+    assert "Miscellaneous Income" in seeded_names
+
+    # 2. Creating custom active and inactive Income Categories persists with company_id and respects status filter
+    res_add = client.post(
+        "/config/items",
+        headers=h,
+        json={"category": "General Income Category", "name": "Husk Ash Income", "scope": "company", "status": "Active"},
+    )
+    assert res_add.status_code == 200, res_add.text
+    created = res_add.json()
+    assert created["company_id"] == 8811
+    assert created["name"] == "Husk Ash Income"
+
+    res_add_inact = client.post(
+        "/config/items",
+        headers=h,
+        json={"category": "General Income Category", "name": "Old Dormant Income", "scope": "company", "status": "Inactive"},
+    )
+    assert res_add_inact.status_code == 200, res_add_inact.text
+
+    res_active = client.get("/config/items?category=General+Income+Category&status=Active", headers=h)
+    assert res_active.status_code == 200
+    active_names = [r["name"] for r in res_active.json()]
+    assert "Husk Ash Income" in active_names
+    assert "Old Dormant Income" not in active_names
+
+    res_all = client.get("/config/items?category=General+Income+Category", headers=h)
+    assert res_all.status_code == 200
+    all_names = [r["name"] for r in res_all.json()]
+    assert "Husk Ash Income" in all_names
+    assert "Old Dormant Income" in all_names
+    assert db.query(models.AppConfiguration).filter(models.AppConfiguration.id == created["id"]).first() is not None

@@ -11710,13 +11710,51 @@ class ApiService {
 
 
 
+    try {
+      await initBaseUrl();
+      var headers = await _getAuthHeadersWithCompany();
+      final qp = <String, String>{
+        if (category != null && category.isNotEmpty) 'category': category,
+        if (status != null && status.isNotEmpty) 'status': status,
+      };
+      final uri = Uri.parse('$_baseUrl/config/items')
+          .replace(queryParameters: qp.isNotEmpty ? qp : null);
+      var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+        headers = await _getAuthHeadersWithCompany();
+        res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      }
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List) {
+          final parsed = decoded
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+          if (status != null && status.isNotEmpty) {
+            final cleanStat = status.trim().toLowerCase();
+            return parsed.where((row) {
+              final rowStat = (row['status'] ?? 'Active').toString().trim().toLowerCase();
+              if (cleanStat == 'active') {
+                return rowStat.isEmpty || rowStat == 'active';
+              }
+              return rowStat == cleanStat;
+            }).toList();
+          }
+          return parsed;
+        }
+      }
+    } catch (e) {
+      debugPrint('Backend GET /config/items fallback to local query ($category): $e');
+    }
+
     String query = "SELECT * FROM app_configurations WHERE (company_id = ? OR company_id IS NULL OR scope = 'global')";
 
     List<dynamic> args = [compId];
 
     if (category != null && category.isNotEmpty) {
 
-      query += ' AND category = ?';
+      query += ' AND LOWER(TRIM(category)) = LOWER(TRIM(?))';
 
       args.add(category);
 
@@ -11724,9 +11762,12 @@ class ApiService {
 
     if (status != null && status.isNotEmpty) {
 
-      query += ' AND status = ?';
-
-      args.add(status);
+      if (status.trim().toLowerCase() == 'active') {
+        query += " AND (LOWER(TRIM(status)) = 'active' OR status IS NULL OR TRIM(status) = '')";
+      } else {
+        query += ' AND LOWER(TRIM(status)) = LOWER(TRIM(?))';
+        args.add(status);
+      }
 
     }
 
@@ -11795,48 +11836,42 @@ class ApiService {
     }
 
     // Direct synchronous call to backend API to validate RBAC and duplicate constraints
+    bool hasApiError = false;
     try {
       await initBaseUrl();
-      final headers = await _getHeaders();
+      var headers = await _getAuthHeadersWithCompany();
       final uri = Uri.parse('$_baseUrl/config/items');
-      final res = await http.post(
-        uri,
-        headers: headers,
-        body: jsonEncode({
-          'category': data['category'],
-          'name': data['name'],
-          'scope': data['scope'] ?? 'company',
-          'company_id': data['company_id'] ?? compId,
-          'status': data['status'] ?? 'Active',
-          'sort_order': data['sort_order'] ?? 0,
-          'description': data['description'],
-          'extra_data': data['extra_data'],
-        }),
-      ).timeout(const Duration(seconds: 15));
+      final payload = jsonEncode({
+        'category': data['category'],
+        'name': data['name'],
+        'scope': data['scope'] ?? 'company',
+        'company_id': data['company_id'] ?? compId,
+        'status': data['status'] ?? 'Active',
+        'sort_order': data['sort_order'] ?? 0,
+        'description': data['description'],
+        'extra_data': data['extra_data'],
+      });
+      var res = await http.post(uri, headers: headers, body: payload).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+        headers = await _getAuthHeadersWithCompany();
+        res = await http.post(uri, headers: headers, body: payload).timeout(const Duration(seconds: 15));
+      }
 
       if (res.statusCode == 200 || res.statusCode == 201) {
         final decoded = jsonDecode(res.body);
         if (decoded is Map<String, dynamic> && decoded['id'] != null) {
           data['id'] = decoded['id'];
         }
+        await loadAppConfigurationsCache();
+        SyncService.notifyDataChanged();
+        return true;
       } else {
-        String msg = 'Failed to save lookup item ()';
-        try {
-          final errBody = jsonDecode(res.body);
-          if (errBody is Map && errBody['detail'] != null) {
-            msg = errBody['detail'].toString();
-          }
-        } catch (_) {}
-        throw Exception(msg);
+        hasApiError = true;
+        throw Exception(_extractApiError(res, 'Failed to save lookup item', uri: uri));
       }
     } catch (e) {
-      if (e.toString().contains('Failed to save') ||
-          e.toString().contains('already exists') ||
-          e.toString().contains('Read-only') ||
-          e.toString().contains('Permission denied')) {
-        rethrow;
-      }
-      debugPrint('Backend sync error for config item, falling back to local: ');
+      if (hasApiError) rethrow;
+      debugPrint('Backend sync error for config item, falling back to local: $e');
     }
 
     data['created_at'] = DateTime.now().toIso8601String();
@@ -11950,40 +11985,36 @@ class ApiService {
 
 
     // Direct synchronous call to backend API to validate RBAC and duplicate constraints
+    bool hasApiError = false;
     try {
       await initBaseUrl();
-      final headers = await _getHeaders();
+      var headers = await _getAuthHeadersWithCompany();
       final uri = Uri.parse('$_baseUrl/config/items/$id');
-      final res = await http.put(
-        uri,
-        headers: headers,
-        body: jsonEncode({
-          if (data['category'] != null) 'category': data['category'],
-          if (data['name'] != null) 'name': data['name'],
-          if (data['scope'] != null) 'scope': data['scope'],
-          if (data['status'] != null) 'status': data['status'],
-          if (data['sort_order'] != null) 'sort_order': data['sort_order'],
-          if (data['description'] != null) 'description': data['description'],
-          if (data['extra_data'] != null) 'extra_data': data['extra_data'],
-        }),
-      ).timeout(const Duration(seconds: 15));
+      final payload = jsonEncode({
+        if (data['category'] != null) 'category': data['category'],
+        if (data['name'] != null) 'name': data['name'],
+        if (data['scope'] != null) 'scope': data['scope'],
+        if (data['status'] != null) 'status': data['status'],
+        if (data['sort_order'] != null) 'sort_order': data['sort_order'],
+        if (data['description'] != null) 'description': data['description'],
+        if (data['extra_data'] != null) 'extra_data': data['extra_data'],
+      });
+      var res = await http.put(uri, headers: headers, body: payload).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+        headers = await _getAuthHeadersWithCompany();
+        res = await http.put(uri, headers: headers, body: payload).timeout(const Duration(seconds: 15));
+      }
 
-      if (res.statusCode != 200) {
-        String msg = 'Failed to update lookup item';
-        try {
-          final errBody = jsonDecode(res.body);
-          if (errBody is Map && errBody['detail'] != null) {
-            msg = errBody['detail'].toString();
-          }
-        } catch (_) {}
-        throw Exception(msg);
+      if (res.statusCode == 200) {
+        await loadAppConfigurationsCache();
+        SyncService.notifyDataChanged();
+        return true;
+      } else {
+        hasApiError = true;
+        throw Exception(_extractApiError(res, 'Failed to update lookup item', uri: uri));
       }
     } catch (e) {
-      if (e.toString().contains('already exists') ||
-          e.toString().contains('Read-only') ||
-          e.toString().contains('Permission denied')) {
-        rethrow;
-      }
+      if (hasApiError) rethrow;
       debugPrint('Backend sync error for update config item: $e');
     }
 
@@ -12126,12 +12157,26 @@ class ApiService {
 
   Future<bool> deleteAppConfiguration(int id) async {
 
+    bool hasApiError = false;
     try {
       await initBaseUrl();
-      final headers = await _getHeaders();
+      var headers = await _getAuthHeadersWithCompany();
       final uri = Uri.parse('$_baseUrl/config/items/$id');
-      await http.delete(uri, headers: headers).timeout(const Duration(seconds: 15));
+      var res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+        headers = await _getAuthHeadersWithCompany();
+        res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 15));
+      }
+      if (res.statusCode == 200) {
+        await loadAppConfigurationsCache();
+        SyncService.notifyDataChanged();
+        return true;
+      } else if (res.statusCode != 404) {
+        hasApiError = true;
+        throw Exception(_extractApiError(res, 'Failed to delete lookup item', uri: uri));
+      }
     } catch (e) {
+      if (hasApiError) rethrow;
       debugPrint('Backend delete error for config item: $e');
     }
 

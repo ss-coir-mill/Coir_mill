@@ -463,6 +463,7 @@ def delete_ratio(ratio_id: int, company_id: int = Depends(auth.get_current_compa
 def get_config_items(
     category: Optional[str] = None,
     scope: Optional[str] = None,
+    status: Optional[str] = None,
     company_id: Optional[int] = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(get_tenant_db)
@@ -471,18 +472,19 @@ def get_config_items(
     Retrieves configuration items with scope hierarchy:
     Global defaults, Organisation standards, and Company-specific overrides.
     """
-    if category == "Payment Mode":
+    clean_cat = category.strip() if category else None
+    if clean_cat == "Payment Mode":
         _ensure_payment_modes_seeded(db, company_id)
-    elif category == "Payment Account Type":
+    elif clean_cat == "Payment Account Type":
         _ensure_category_defaults_seeded(db, "Payment Account Type", DEFAULT_PAYMENT_ACCOUNT_TYPES, company_id)
-    elif category == "General Expense Category":
+    elif clean_cat == "General Expense Category":
         _ensure_category_defaults_seeded(db, "General Expense Category", DEFAULT_GENERAL_EXPENSE_CATEGORIES, company_id)
-    elif category == "General Income Category":
+    elif clean_cat == "General Income Category":
         _ensure_category_defaults_seeded(db, "General Income Category", DEFAULT_GENERAL_INCOME_CATEGORIES, company_id)
 
     query = db.query(models.AppConfiguration)
-    if category:
-        query = query.filter(models.AppConfiguration.category == category)
+    if clean_cat:
+        query = query.filter(func.lower(func.trim(models.AppConfiguration.category)) == clean_cat.lower())
     if scope:
         query = query.filter(models.AppConfiguration.scope == scope)
     else:
@@ -492,6 +494,16 @@ def get_config_items(
             (models.AppConfiguration.company_id == company_id) |
             (models.AppConfiguration.company_id.is_(None))
         )
+    if status and status.strip():
+        clean_status = status.strip().lower()
+        if clean_status == "active":
+            query = query.filter(
+                (func.lower(func.trim(models.AppConfiguration.status)) == "active") |
+                (models.AppConfiguration.status.is_(None)) |
+                (func.trim(models.AppConfiguration.status) == "")
+            )
+        else:
+            query = query.filter(func.lower(func.trim(models.AppConfiguration.status)) == clean_status)
     return query.order_by(models.AppConfiguration.sort_order.asc(), models.AppConfiguration.name.asc()).all()
 
 
@@ -500,12 +512,13 @@ def create_config_item(
     item_in: reg_schemas.ConfigItemCreate,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(get_tenant_db)
+    db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
 ):
-    effective_company_id = item_in.company_id if item_in.scope == "company" else (company_id if item_in.scope == "company" else None)
+    effective_company_id = (item_in.company_id or company_id) if item_in.scope == "company" else None
     
     # 1. Check lookup permission
-    _check_lookup_permission(db, current_user, company_id, item_in.category, "create")
+    _check_lookup_permission(reg_db, current_user, company_id, item_in.category, "create")
 
     # 2. Check for duplicate lookup value (case-insensitive)
     clean_name = item_in.name.strip()
@@ -549,7 +562,8 @@ def update_config_item(
     item_update: reg_schemas.ConfigItemUpdate,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(get_tenant_db)
+    db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
 ):
     item = db.query(models.AppConfiguration).filter(models.AppConfiguration.id == item_id).first()
     if not item:
@@ -557,7 +571,7 @@ def update_config_item(
     
     # 1. Check lookup permission
     target_category = item_update.category or item.category
-    _check_lookup_permission(db, current_user, company_id, target_category, "update")
+    _check_lookup_permission(reg_db, current_user, company_id, target_category, "update")
 
     # 2. Check for duplicate if name is updated (case-insensitive)
     if item_update.name is not None:

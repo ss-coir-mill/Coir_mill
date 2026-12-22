@@ -14,12 +14,27 @@ class _FakeGeneralApiService extends ApiService {
   Future<List<String>> getActivePaymentModes() async => ['Cash', 'Cash', 'UPI', 'UPI', 'Bank Transfer'];
 
   @override
-  Future<List<Map<String, dynamic>>> getAppConfigurations({String? category, String? status}) async => [
-        {'id': 1, 'category': 'Payment Mode', 'name': 'Cash', 'status': 'Active'},
-        {'id': 2, 'category': 'Payment Mode', 'name': 'Cash', 'status': 'Active'},
-        {'id': 3, 'category': 'Transaction Category', 'name': 'Office Tea', 'status': 'Active'},
-        {'id': 4, 'category': 'Transaction Category', 'name': 'Office Tea', 'status': 'Active'},
-      ];
+  Future<List<Map<String, dynamic>>> getAppConfigurations({String? category, String? status}) async {
+    final all = [
+      {'id': 1, 'category': 'Payment Mode', 'name': 'Cash', 'status': 'Active'},
+      {'id': 2, 'category': 'Payment Mode', 'name': 'Cash', 'status': 'Active'},
+      {'id': 3, 'category': 'Transaction Category', 'name': 'Office Tea', 'status': 'Active'},
+      {'id': 4, 'category': 'Transaction Category', 'name': 'Office Tea', 'status': 'Active'},
+      {'id': 5, 'category': 'General Expense Category', 'name': 'Custom Diesel Expense', 'status': 'Active'},
+      {'id': 6, 'category': 'General Income Category', 'name': 'Coir Pith Scrap Income', 'status': 'Active'},
+      {'id': 7, 'category': 'General Income Category', 'name': 'Rent Receipt', 'status': 'Active'},
+      {'id': 8, 'category': 'General Income Category', 'name': 'Inactive Income Opt', 'status': 'Inactive'},
+    ];
+    return all.where((row) {
+      if (category != null && category.isNotEmpty && row['category'] != category) {
+        return false;
+      }
+      if (status != null && status.isNotEmpty && row['status'] != status) {
+        return false;
+      }
+      return true;
+    }).toList();
+  }
 }
 
 class _FakeGeneralTxnService extends TransactionService {
@@ -146,5 +161,42 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('GeneralTransactionScreen Income (Credit) fetches configured General Income Categories', (tester) async {
+    final cp = CompanyProvider()..isGlobalAdmin = true;
+    final fakeApi = _FakeGeneralApiService();
+    final fakeTxn = _FakeGeneralTxnService();
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<ApiService>.value(value: fakeApi),
+          ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+        ],
+        child: MaterialApp(
+          home: GeneralTransactionScreen(
+            apiService: fakeApi,
+            txnService: fakeTxn,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Initially Expense mode shows configured General Expense Category
+    expect(find.text('Custom Diesel Expense'), findsOneWidget);
+    expect(find.text('Coir Pith Scrap Income'), findsNothing);
+
+    // Switch to Income (Credit / Inflow)
+    await tester.tap(find.text('Income (Credit / Inflow)'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Coir Pith Scrap Income'), findsOneWidget);
+    expect(find.text('Inactive Income Opt'), findsNothing);
+
+    await tester.tap(find.text('Coir Pith Scrap Income'));
+    await tester.pumpAndSettle();
+    expect(find.text('Rent Receipt'), findsOneWidget);
   });
 }

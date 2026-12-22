@@ -2929,6 +2929,8 @@ class _TransactionDialogState extends State<TransactionDialog> {
   List<dynamic> _assets = [];
   List<dynamic> _products = [];
   List<Map<String, dynamic>> _accounts = [];
+  List<String> _generalExpenseCategories = [];
+  List<String> _generalIncomeCategories = [];
 
   // Optional party link for General Transactions
   String _partyType = 'none'; // none | employee | vendor | client | other_party
@@ -3325,6 +3327,30 @@ class _TransactionDialogState extends State<TransactionDialog> {
       final vehs = await _apiService.getVehicles();
       final asts = await _apiService.getFactoryAssets();
       final prods = await _apiService.getProducts();
+      List<String> genExp = [];
+      List<String> genInc = [];
+      try {
+        final expCfg = await _apiService.getAppConfigurations(
+          category: 'General Expense Category',
+          status: 'Active',
+        );
+        genExp = expCfg
+            .map((e) => (e['name'] ?? '').toString().trim())
+            .where((n) => n.isNotEmpty)
+            .toSet()
+            .toList();
+      } catch (_) {}
+      try {
+        final incCfg = await _apiService.getAppConfigurations(
+          category: 'General Income Category',
+          status: 'Active',
+        );
+        genInc = incCfg
+            .map((e) => (e['name'] ?? '').toString().trim())
+            .where((n) => n.isNotEmpty)
+            .toSet()
+            .toList();
+      } catch (_) {}
       if (mounted) {
         setState(() {
           _employees = emps;
@@ -3334,6 +3360,8 @@ class _TransactionDialogState extends State<TransactionDialog> {
           _vehicles = vehs;
           _assets = asts;
           _products = prods;
+          _generalExpenseCategories = genExp;
+          _generalIncomeCategories = genInc;
         });
       }
     } catch (e) {
@@ -3680,7 +3708,17 @@ class _TransactionDialogState extends State<TransactionDialog> {
         company.hasPermission('hr.advances', 'disburse')
     );
 
-    final rawCats = List<String>.from(_moduleCategories[_module] ?? ['Other']);
+    final rawCats = _module == 'General'
+        ? List<String>.from(
+            _type == 'Credit'
+                ? (_generalIncomeCategories.isNotEmpty
+                    ? _generalIncomeCategories
+                    : (_moduleCategories['General'] ?? ['Other']))
+                : (_generalExpenseCategories.isNotEmpty
+                    ? _generalExpenseCategories
+                    : (_moduleCategories['General'] ?? ['Other'])),
+          )
+        : List<String>.from(_moduleCategories[_module] ?? ['Other']);
     if (_module == 'HR & Payroll' && !canAdvance && widget.editTxn == null) {
       rawCats.remove('Advance');
     }
@@ -3746,7 +3784,17 @@ class _TransactionDialogState extends State<TransactionDialog> {
                 onChanged: (widget.editTxn != null && _module != 'General')
                     ? null
                     : (v) {
-                        setState(() => _type = v!);
+                        setState(() {
+                          _type = v!;
+                          if (_module == 'General' && widget.editTxn == null) {
+                            final nextList = _type == 'Credit'
+                                ? _generalIncomeCategories
+                                : _generalExpenseCategories;
+                            if (nextList.isNotEmpty && !nextList.contains(_category)) {
+                              _category = nextList.first;
+                            }
+                          }
+                        });
                         _updateProjectedBalance();
                       },
               ),

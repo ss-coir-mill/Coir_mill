@@ -97,8 +97,10 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
     super.dispose();
   }
 
-  Future<void> _loadInitialData() async {
-    setState(() => _isLoading = true);
+  Future<void> _loadInitialData({bool showLoader = true}) async {
+    if (showLoader) {
+      setState(() => _isLoading = true);
+    }
     try {
       // 1. Fetch Accounts with balances
       final accounts = await _txnService.getAccountsWithBalances();
@@ -140,7 +142,7 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
           addUnique(expFromConfig, name);
         } else if (rowCat == 'transaction category') {
           final subcat = (c['subcategory'] ?? '').toString().toLowerCase();
-          if (subcat.contains('income')) {
+          if (subcat.contains('income') || subcat.contains('credit')) {
             addUnique(legacyInc, name);
           } else {
             addUnique(legacyExp, name);
@@ -157,7 +159,7 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
           addUnique(incFromConfig, name);
         } else if (rowCat == 'transaction category') {
           final subcat = (c['subcategory'] ?? '').toString().toLowerCase();
-          if (subcat.contains('income')) {
+          if (subcat.contains('income') || subcat.contains('credit')) {
             addUnique(legacyInc, name);
           } else {
             addUnique(legacyExp, name);
@@ -172,7 +174,7 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
         if (name.isEmpty) continue;
         if (rowCat == 'transaction category') {
           final subcat = (c['subcategory'] ?? '').toString().toLowerCase();
-          if (subcat.contains('income')) {
+          if (subcat.contains('income') || subcat.contains('credit')) {
             addUnique(legacyInc, name);
           } else {
             addUnique(legacyExp, name);
@@ -916,7 +918,7 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
       onChanged: (val) {
         setState(() => _selectedCategory = val);
       },
-      onRefreshRequested: _loadInitialData,
+      onRefreshRequested: () => _loadInitialData(showLoader: false),
       validator: (val) {
         if (val == null || val.isEmpty) {
           return 'Please select a category';
