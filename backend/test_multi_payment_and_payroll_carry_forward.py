@@ -802,3 +802,87 @@ def test_job_work_type_and_entry_remarks_replication(mp_env):
     assert rep["job_works"][0]["remarks"] == jw_remark
     assert len(rep["salary_wages"]) == 1
     assert rep["salary_wages"][0]["remarks"] == jw_remark
+
+
+def test_orphaned_carried_forward_payroll_recovery_and_relink(mp_env):
+    """
+    Reproduces live DB case where an older payroll row was marked 'Carried Forward'
+    with balance=0.0 and missing metadata (target payroll deleted prior to reversible tracking).
+    Verifies next payroll creation recovers its unpaid balance once and links it cleanly.
+    """
+    import json
+
+    db = mp_env["db"]
+    headers = mp_env["headers"]
+
+    emp = models.Employee(
+        company_id=9711,
+        name="Durga Orphan Test",
+        wage_type="Daily",
+        wage_rate=400.0,
+        daily_working_hours=8.5,
+        is_active=True,
+    )
+    db.add(emp)
+    db.commit()
+    db.refresh(emp)
+
+    # Simulate orphaned Carried Forward payroll row (status='Carried Forward', balance=0.0, net_salary=235.5)
+    orphan_p = models.Payroll(
+        company_id=9711,
+        employee_id=emp.id,
+        from_date="2026-12-08",
+        to_date="2026-12-14",
+        create_date="2026-12-16",
+        wage_type="Daily",
+        wage_rate=400.0,
+        base_wage=400.0,
+        attendance_salary=235.5,
+        jobwork_salary=0.0,
+        gross_salary=235.5,
+        allowances=0.0,
+        deductions=0.0,
+        advance_received=0.0,
+        advance_deduction=0.0,
+        net_salary=235.5,
+        paid_amount=0.0,
+        balance=0.0,
+        status="Carried Forward",
+        permission_deduction=164.5,
+        calculation_breakdown=json.dumps({"previous_balance": 0.0}),
+    )
+    db.add(orphan_p)
+    db.commit()
+    db.refresh(orphan_p)
+
+    # Create next payroll with zero new attendance -> must still recover 235.5!
+    calc_res = client.post(
+        "/hr/payroll/calculate",
+        headers=headers,
+        json={
+            "from_date": "2026-12-15",
+            "to_date": "2026-12-21",
+            "employee_ids": [emp.id],
+        },
+    )
+    assert calc_res.status_code == 200, calc_res.text
+    rows = calc_res.json()
+    assert len(rows) == 1
+    p_next = rows[0]
+    bd_next = json.loads(p_next["calculation_breakdown"])
+    assert bd_next["previous_balance"] == pytest.approx(235.5)
+    assert p_next["net_salary"] >= 235.5
+
+    db.refresh(orphan_p)
+    orphan_bd = json.loads(orphan_p.calculation_breakdown)
+    assert orphan_p.status == "Carried Forward"
+    assert orphan_bd["carried_to_payroll_id"] == p_next["id"]
+    assert orphan_bd["carried_original_balance"] == pytest.approx(235.5)
+    assert orphan_bd["carried_original_status"] == "Unpaid"
+
+    # Deleting the new payroll cleanly restores the previously orphaned row to Unpaid with balance=235.5
+    del_res = client.delete(f"/hr/payroll/{p_next['id']}", headers=headers)
+    assert del_res.status_code == 200, del_res.text
+    db.refresh(orphan_p)
+    assert orphan_p.status == "Unpaid"
+    assert orphan_p.balance == pytest.approx(235.5)

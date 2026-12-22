@@ -221,22 +221,24 @@ def delete_hr_payroll_and_sync_ledger(
             if (sr.status or "").strip() == "Carried Forward":
                 meta = restorable_source_ids.get(sr.id, {})
                 orig_bal = round(float(meta.get("balance") or 0.0), 2)
-                orig_status = (meta.get("status") or "").strip() or (
-                    "Overpaid" if orig_bal < -0.01 else ("Partial" if float(sr.paid_amount or 0.0) > 0 else "Unpaid")
-                )
+                orig_status = (meta.get("status") or "").strip()
                 try:
                     s_bd = json.loads(sr.calculation_breakdown) if isinstance(sr.calculation_breakdown, str) else (sr.calculation_breakdown or {})
                     if isinstance(s_bd, dict):
                         if s_bd.get("carried_original_balance") is not None:
                             orig_bal = round(float(s_bd.get("carried_original_balance") or 0.0), 2)
-                        if s_bd.get("carried_original_status"):
-                            orig_status = str(s_bd.get("carried_original_status"))
+                        elif abs(orig_bal) <= 0.01:
+                            orig_bal = round(float(sr.net_salary or 0.0) - float(sr.paid_amount or 0.0), 2)
+                        if s_bd.get("carried_original_status") and str(s_bd.get("carried_original_status")).strip() != "Carried Forward":
+                            orig_status = str(s_bd.get("carried_original_status")).strip()
                         s_bd.pop("carried_to_payroll_id", None)
                         s_bd.pop("carried_original_balance", None)
                         s_bd.pop("carried_original_status", None)
                         sr.calculation_breakdown = json.dumps(s_bd)
                 except Exception:
                     pass
+                if not orig_status or orig_status == "Carried Forward":
+                    orig_status = "Overpaid" if orig_bal < -0.01 else ("Partial" if float(sr.paid_amount or 0.0) > 0 else "Unpaid")
                 sr.balance = orig_bal
                 sr.status = orig_status
 

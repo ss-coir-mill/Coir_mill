@@ -1257,6 +1257,11 @@ class _WagesTabState extends State<WagesTab> {
                                       'Info (already in daily pay): Perm ${p['permission_hours'] ?? 0}h (-${FormatService.currencySymbol}${p['permission_deduction'] ?? 0}) • Allowances: ${FormatService.currencySymbol}${otherAllow.toStringAsFixed(2)} • Adv Recovery: ${FormatService.currencySymbol}${advRec.toStringAsFixed(2)}',
                                       style: TextStyle(fontSize: 11, color: Colors.indigo.shade700),
                                     ),
+                                    if ((((p['previous_balance'] as num?) ?? 0).toDouble()).abs() > 0.01)
+                                      Text(
+                                        'Prev Balance Carried Forward: ${FormatService.currencySymbol}${((p['previous_balance'] as num?) ?? 0).toStringAsFixed(2)}',
+                                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.deepOrange.shade800),
+                                      ),
                                     if (missingDates.isNotEmpty)
                                       Text(
                                         'Missing Attendance (${missingDates.length}d): ${missingDates.join(', ')}',
@@ -5620,7 +5625,21 @@ class _PayslipScreenState extends State<PayslipScreen> {
                   ),
                   const SizedBox(height: 32),
 
-                  if (widget.payroll['status'] != 'Paid')
+                  if (widget.payroll['status'] == 'Carried Forward')
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Colors.amber.shade50,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.amber.shade300),
+                      ),
+                      child: Text(
+                        'This balance has been carried forward to a later payroll period. Record or view payment on the latest payroll.',
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Colors.amber.shade900),
+                      ),
+                    )
+                  else if (widget.payroll['status'] != 'Paid')
                     SizedBox(
                       width: double.infinity,
                       child: ElevatedButton(

@@ -1680,16 +1680,19 @@ def _build_company_payroll_previews(
             models.Payroll.company_id == company_id,
             models.Payroll.employee_id == emp.id,
             models.Payroll.to_date < from_date_str,
-            models.Payroll.status.in_(["Unpaid", "Partial", "Overpaid"]),
+            models.Payroll.status.in_(["Unpaid", "Partial", "Overpaid", "Carried Forward"]),
         ).order_by(models.Payroll.from_date.asc(), models.Payroll.id.asc()).all()
 
-        # Guard: exclude any payroll ID already referenced in another active payroll's carried_from_payrolls
+        # Guard: exclude any payroll ID already referenced by an existing live payroll's carried_from_payrolls / carried_to_payroll_id
         already_carried_ids: set[int] = set()
+        live_emp_payroll_ids: set[int] = set()
         all_emp_payrolls = db.query(models.Payroll.id, models.Payroll.calculation_breakdown).filter(
             models.Payroll.company_id == company_id,
             models.Payroll.employee_id == emp.id,
         ).all()
-        for _, raw_other_bd in all_emp_payrolls:
+        for other_pid, raw_other_bd in all_emp_payrolls:
+            if other_pid is not None:
+                live_emp_payroll_ids.add(int(other_pid))
             if not raw_other_bd:
                 continue
             try:
@@ -1705,14 +1708,40 @@ def _build_company_payroll_previews(
         for op in prev_candidates:
             if op.id in already_carried_ids:
                 continue
-            op_bal = round(float(op.balance or 0.0), 2)
+            op_status = (op.status or "Unpaid").strip()
+            if op_status == "Carried Forward":
+                op_bd = {}
+                if op.calculation_breakdown:
+                    try:
+                        dec_op = json.loads(op.calculation_breakdown) if isinstance(op.calculation_breakdown, str) else op.calculation_breakdown
+                        if isinstance(dec_op, dict):
+                            op_bd = dec_op
+                    except Exception:
+                        op_bd = {}
+                carried_to_id = op_bd.get("carried_to_payroll_id")
+                try:
+                    if carried_to_id is not None and int(carried_to_id) in live_emp_payroll_ids:
+                        continue
+                except (TypeError, ValueError):
+                    pass
+                # Orphaned Carried Forward row (target payroll no longer exists): recover its uncollected balance
+                if op_bd.get("carried_original_balance") is not None:
+                    op_bal = round(float(op_bd.get("carried_original_balance") or 0.0), 2)
+                else:
+                    op_bal = round(float(op.net_salary or 0.0) - float(op.paid_amount or 0.0), 2)
+                orig_st = (op_bd.get("carried_original_status") or "").strip()
+                if not orig_st or orig_st == "Carried Forward":
+                    orig_st = "Overpaid" if op_bal < -0.01 else ("Partial" if float(op.paid_amount or 0.0) > 0 else "Unpaid")
+            else:
+                op_bal = round(float(op.balance if op.balance is not None else (float(op.net_salary or 0.0) - float(op.paid_amount or 0.0))), 2)
+                orig_st = op_status
             if abs(op_bal) > 0.01:
                 carried_source_payrolls.append({
                     "id": op.id,
                     "from_date": op.from_date,
                     "to_date": op.to_date,
                     "balance": op_bal,
-                    "status": op.status or "Unpaid",
+                    "status": orig_st,
                 })
 
         prev_unpaid = round(sum(float(item["balance"]) for item in carried_source_payrolls), 2)
@@ -1900,26 +1929,38 @@ def calculate_payroll(
         db.add(payroll)
         db.flush()
 
-        # Carry forward old unpaid/overpaid payrolls cleanly once, preserving original metadata for reversible deletion
+        # Carry forward old unpaid/overpaid/orphaned payrolls cleanly once, preserving original metadata for reversible deletion
         carried_items = p.get("carried_from_payrolls") or []
-        carried_ids = [int(item["id"]) for item in carried_items if isinstance(item, dict) and item.get("id") is not None]
+        carried_items_by_id = {
+            int(item["id"]): item
+            for item in carried_items
+            if isinstance(item, dict) and item.get("id") is not None
+        }
+        carried_ids = list(carried_items_by_id.keys())
         if p.get("has_previous_arrears") and carried_ids:
             src_payrolls = db.query(models.Payroll).filter(
                 models.Payroll.company_id == company_id,
                 models.Payroll.employee_id == emp_id,
                 models.Payroll.id != payroll.id,
                 models.Payroll.id.in_(carried_ids),
-                models.Payroll.status.notin_(["Paid", "Carried Forward"]),
+                models.Payroll.status != "Paid",
             ).all()
             for sp in src_payrolls:
-                orig_bal = round(float(sp.balance or 0.0), 2)
-                orig_status = sp.status or ("Overpaid" if orig_bal < -0.01 else ("Partial" if float(sp.paid_amount or 0.0) > 0 else "Unpaid"))
+                meta_item = carried_items_by_id.get(sp.id, {})
                 try:
                     sp_bd = json.loads(sp.calculation_breakdown) if isinstance(sp.calculation_breakdown, str) else (sp.calculation_breakdown or {})
                     if not isinstance(sp_bd, dict):
                         sp_bd = {}
                 except Exception:
                     sp_bd = {}
+                if (sp.status or "").strip() == "Carried Forward":
+                    orig_bal = round(float(meta_item.get("balance") or sp_bd.get("carried_original_balance") or (float(sp.net_salary or 0.0) - float(sp.paid_amount or 0.0))), 2)
+                    orig_status = (meta_item.get("status") or sp_bd.get("carried_original_status") or "").strip()
+                    if not orig_status or orig_status == "Carried Forward":
+                        orig_status = "Overpaid" if orig_bal < -0.01 else ("Partial" if float(sp.paid_amount or 0.0) > 0 else "Unpaid")
+                else:
+                    orig_bal = round(float(sp.balance or 0.0), 2)
+                    orig_status = sp.status or ("Overpaid" if orig_bal < -0.01 else ("Partial" if float(sp.paid_amount or 0.0) > 0 else "Unpaid"))
                 sp_bd["carried_original_balance"] = orig_bal
                 sp_bd["carried_original_status"] = orig_status
                 sp_bd["carried_to_payroll_id"] = payroll.id
