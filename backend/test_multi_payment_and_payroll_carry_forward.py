@@ -710,3 +710,95 @@ def test_general_multi_split_and_intercompany_multi_source_transfer(mp_env):
     assert _acc_bal(db, cash_id) == pytest.approx(c_cash_pre - 1000.0)
     assert _acc_bal(db, bank1_id) == pytest.approx(c_bank1_pre - 2000.0)
     assert _acc_bal(db, target_bank_id) == pytest.approx(b_tgt_0 + 3000.0)
+
+
+def test_job_work_type_and_entry_remarks_replication(mp_env):
+    db = mp_env["db"]
+    headers = mp_env["headers"]
+
+    emp = models.Employee(
+        company_id=9711,
+        name="Velu JobWork",
+        wage_type="Daily",
+        wage_rate=400.0,
+        is_active=True,
+    )
+    db.add(emp)
+    db.commit()
+    db.refresh(emp)
+
+    # 1. Add Job Work Type with default multi-line remarks via /sync/insert
+    jt_res = client.post(
+        "/sync/insert",
+        headers=headers,
+        json={
+            "table": "job_types",
+            "values": {
+                "company_id": 9711,
+                "name": "Coir Baling",
+                "remarks": "35kg standard bundle\nCheck moisture",
+            },
+        },
+    )
+    assert jt_res.status_code == 200, jt_res.text
+
+    jt_q = client.post(
+        "/sync/query",
+        headers=headers,
+        json={"table": "job_types", "where": "name = ?", "where_args": ["Coir Baling"]},
+    )
+    assert jt_q.status_code == 200, jt_q.text
+    jt_rows = jt_q.json()
+    assert len(jt_rows) == 1
+    assert jt_rows[0]["remarks"] == "35kg standard bundle\nCheck moisture"
+
+    # 2. Insert Job Work Entry and linked split WageRecord carrying remarks
+    jw_remark = "35kg standard bundle\nShift A urgent"
+    jw_res = client.post(
+        "/sync/insert",
+        headers=headers,
+        json={
+            "table": "job_work_entries",
+            "values": {
+                "company_id": 9711,
+                "job_type": "Coir Baling",
+                "price_per_unit": 25.0,
+                "quantity": 10.0,
+                "total_amount": 250.0,
+                "date": "2026-10-15",
+                "employee_ids": str(emp.id),
+                "employee_names": emp.name,
+                "share_per_employee": 250.0,
+                "remarks": jw_remark,
+            },
+        },
+    )
+    assert jw_res.status_code == 200, jw_res.text
+
+    wr_res = client.post(
+        "/sync/insert",
+        headers=headers,
+        json={
+            "table": "wage_records",
+            "values": {
+                "company_id": 9711,
+                "employee_id": emp.id,
+                "date": "2026-10-15",
+                "description": "Job Work: Coir Baling (10.0 units @ 25.0)",
+                "amount": 250.0,
+                "is_paid": 0,
+                "payroll_id": 0,
+                "remarks": jw_remark,
+            },
+        },
+    )
+    assert wr_res.status_code == 200, wr_res.text
+
+    # 3. Verify remarks replicate into Employee Report (both job_works and salary_wages)
+    rep_res = client.get(f"/hr/employees/{emp.id}/report", headers=headers)
+    assert rep_res.status_code == 200, rep_res.text
+    rep = rep_res.json()
+    assert len(rep["job_works"]) == 1
+    assert rep["job_works"][0]["remarks"] == jw_remark
+    assert len(rep["salary_wages"]) == 1
+    assert rep["salary_wages"][0]["remarks"] == jw_remark

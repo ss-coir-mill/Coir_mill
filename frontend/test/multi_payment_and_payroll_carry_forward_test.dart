@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:frontend/providers/company_provider.dart';
+import 'package:frontend/screens/hr_screen.dart';
 import 'package:frontend/services/api_service.dart';
 import 'package:frontend/services/calculation_service.dart';
 import 'package:frontend/widgets/employee_advance_dialog.dart';
@@ -323,6 +324,58 @@ void main() {
       expect(splits!.length, 2);
       expect(splits[0]['amount'], 2000.0);
       expect(splits[1]['amount'], 3000.0);
+    });
+
+    testWidgets('JobWorkAddDialog pre-fills Remark from Job Work Type and saves edited remarks', (tester) async {
+      Map<String, dynamic>? savedPayload;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: JobWorkAddDialog(
+              jobTypes: const [
+                {'id': 1, 'name': 'Coir Baling', 'remarks': 'Standard 35kg bundle'},
+                {'id': 2, 'name': 'Fiber Sorting', 'remarks': 'Check clean grade'},
+              ],
+              employees: const [
+                {'id': 10, 'name': 'Senthil', 'designation': 'Operator'},
+              ],
+              onSave: (payload) async {
+                savedPayload = payload;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Default selected job type auto-fills remark
+      final remField = tester.widget<TextFormField>(find.byKey(const Key('jw_remarks_field')));
+      expect(remField.controller?.text, 'Standard 35kg bundle');
+
+      // Switch Job Work Type before manual edit -> remark updates automatically
+      await tester.tap(find.byKey(const Key('jw_type_dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Fiber Sorting').last);
+      await tester.pumpAndSettle();
+      expect(remField.controller?.text, 'Check clean grade');
+
+      // Enter custom remark, price, qty, and select employee
+      await tester.enterText(find.byKey(const Key('jw_remarks_field')), 'Check clean grade\nEvening batch');
+      await tester.enterText(find.byKey(const Key('jw_price_field')), '30');
+      await tester.enterText(find.byKey(const Key('jw_qty_field')), '5');
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('Senthil'));
+      await tester.tap(find.text('Senthil'));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byKey(const Key('jw_save_btn')));
+      await tester.tap(find.byKey(const Key('jw_save_btn')));
+      await tester.pumpAndSettle();
+
+      expect(savedPayload, isNotNull);
+      expect(savedPayload!['jobType'], 'Fiber Sorting');
+      expect(savedPayload!['remarks'], 'Check clean grade\nEvening batch');
     });
   });
 }

@@ -310,13 +310,14 @@ class _EmployeeReportTabState extends State<EmployeeReportTab> {
               pw.TableHelper.fromTextArray(
                 headerStyle: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold),
                 cellStyle: const pw.TextStyle(fontSize: 8.5),
-                headers: const ['Date', 'Job Work Type', 'Qty x Rate', 'Workers', 'Employee Share'],
+                headers: const ['Date', 'Job Work Type', 'Qty x Rate', 'Workers', 'Remark', 'Employee Share'],
                 data: jobWorks
                     .map((j) => [
                           '${j['date'] ?? ''}',
                           '${j['job_type'] ?? ''}',
                           '${_numVal(j['quantity']).toStringAsFixed(1)} x ${_numVal(j['price_per_unit']).toStringAsFixed(2)}',
                           '${_intVal(j['worker_count'])}',
+                          (j['remarks'] ?? '').toString().trim(),
                           _pdfRs(j['share_per_employee']),
                         ])
                     .toList(),
@@ -757,8 +758,15 @@ class _EmployeeReportTabState extends State<EmployeeReportTab> {
                             return ListTile(
                               dense: true,
                               title: Text('${jw['job_type']}  •  ${jw['date']}', style: const TextStyle(fontWeight: FontWeight.w600)),
-                              subtitle: Text(
-                                'Qty: ${_numVal(jw['quantity']).toStringAsFixed(1)} @ ${_rs(jw['price_per_unit'])} • Split among ${_intVal(jw['worker_count'])} worker(s)',
+                              subtitle: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    'Qty: ${_numVal(jw['quantity']).toStringAsFixed(1)} @ ${_rs(jw['price_per_unit'])} • Split among ${_intVal(jw['worker_count'])} worker(s)',
+                                  ),
+                                  RemarkDisplayWidget(remarks: jw['remarks'], dense: true),
+                                ],
                               ),
                               trailing: Text(
                                 _rs(jw['share_per_employee']),

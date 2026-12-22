@@ -8,6 +8,7 @@ import '../services/api_service.dart';
 import '../services/sync_service.dart';
 import '../widgets/appearance_format_settings_sections.dart';
 import '../widgets/custom_scaffold.dart';
+import '../widgets/remark_display.dart';
 import 'package:image_picker/image_picker.dart';
 import '../providers/company_provider.dart';
 import '../services/database_helper.dart';
@@ -2592,6 +2593,9 @@ class _JobTypesTabState extends State<JobTypesTab> {
   Future<String?> _showAddEditDialog([Map<String, dynamic>? type]) async {
     final isEdit = type != null;
     final nameCtrl = TextEditingController(text: isEdit ? type['name'] : '');
+    final remarksCtrl = TextEditingController(
+      text: isEdit ? (type['remarks'] ?? '').toString() : '',
+    );
     String? dialogError;
     bool isSaving = false;
 
@@ -2601,44 +2605,58 @@ class _JobTypesTabState extends State<JobTypesTab> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
           title: Text(isEdit ? "Edit Job Work Type" : "Add Job Work Type"),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (dialogError != null) ...[
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(10),
-                  margin: const EdgeInsets.only(bottom: 12),
-                  decoration: BoxDecoration(
-                    color: Colors.red.shade50,
-                    border: Border.all(color: Colors.red.shade300),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.error_outline, color: Colors.red, size: 20),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          dialogError!,
-                          style: const TextStyle(color: Colors.red, fontSize: 13),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (dialogError != null) ...[
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    margin: const EdgeInsets.only(bottom: 12),
+                    decoration: BoxDecoration(
+                      color: Colors.red.shade50,
+                      border: Border.all(color: Colors.red.shade300),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.error_outline, color: Colors.red, size: 20),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            dialogError!,
+                            style: const TextStyle(color: Colors.red, fontSize: 13),
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
+                  ),
+                ],
+                TextField(
+                  controller: nameCtrl,
+                  autofocus: true,
+                  enabled: !isSaving,
+                  decoration: const InputDecoration(
+                    labelText: "Job Work Type Name",
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  key: const Key('job_type_remarks_field'),
+                  controller: remarksCtrl,
+                  enabled: !isSaving,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: "Remark (Optional)",
+                    hintText: "Add remark(s) — one per line for multiple remarks",
+                    border: OutlineInputBorder(),
                   ),
                 ),
               ],
-              TextField(
-                controller: nameCtrl,
-                autofocus: true,
-                enabled: !isSaving,
-                decoration: const InputDecoration(
-                  labelText: "Job Work Type Name",
-                  border: OutlineInputBorder(),
-                ),
-              ),
-            ],
+            ),
           ),
           actions: [
             TextButton(
@@ -2648,6 +2666,7 @@ class _JobTypesTabState extends State<JobTypesTab> {
             ElevatedButton(
               onPressed: isSaving ? null : () async {
                 final name = nameCtrl.text.trim();
+                final remarks = remarksCtrl.text.trim();
                 if (name.isEmpty) {
                   setDialogState(() => dialogError = 'Name cannot be empty.');
                   return;
@@ -2659,9 +2678,9 @@ class _JobTypesTabState extends State<JobTypesTab> {
                 final api = Provider.of<ApiService>(context, listen: false);
                 try {
                   if (isEdit) {
-                    await api.updateJobType(type['id'], {'name': name});
+                    await api.updateJobType(type['id'], {'name': name, 'remarks': remarks});
                   } else {
-                    await api.addJobType({'name': name});
+                    await api.addJobType({'name': name, 'remarks': remarks});
                   }
                   if (ctx.mounted) Navigator.pop(ctx, name);
                 } catch (e) {
@@ -2777,6 +2796,9 @@ class _JobTypesTabState extends State<JobTypesTab> {
                     return ListTile(
                       leading: const Icon(Icons.work),
                       title: Text(t['name']),
+                      subtitle: (t['remarks'] ?? '').toString().trim().isNotEmpty
+                          ? RemarkDisplayWidget(remarks: t['remarks'], dense: true)
+                          : null,
                       trailing: canManage
                           ? Row(
                               mainAxisSize: MainAxisSize.min,

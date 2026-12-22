@@ -810,6 +810,7 @@ def get_employee_full_report(
             "worker_count": worker_cnt,
             "share_per_employee": share_amt,
             "employee_names": jw.employee_names or "",
+            "remarks": (getattr(jw, "remarks", None) or "").strip() or None,
         })
     job_works.sort(key=lambda r: (r["date"], r["id"]), reverse=True)
 
@@ -1551,7 +1552,7 @@ def _ensure_payroll_payment_columns(db: Session):
         if "payment_date" not in cols:
             db.execute(text("ALTER TABLE payrolls ADD COLUMN payment_date VARCHAR(255)"))
             db.commit()
-        for tbl_name in ("payrolls", "wage_records", "transactions"):
+        for tbl_name in ("payrolls", "wage_records", "transactions", "job_types", "job_work_entries"):
             if tbl_name in tables:
                 tcols = {c["name"] for c in insp.get_columns(tbl_name)}
                 if "remarks" not in tcols:

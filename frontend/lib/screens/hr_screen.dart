@@ -3852,6 +3852,7 @@ class _JobWorkTabState extends State<JobWorkTab> {
               selectedEmployees: List<Map<String, dynamic>>.from(
                 payload['selectedEmployees'] as List,
               ),
+              remarks: payload['remarks'] as String?,
             );
             if (mounted) {
               ScaffoldMessenger.of(context).showSnackBar(
@@ -4098,6 +4099,7 @@ class _JobWorkTabState extends State<JobWorkTab> {
                               'Equal Split: ${FormatService.currencySymbol}${share.toStringAsFixed(2)} each',
                               style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.green.shade700),
                             ),
+                            RemarkDisplayWidget(remarks: item['remarks'], dense: true),
                           ],
                         ),
                       ),
@@ -5785,9 +5787,21 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
   final TextEditingController _qtyCtrl = TextEditingController(text: '1');
   late DateTime _selectedDate;
   late TextEditingController _dateCtrl;
+  final TextEditingController _remarksCtrl = TextEditingController();
+  bool _remarksManuallyEdited = false;
   final TextEditingController _empSearchCtrl = TextEditingController();
   final ScrollController _empScrollCtrl = ScrollController();
   final List<Map<String, dynamic>> _selectedEmployees = [];
+
+  void _syncRemarksFromSelectedJobType({bool force = false}) {
+    if (!force && _remarksManuallyEdited) return;
+    final match = _jobTypes.cast<Map<String, dynamic>?>().firstWhere(
+          (jt) => (jt?['name']?.toString().trim() ?? '') == _selectedJobType.trim(),
+          orElse: () => null,
+        );
+    final typeRemark = (match?['remarks'] ?? '').toString().trim();
+    _remarksCtrl.text = typeRemark;
+  }
 
   @override
   void initState() {
@@ -5800,6 +5814,7 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
     _dateCtrl = TextEditingController(
       text: FormatService.formatDate(_selectedDate),
     );
+    _syncRemarksFromSelectedJobType(force: true);
   }
 
   Future<void> _openJobWorkTypesSettingsPage() async {
@@ -5842,6 +5857,7 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
       } else if (!_jobTypes.any((jt) => (jt['name'] ?? '').toString() == _selectedJobType)) {
         _selectedJobType = _jobTypes.isNotEmpty ? (_jobTypes.first['name'] ?? '').toString() : '';
       }
+      _syncRemarksFromSelectedJobType();
     });
   }
 
@@ -5850,6 +5866,7 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
     _priceCtrl.dispose();
     _qtyCtrl.dispose();
     _dateCtrl.dispose();
+    _remarksCtrl.dispose();
     _empSearchCtrl.dispose();
     _empScrollCtrl.dispose();
     super.dispose();
@@ -5963,7 +5980,10 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
                           if (v == _addJobWorkTypeValue) {
                             await _openJobWorkTypesSettingsPage();
                           } else if (v != null) {
-                            setState(() => _selectedJobType = v);
+                            setState(() {
+                              _selectedJobType = v;
+                              _syncRemarksFromSelectedJobType();
+                            });
                           }
                         },
                         decoration: const InputDecoration(
@@ -6047,6 +6067,19 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
                       ),
                     ),
                   ),
+                ),
+                const SizedBox(height: 10),
+                TextFormField(
+                  key: const Key('jw_remarks_field'),
+                  controller: _remarksCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Remark (Optional)',
+                    hintText: 'Add remark(s) — one per line for multiple remarks',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                  maxLines: 2,
+                  onChanged: (_) => _remarksManuallyEdited = true,
                 ),
                 const SizedBox(height: 12),
                 Container(
@@ -6366,6 +6399,7 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
               'selectedEmployees': List<Map<String, dynamic>>.from(
                 _selectedEmployees,
               ),
+              'remarks': _remarksCtrl.text.trim(),
             });
           },
           child: const Text('Save Job Work'),

@@ -774,6 +774,7 @@ class JobType(Base):
     company_id = Column(Integer, ForeignKey('companies.id'))
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(255))
+    remarks = Column(Text, nullable=True)
 
 class JobWorkEntrie(Base):
     __tablename__ = 'job_work_entries'
@@ -787,6 +788,7 @@ class JobWorkEntrie(Base):
     employee_ids = Column(String(255))
     employee_names = Column(String(255))
     share_per_employee = Column(Float)
+    remarks = Column(Text, nullable=True)
 
 class GstCustomer(Base):
     __tablename__ = 'gst_customers'

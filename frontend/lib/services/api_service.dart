@@ -6705,12 +6705,14 @@ class ApiService {
     required double quantity,
     required String date,
     required List<Map<String, dynamic>> selectedEmployees,
+    String? remarks,
   }) async {
     final db = await _db.database;
     final compId = await _getCompanyId();
     final double totalAmount = pricePerUnit * quantity;
     final int empCount = selectedEmployees.length;
     final double sharePerEmployee = empCount > 0 ? totalAmount / empCount : 0.0;
+    final String cleanedRemarks = (remarks ?? '').trim();
 
     final String empIdsStr = selectedEmployees.map((e) => e['id'].toString()).join(',');
     final String empNamesStr = selectedEmployees.map((e) => e['name'].toString()).join(', ');
@@ -6726,6 +6728,7 @@ class ApiService {
         'employee_ids': empIdsStr,
         'employee_names': empNamesStr,
         'share_per_employee': sharePerEmployee,
+        if (cleanedRemarks.isNotEmpty) 'remarks': cleanedRemarks,
       });
 
       // Split price equally and add to wage_records for each employee
@@ -6738,6 +6741,7 @@ class ApiService {
           'amount': sharePerEmployee,
           'is_paid': 0,
           'payroll_id': 0,
+          if (cleanedRemarks.isNotEmpty) 'remarks': cleanedRemarks,
         });
       }
     });
