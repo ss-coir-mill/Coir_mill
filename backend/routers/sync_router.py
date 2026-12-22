@@ -21,6 +21,7 @@ SYNC_TABLES = [
     'unit_configs',
     'clients',
     'vendors',
+    'other_parties',
     'products',
     'ratio_configs',
     'employees',

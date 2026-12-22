@@ -22,7 +22,7 @@ class SalesTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 3,
+      length: 2,
       child: Column(
         children: [
           Container(
@@ -33,13 +33,12 @@ class SalesTab extends StatelessWidget {
               tabs: [
                 Tab(text: 'Sales Order', icon: Icon(Icons.point_of_sale)),
                 Tab(text: 'Sales Invoices', icon: Icon(Icons.receipt)),
-                Tab(text: 'Clients', icon: Icon(Icons.people)),
               ],
             ),
           ),
           const Expanded(
             child: TabBarView(
-              children: [SalesListTab(), InvoicesTab(), ClientsTab()],
+              children: [SalesListTab(), InvoicesTab()],
             ),
           ),
         ],
@@ -2063,350 +2062,15 @@ class _ClientsTabState extends State<ClientsTab> {
     );
   }
 
-  void _showAddEditDialog([dynamic client]) {
-    final isEdit = client != null;
-    final nameCtrl = TextEditingController(
-      text: isEdit ? client['company_name'] : '',
+  Future<void> _showAddEditDialog([dynamic client]) async {
+    final res = await showQuickClientFormDialog(
+      context,
+      client: client,
+      initialCustomerGroups: _customerGroups,
     );
-    final contactCtrl = TextEditingController(
-      text: isEdit ? client['contact_person'] : '',
-    );
-    final phoneCtrl = TextEditingController(
-      text: isEdit ? client['phone'] : '',
-    );
-    final addressCtrl = TextEditingController(
-      text: isEdit ? client['address'] : '',
-    );
-    final gstinCtrl = TextEditingController(
-      text: isEdit ? client['gstin'] : '',
-    );
-    final stateCtrl = TextEditingController(
-      text: isEdit ? client['state'] : '',
-    );
-    String selectedGroup = (isEdit && client['customer_group'] != null && _customerGroups.contains(client['customer_group']))
-        ? client['customer_group']
-        : 'None';
-
-    List<Map<String, String>> banks = [];
-    List<Map<String, String>> upis = [];
-
-    if (isEdit) {
-      try {
-        if (client['bank_accounts'] != null) {
-          banks = List<Map<String, String>>.from(
-            jsonDecode(
-              client['bank_accounts'],
-            ).map((x) => Map<String, String>.from(x)),
-          );
-        }
-        if (client['upi_ids'] != null) {
-          upis = List<Map<String, String>>.from(
-            jsonDecode(
-              client['upi_ids'],
-            ).map((x) => Map<String, String>.from(x)),
-          );
-        }
-      } catch (_) {}
+    if (res != null && mounted) {
+      await _loadClients();
     }
-
-    showDialog(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: Text(isEdit ? "Edit Client" : "Add Client"),
-          content: SizedBox(
-            width: double.maxFinite,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextField(
-                    controller: nameCtrl,
-                    decoration: const InputDecoration(
-                      labelText: "Company Name",
-                    ),
-                  ),
-                  TextField(
-                    controller: contactCtrl,
-                    decoration: const InputDecoration(
-                      labelText: "Contact Person",
-                    ),
-                  ),
-                  TextField(
-                    controller: phoneCtrl,
-                    decoration: const InputDecoration(labelText: "Phone"),
-                  ),
-                  TextField(
-                    controller: addressCtrl,
-                    decoration: const InputDecoration(labelText: "Address"),
-                  ),
-                  TextField(
-                    controller: gstinCtrl,
-                    decoration: const InputDecoration(labelText: "GSTIN"),
-                  ),
-                  TextField(
-                    controller: stateCtrl,
-                    decoration: const InputDecoration(labelText: "State"),
-                  ),
-                  const SizedBox(height: 12),
-                  ContextualLookupDropdown(
-                    value: selectedGroup,
-                    labelText: "Customer Group",
-                    items: _customerGroups,
-                    lookupCategory: "Customer Group",
-                    onRefreshRequested: () async {
-                      final groupConfigs = await Provider.of<ApiService>(context, listen: false)
-                          .getAppConfigurations(category: 'Customer Group', status: 'Active');
-                      final fresh = groupConfigs.map((c) => c['name']?.toString() ?? '').where((n) => n.isNotEmpty).toList();
-                      if (fresh.isNotEmpty) {
-                        setDialogState(() {
-                          _customerGroups = fresh;
-                        });
-                      }
-                    },
-                    onChanged: (v) {
-                      if (v != null) {
-                        setDialogState(() {
-                          if (!_customerGroups.contains(v)) _customerGroups.add(v);
-                          selectedGroup = v;
-                        });
-                      }
-                    },
-                  ),
-                  const Divider(),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text(
-                        "Bank Details",
-                        style: TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.add_circle, color: Colors.blue),
-                        onPressed: () {
-                          setDialogState(() {
-                            banks.add({
-                              "ac_no": "",
-                              "ifsc": "",
-                              "bank_name": "",
-                              "ac_type": "Savings",
-                              "bank_address": "",
-                            });
-                          });
-                        },
-                      ),
-                    ],
-                  ),
-                  ...banks.asMap().entries.map((entry) {
-                    int i = entry.key;
-                    var b = entry.value;
-                    return Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(8.0),
-                        child: Column(
-                          children: [
-                            Row(
-                              children: [
-                                Expanded(child: Text("Account #${i + 1}")),
-                                IconButton(
-                                  icon: const Icon(
-                                    Icons.remove_circle,
-                                    color: Colors.red,
-                                  ),
-                                  onPressed: () =>
-                                      setDialogState(() => banks.removeAt(i)),
-                                ),
-                              ],
-                            ),
-                            TextField(
-                              onChanged: (v) => b['bank_name'] = v,
-                              decoration: const InputDecoration(
-                                labelText: "Bank Name",
-                              ),
-                              controller: TextEditingController(
-                                text: b['bank_name'],
-                              ),
-                            ),
-                            TextField(
-                              onChanged: (v) => b['ac_no'] = v,
-                              decoration: const InputDecoration(
-                                labelText: "A/C Number",
-                              ),
-                              controller: TextEditingController(
-                                text: b['ac_no'],
-                              ),
-                            ),
-                            TextField(
-                              onChanged: (v) => b['ifsc'] = v,
-                              decoration: const InputDecoration(
-                                labelText: "IFSC",
-                              ),
-                              controller: TextEditingController(
-                                text: b['ifsc'],
-                              ),
-                            ),
-                            DropdownButtonFormField<String>(
-                              value: ['Savings', 'Current'].contains(b['ac_type']) ? b['ac_type'] : 'Savings',
-                              decoration: const InputDecoration(
-                                labelText: "A/C Type",
-                              ),
-                              items: const [
-                                DropdownMenuItem(value: 'Savings', child: Text('Savings')),
-                                DropdownMenuItem(value: 'Current', child: Text('Current')),
-                              ],
-                              onChanged: (v) {
-                                setDialogState(() {
-                                  b['ac_type'] = v ?? 'Savings';
-                                });
-                              },
-                            ),
-                            TextField(
-                              onChanged: (v) => b['bank_address'] = v,
-                              decoration: const InputDecoration(
-                                labelText: "Bank Address",
-                              ),
-                              controller: TextEditingController(
-                                text: b['bank_address'],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  }),
-                  const Divider(),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text(
-                        "UPI Details",
-                        style: TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                      IconButton(
-                        icon: const Icon(
-                          Icons.add_circle,
-                          color: Colors.deepPurple,
-                        ),
-                        onPressed: () {
-                          setDialogState(() {
-                            upis.add({"label": "Primary", "upi_id": ""});
-                          });
-                        },
-                      ),
-                    ],
-                  ),
-                  ...upis.asMap().entries.map((entry) {
-                    int i = entry.key;
-                    var u = entry.value;
-                    return Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            onChanged: (v) => u['label'] = v,
-                            decoration: const InputDecoration(
-                              labelText: "Label",
-                            ),
-                            controller: TextEditingController(text: u['label']),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          flex: 2,
-                          child: TextField(
-                            onChanged: (v) => u['upi_id'] = v,
-                            decoration: const InputDecoration(
-                              labelText: "UPI ID",
-                            ),
-                            controller: TextEditingController(
-                              text: u['upi_id'],
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                          icon: const Icon(
-                            Icons.remove_circle,
-                            color: Colors.red,
-                          ),
-                          onPressed: () =>
-                              setDialogState(() => upis.removeAt(i)),
-                        ),
-                      ],
-                    );
-                  }),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text("Cancel"),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                final trimmedName = nameCtrl.text.trim();
-                if (trimmedName.isEmpty) {
-                  ScaffoldMessenger.of(this.context).showSnackBar(
-                    const SnackBar(
-                      content: Text("Please enter Company / Client Name"),
-                      backgroundColor: Colors.orange,
-                    ),
-                  );
-                  return;
-                }
-                final api = Provider.of<ApiService>(this.context, listen: false);
-                final messenger = ScaffoldMessenger.of(this.context);
-                Navigator.pop(context);
-                if (mounted) setState(() => _isLoading = true);
-                final Map<String, dynamic> data = {
-                  'company_name': trimmedName,
-                  'contact_person': contactCtrl.text.trim(),
-                  'phone': phoneCtrl.text.trim(),
-                  'address': addressCtrl.text.trim(),
-                  'gstin': gstinCtrl.text.trim(),
-                  'state': stateCtrl.text.trim(),
-                  'customer_group': selectedGroup == 'None' ? null : selectedGroup,
-                  'bank_accounts': jsonEncode(banks),
-                  'upi_ids': jsonEncode(upis),
-                };
-                try {
-                  if (isEdit) {
-                    final cid = client['id'] is int
-                        ? client['id'] as int
-                        : int.parse(client['id'].toString());
-                    await api.updateClient(cid, data);
-                  } else {
-                    await api.addClient(data);
-                  }
-                  await _loadClients();
-                  if (mounted) {
-                    messenger.showSnackBar(
-                      SnackBar(
-                        content: Text(isEdit ? 'Client updated successfully' : 'Client added successfully'),
-                        backgroundColor: Colors.green,
-                      ),
-                    );
-                  }
-                } catch (e) {
-                  if (mounted) {
-                    final errText = e.toString().replaceAll('Exception:', '').trim();
-                    messenger.showSnackBar(
-                      SnackBar(
-                        backgroundColor: Colors.red.shade700,
-                        content: Text('Error saving client: $errText'),
-                      ),
-                    );
-                  }
-                } finally {
-                  if (mounted) setState(() => _isLoading = false);
-                }
-              },
-              child: Text(isEdit ? "Update" : "Add"),
-            ),
-          ],
-        ),
-      ),
-    );
   }
 
   Future<void> _deleteClient(int id) async {
@@ -2740,6 +2404,7 @@ class SalesOrderDialog extends StatefulWidget {
 
 class _SalesOrderDialogState extends State<SalesOrderDialog> {
   int? _selectedClientId;
+  late List<dynamic> _clientsList;
   late DateTime _selectedDate;
   late final TextEditingController _notesCtrl;
   late final TextEditingController _remarksCtrl;
@@ -2804,9 +2469,10 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
       }).catchError((_) {});
     } catch (_) {}
     final inv = widget.invoice;
+    _clientsList = List<dynamic>.from(widget.clients);
     _selectedClientId = _isEdit
         ? inv!['client_id'] as int?
-        : (widget.clients.isNotEmpty ? widget.clients.first['id'] as int? : null);
+        : (_clientsList.isNotEmpty ? _clientsList.first['id'] as int? : null);
     _notesCtrl = TextEditingController(
       text: _isEdit ? (inv!['additional_notes']?.toString() ?? '') : '',
     );
@@ -3233,14 +2899,14 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
     );
 
     final clientItems = () {
-      final list = List<dynamic>.from(widget.clients);
-      if (_selectedClientId != null && !list.any((c) => c['id'] == _selectedClientId)) {
-        _selectedClientId = list.isNotEmpty ? list.first['id'] as int? : null;
+      final list = List<dynamic>.from(_clientsList);
+      if (_selectedClientId != null && !list.any((c) => _toIntVal(c['id']) == _selectedClientId)) {
+        _selectedClientId = list.isNotEmpty ? _toIntVal(list.first['id']) : null;
       }
       return list
           .map(
             (c) => DropdownMenuItem<int>(
-              value: c['id'] as int,
+              value: _toIntVal(c['id']),
               child: Text(c['company_name']?.toString() ?? 'Client #${c['id']}'),
             ),
           )
@@ -3255,14 +2921,44 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              DropdownButtonFormField<int>(
-                value: _selectedClientId,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: "Client"),
-                items: clientItems,
-                onChanged: _isSaving
-                    ? null
-                    : (v) => setState(() => _selectedClientId = v),
+              Row(
+                children: [
+                  Expanded(
+                    child: DropdownButtonFormField<int>(
+                      value: _selectedClientId,
+                      isExpanded: true,
+                      decoration: const InputDecoration(labelText: "Client"),
+                      items: clientItems,
+                      onChanged: _isSaving
+                          ? null
+                          : (v) => setState(() => _selectedClientId = v),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  OutlinedButton.icon(
+                    key: const Key('sales_add_client_shortcut'),
+                    onPressed: _isSaving
+                        ? null
+                        : () async {
+                            final created = await showQuickClientFormDialog(context);
+                            if (created != null && mounted) {
+                              final newId = _toIntVal(created['id']);
+                              setState(() {
+                                if (newId != null &&
+                                    !_clientsList.any((c) => _toIntVal(c['id']) == newId)) {
+                                  _clientsList.insert(0, created);
+                                }
+                                if (newId != null) _selectedClientId = newId;
+                              });
+                            }
+                          },
+                    icon: const Icon(Icons.person_add_alt_1_outlined, size: 18),
+                    label: const Text('Add Client'),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                    ),
+                  ),
+                ],
               ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
@@ -3711,4 +3407,305 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
       ],
     );
   }
+}
+
+/// Shared Add/Edit Client dialog reused by Party Management (ClientsTab) and
+/// quick "Add Client" shortcuts in Sales Orders & GST Invoices.
+Future<Map<String, dynamic>?> showQuickClientFormDialog(
+  BuildContext context, {
+  dynamic client,
+  List<String>? initialCustomerGroups,
+}) async {
+  final isEdit = client != null;
+  final nameCtrl = TextEditingController(text: isEdit ? (client['company_name'] ?? '').toString() : '');
+  final contactCtrl = TextEditingController(text: isEdit ? (client['contact_person'] ?? '').toString() : '');
+  final phoneCtrl = TextEditingController(text: isEdit ? (client['phone'] ?? '').toString() : '');
+  final addressCtrl = TextEditingController(text: isEdit ? (client['address'] ?? '').toString() : '');
+  final gstinCtrl = TextEditingController(text: isEdit ? (client['gstin'] ?? '').toString() : '');
+  final stateCtrl = TextEditingController(text: isEdit ? (client['state'] ?? '').toString() : '');
+
+  final api = Provider.of<ApiService>(context, listen: false);
+  List<String> customerGroups = List<String>.from(initialCustomerGroups ?? const ['None']);
+  if (!customerGroups.contains('None')) customerGroups.insert(0, 'None');
+  if (initialCustomerGroups == null || initialCustomerGroups.length <= 1) {
+    try {
+      final groupConfigs = await api.getAppConfigurations(category: 'Customer Group', status: 'Active');
+      for (final c in groupConfigs) {
+        final n = c['name']?.toString() ?? '';
+        if (n.isNotEmpty && !customerGroups.contains(n)) customerGroups.add(n);
+      }
+    } catch (_) {}
+  }
+
+  String selectedGroup = (isEdit && client['customer_group'] != null && customerGroups.contains(client['customer_group']))
+      ? client['customer_group'].toString()
+      : 'None';
+
+  List<Map<String, String>> banks = [];
+  List<Map<String, String>> upis = [];
+  if (isEdit) {
+    try {
+      if (client['bank_accounts'] != null) {
+        banks = List<Map<String, String>>.from(
+          jsonDecode(client['bank_accounts']).map((x) => Map<String, String>.from(x)),
+        );
+      }
+      if (client['upi_ids'] != null) {
+        upis = List<Map<String, String>>.from(
+          jsonDecode(client['upi_ids']).map((x) => Map<String, String>.from(x)),
+        );
+      }
+    } catch (_) {}
+  }
+
+  if (!context.mounted) {
+    nameCtrl.dispose();
+    contactCtrl.dispose();
+    phoneCtrl.dispose();
+    addressCtrl.dispose();
+    gstinCtrl.dispose();
+    stateCtrl.dispose();
+    return null;
+  }
+
+  final result = await showDialog<Map<String, dynamic>?>(
+    context: context,
+    builder: (dialogCtx) => StatefulBuilder(
+      builder: (dialogCtx, setDialogState) => AlertDialog(
+        title: Text(isEdit ? 'Edit Client' : 'Add Client'),
+        content: SizedBox(
+          width: 460,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  key: const Key('client_form_name_field'),
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(labelText: 'Company / Client Name *'),
+                ),
+                TextField(
+                  controller: contactCtrl,
+                  decoration: const InputDecoration(labelText: 'Contact Person'),
+                ),
+                TextField(
+                  controller: phoneCtrl,
+                  decoration: const InputDecoration(labelText: 'Phone'),
+                ),
+                TextField(
+                  controller: addressCtrl,
+                  decoration: const InputDecoration(labelText: 'Address'),
+                ),
+                TextField(
+                  controller: gstinCtrl,
+                  decoration: const InputDecoration(labelText: 'GSTIN'),
+                ),
+                TextField(
+                  controller: stateCtrl,
+                  decoration: const InputDecoration(labelText: 'State'),
+                ),
+                const SizedBox(height: 12),
+                ContextualLookupDropdown(
+                  value: selectedGroup,
+                  labelText: 'Customer Group',
+                  items: customerGroups,
+                  lookupCategory: 'Customer Group',
+                  onRefreshRequested: () async {
+                    final groupConfigs = await api.getAppConfigurations(category: 'Customer Group', status: 'Active');
+                    final fresh = groupConfigs.map((c) => c['name']?.toString() ?? '').where((n) => n.isNotEmpty).toList();
+                    if (fresh.isNotEmpty) {
+                      setDialogState(() {
+                        customerGroups = ['None', ...fresh.where((e) => e != 'None')];
+                      });
+                    }
+                  },
+                  onChanged: (v) {
+                    if (v != null) {
+                      setDialogState(() {
+                        if (!customerGroups.contains(v)) customerGroups.add(v);
+                        selectedGroup = v;
+                      });
+                    }
+                  },
+                ),
+                const Divider(),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Bank Details', style: TextStyle(fontWeight: FontWeight.bold)),
+                    IconButton(
+                      icon: const Icon(Icons.add_circle, color: Colors.blue),
+                      onPressed: () {
+                        setDialogState(() {
+                          banks.add({
+                            'ac_no': '',
+                            'ifsc': '',
+                            'bank_name': '',
+                            'ac_type': 'Savings',
+                            'bank_address': '',
+                          });
+                        });
+                      },
+                    ),
+                  ],
+                ),
+                ...banks.asMap().entries.map((entry) {
+                  final i = entry.key;
+                  final b = entry.value;
+                  return Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(8.0),
+                      child: Column(
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(child: Text('Account #${i + 1}')),
+                              IconButton(
+                                icon: const Icon(Icons.remove_circle, color: Colors.red),
+                                onPressed: () => setDialogState(() => banks.removeAt(i)),
+                              ),
+                            ],
+                          ),
+                          TextFormField(
+                            initialValue: b['bank_name'] ?? '',
+                            onChanged: (v) => b['bank_name'] = v,
+                            decoration: const InputDecoration(labelText: 'Bank Name'),
+                          ),
+                          TextFormField(
+                            initialValue: b['ac_no'] ?? '',
+                            onChanged: (v) => b['ac_no'] = v,
+                            decoration: const InputDecoration(labelText: 'A/C Number'),
+                          ),
+                          TextFormField(
+                            initialValue: b['ifsc'] ?? '',
+                            onChanged: (v) => b['ifsc'] = v,
+                            decoration: const InputDecoration(labelText: 'IFSC'),
+                          ),
+                          DropdownButtonFormField<String>(
+                            value: ['Savings', 'Current'].contains(b['ac_type']) ? b['ac_type'] : 'Savings',
+                            decoration: const InputDecoration(labelText: 'A/C Type'),
+                            items: const [
+                              DropdownMenuItem(value: 'Savings', child: Text('Savings')),
+                              DropdownMenuItem(value: 'Current', child: Text('Current')),
+                            ],
+                            onChanged: (v) => setDialogState(() => b['ac_type'] = v ?? 'Savings'),
+                          ),
+                          TextFormField(
+                            initialValue: b['bank_address'] ?? '',
+                            onChanged: (v) => b['bank_address'] = v,
+                            decoration: const InputDecoration(labelText: 'Bank Address'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }),
+                const Divider(),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('UPI Details', style: TextStyle(fontWeight: FontWeight.bold)),
+                    IconButton(
+                      icon: const Icon(Icons.add_circle, color: Colors.deepPurple),
+                      onPressed: () {
+                        setDialogState(() => upis.add({'label': 'Primary', 'upi_id': ''}));
+                      },
+                    ),
+                  ],
+                ),
+                ...upis.asMap().entries.map((entry) {
+                  final i = entry.key;
+                  final u = entry.value;
+                  return Row(
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          initialValue: u['label'] ?? '',
+                          onChanged: (v) => u['label'] = v,
+                          decoration: const InputDecoration(labelText: 'Label'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        flex: 2,
+                        child: TextFormField(
+                          initialValue: u['upi_id'] ?? '',
+                          onChanged: (v) => u['upi_id'] = v,
+                          decoration: const InputDecoration(labelText: 'UPI ID'),
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.remove_circle, color: Colors.red),
+                        onPressed: () => setDialogState(() => upis.removeAt(i)),
+                      ),
+                    ],
+                  );
+                }),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx, null),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            key: const Key('client_form_save_btn'),
+            onPressed: () async {
+              final trimmedName = nameCtrl.text.trim();
+              if (trimmedName.isEmpty) {
+                ScaffoldMessenger.of(dialogCtx).showSnackBar(
+                  const SnackBar(
+                    content: Text('Please enter Company / Client Name'),
+                    backgroundColor: Colors.orange,
+                  ),
+                );
+                return;
+              }
+              final data = <String, dynamic>{
+                'company_name': trimmedName,
+                'contact_person': contactCtrl.text.trim(),
+                'phone': phoneCtrl.text.trim(),
+                'address': addressCtrl.text.trim(),
+                'gstin': gstinCtrl.text.trim(),
+                'state': stateCtrl.text.trim(),
+                'customer_group': selectedGroup == 'None' ? null : selectedGroup,
+                'bank_accounts': jsonEncode(banks),
+                'upi_ids': jsonEncode(upis),
+              };
+              try {
+                Map<String, dynamic>? saved;
+                if (isEdit) {
+                  final cid = client['id'] is int ? client['id'] as int : int.parse(client['id'].toString());
+                  await api.updateClient(cid, data);
+                  saved = {...Map<String, dynamic>.from(client as Map), ...data};
+                } else {
+                  saved = await api.addClientReturning(data);
+                }
+                if (dialogCtx.mounted) Navigator.pop(dialogCtx, saved ?? data);
+              } catch (e) {
+                if (dialogCtx.mounted) {
+                  ScaffoldMessenger.of(dialogCtx).showSnackBar(
+                    SnackBar(
+                      backgroundColor: Colors.red.shade700,
+                      content: Text('Error saving client: ${e.toString().replaceFirst('Exception: ', '')}'),
+                    ),
+                  );
+                }
+              }
+            },
+            child: Text(isEdit ? 'Update' : 'Add'),
+          ),
+        ],
+      ),
+    ),
+  );
+  nameCtrl.dispose();
+  contactCtrl.dispose();
+  phoneCtrl.dispose();
+  addressCtrl.dispose();
+  gstinCtrl.dispose();
+  stateCtrl.dispose();
+  return result;
 }

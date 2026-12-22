@@ -393,6 +393,16 @@ def update_transaction(
     cascade_info = cascade_update_from_transaction(db, txn, eff_company_id, current_user)
 
     new_account = (txn.payment_account or "").strip()
+    if "party_type" in update_fields or "party_id" in update_fields:
+        pt, pid, pname = _resolve_and_validate_txn_party(
+            db,
+            eff_company_id,
+            {"party_type": txn.party_type, "party_id": txn.party_id, "party_name": txn.party_name},
+        )
+        txn.party_type = pt
+        txn.party_id = pid
+        txn.party_name = pname
+        db.flush()
     if old_account and old_account != new_account:
         recalculate_account_balance(db, eff_company_id, old_account)
     if new_account:
@@ -517,6 +527,79 @@ class IntercompanyTransferRequest(BaseModel):
     offline_id: Optional[str] = None
 
 
+def _resolve_and_validate_txn_party(
+    db: Session,
+    company_id: int,
+    payload: dict,
+) -> tuple[Optional[str], Optional[int], Optional[str]]:
+    raw_type = str(payload.get("party_type") or "").strip().lower()
+    if not raw_type or raw_type == "none":
+        return None, None, None
+
+    norm_map = {
+        "employee": "employee",
+        "employees": "employee",
+        "employee_advance": "employee",
+        "vendor": "vendor",
+        "vendors": "vendor",
+        "purchase": "vendor",
+        "purchases": "vendor",
+        "client": "client",
+        "clients": "client",
+        "sale": "client",
+        "sales": "client",
+        "other": "other_party",
+        "other_party": "other_party",
+        "other_parties": "other_party",
+    }
+    norm_type = norm_map.get(raw_type)
+    if not norm_type:
+        raise HTTPException(status_code=400, detail=f"Unsupported party_type '{raw_type}'.")
+
+    raw_pid = payload.get("party_id")
+    if raw_pid is None or str(raw_pid).strip() == "":
+        raise HTTPException(status_code=400, detail=f"Please select a valid party for '{norm_type}'.")
+    try:
+        party_id = int(raw_pid)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail=f"Invalid party_id '{raw_pid}'.")
+
+    if norm_type == "employee":
+        row = db.query(models.Employee).filter(
+            models.Employee.id == party_id,
+            or_(models.Employee.company_id == company_id, models.Employee.company_id.is_(None)),
+        ).first()
+        if not row:
+            raise HTTPException(status_code=404, detail=f"Employee #{party_id} not found in company {company_id}.")
+        return "employee", party_id, (row.name or f"Employee #{party_id}").strip()
+
+    if norm_type == "vendor":
+        row = db.query(models.Vendor).filter(
+            models.Vendor.id == party_id,
+            or_(models.Vendor.company_id == company_id, models.Vendor.company_id.is_(None)),
+        ).first()
+        if not row:
+            raise HTTPException(status_code=404, detail=f"Vendor #{party_id} not found in company {company_id}.")
+        return "vendor", party_id, (row.name or f"Vendor #{party_id}").strip()
+
+    if norm_type == "client":
+        row = db.query(models.Client).filter(
+            models.Client.id == party_id,
+            or_(models.Client.company_id == company_id, models.Client.company_id.is_(None)),
+        ).first()
+        if not row:
+            raise HTTPException(status_code=404, detail=f"Client #{party_id} not found in company {company_id}.")
+        return "client", party_id, (row.company_name or row.contact_person or f"Client #{party_id}").strip()
+
+    row = db.query(models.OtherParty).filter(
+        models.OtherParty.id == party_id,
+        or_(models.OtherParty.company_id == company_id, models.OtherParty.company_id.is_(None)),
+    ).first()
+    if not row:
+        raise HTTPException(status_code=404, detail=f"Other Party #{party_id} not found in company {company_id}.")
+    return "other_party", party_id, (row.name or f"Other Party #{party_id}").strip()
+
+
 @router.post("/multi-transactions")
 def create_multi_split_ledger_transaction(
     payload: dict = Body(...),
@@ -579,6 +662,7 @@ def create_multi_split_ledger_transaction(
     description = str(payload.get("description") or detail_txt or category).strip()
     remarks = str(payload.get("remarks") or "").strip() or None
     ref_base = str(payload.get("reference") or "").strip() or None
+    party_type, party_id, party_name = _resolve_and_validate_txn_party(db, company_id, payload)
 
     rec_id = payload.get("source_record_id")
     if rec_id is not None:
@@ -598,9 +682,14 @@ def create_multi_split_ledger_transaction(
             if len(normalized_splits) > 1
             else description
         )
+        base_det_map = {"particulars": detail_txt, "note": detail_txt} if detail_txt else {}
+        if party_type and party_id:
+            base_det_map["party_type"] = party_type
+            base_det_map["party_id"] = party_id
+            base_det_map["party_name"] = party_name
         det_json = build_split_detail_json(
             normalized_splits,
-            base_detail={"particulars": detail_txt, "note": detail_txt} if detail_txt else None,
+            base_detail=base_det_map or None,
             split_group=split_group,
             split_index=idx,
         )
@@ -624,6 +713,9 @@ def create_multi_split_ledger_transaction(
             source_section=src_sec,
             source_record_id=rec_id,
             source_transaction_type=src_txn_type,
+            party_type=party_type,
+            party_id=party_id,
+            party_name=party_name,
             created_at=now_str,
             updated_at=now_str,
         )
@@ -659,6 +751,9 @@ def create_multi_split_ledger_transaction(
         "source_module": src_mod,
         "source_record_id": rec_id,
         "total_amount": total_amt,
+        "party_type": party_type,
+        "party_id": party_id,
+        "party_name": party_name,
         "payment_splits": serialize_splits_public(normalized_splits),
         "transactions": [
             {
@@ -674,6 +769,9 @@ def create_multi_split_ledger_transaction(
                 "detail": t.detail,
                 "reference": t.reference,
                 "source_record_id": t.source_record_id,
+                "party_type": t.party_type,
+                "party_id": t.party_id,
+                "party_name": t.party_name,
             }
             for t in created_rows
         ],
@@ -712,6 +810,9 @@ def get_multi_split_ledger_transaction(
         "detail": det0.get("particulars") or det0.get("note") or rows[0].detail,
         "description": rows[0].description,
         "remarks": rows[0].remarks,
+        "party_type": getattr(rows[0], "party_type", None) or det0.get("party_type"),
+        "party_id": getattr(rows[0], "party_id", None) or det0.get("party_id"),
+        "party_name": getattr(rows[0], "party_name", None) or det0.get("party_name"),
         "total_amount": round(sum(float(r.amount or 0.0) for r in rows), 2),
         "payment_splits": extract_payment_splits_from_txns(rows),
     }
@@ -778,6 +879,12 @@ def update_multi_split_ledger_transaction(
     detail_txt = str(payload.get("detail") or "").strip()
     description = str(payload.get("description") or existing_txns[0].description or category).strip()
     remarks = str(payload.get("remarks") if "remarks" in payload else (existing_txns[0].remarks or "")).strip() or None
+    if "party_type" in payload or "party_id" in payload:
+        party_type, party_id, party_name = _resolve_and_validate_txn_party(db, company_id, payload)
+    else:
+        party_type = getattr(existing_txns[0], "party_type", None)
+        party_id = getattr(existing_txns[0], "party_id", None)
+        party_name = getattr(existing_txns[0], "party_name", None)
     src_txn_type = existing_txns[0].source_transaction_type or txn_type
     now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
     split_group = f"{src_mod}_{source_record_id}"
@@ -795,9 +902,14 @@ def update_multi_split_ledger_transaction(
             if len(normalized_splits) > 1
             else description
         )
+        base_det_map = {"particulars": detail_txt, "note": detail_txt} if detail_txt else {}
+        if party_type and party_id:
+            base_det_map["party_type"] = party_type
+            base_det_map["party_id"] = party_id
+            base_det_map["party_name"] = party_name
         det_json = build_split_detail_json(
             normalized_splits,
-            base_detail={"particulars": detail_txt, "note": detail_txt} if detail_txt else None,
+            base_detail=base_det_map or None,
             split_group=split_group,
             split_index=idx,
         )
@@ -820,6 +932,9 @@ def update_multi_split_ledger_transaction(
             tx.reference = sp.get("reference_no") or tx.reference
             tx.description = desc_i
             tx.remarks = remarks
+            tx.party_type = party_type
+            tx.party_id = party_id
+            tx.party_name = party_name
             tx.updated_at = now_str
         else:
             tx = models.Transaction(
@@ -841,6 +956,9 @@ def update_multi_split_ledger_transaction(
                 source_section=existing_txns[0].source_section or "GENERAL_TRANSACTION",
                 source_record_id=source_record_id,
                 source_transaction_type=src_txn_type,
+                party_type=party_type,
+                party_id=party_id,
+                party_name=party_name,
                 created_at=now_str,
                 updated_at=now_str,
             )
@@ -872,8 +990,66 @@ def update_multi_split_ledger_transaction(
         "status": "success",
         "source_record_id": source_record_id,
         "total_amount": total_amt,
+        "party_type": party_type,
+        "party_id": party_id,
+        "party_name": party_name,
         "payment_splits": serialize_splits_public(normalized_splits),
     }
+
+
+@router.delete("/multi-transactions/{source_record_id}")
+def delete_multi_split_ledger_transaction(
+    source_record_id: int,
+    source_module: str = "GENERAL",
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("ledger", "delete", fallback="ledger.vouchers.reverse")),
+    db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
+):
+    rows = db.query(models.Transaction).filter(
+        or_(models.Transaction.company_id == company_id, models.Transaction.company_id.is_(None)),
+        models.Transaction.source_module == source_module,
+        models.Transaction.source_record_id == source_record_id,
+    ).order_by(models.Transaction.id.asc()).all()
+    if not rows:
+        raise HTTPException(status_code=404, detail="Transaction group not found.")
+
+    from services.financial_period_service import ensure_period_open_for_date
+    affected_accounts = set()
+    for tx in rows:
+        VerificationLockGuard.check_mutation_allowed(
+            db=db, current_user=current_user, entity_type="transactions", entity_id=tx.id, is_delete=True
+        )
+        ensure_period_open_for_date(db, company_id, tx.txn_date, action_label="delete ledger transaction group")
+        if (tx.payment_account or "").strip():
+            affected_accounts.add((tx.payment_account or "").strip())
+
+    for tx in rows:
+        VerificationLockGuard.apply_post_mutation_transition(
+            entity_type="transactions", entity_id=tx.id, is_delete=True, db=db, actor=current_user, company_id=company_id
+        )
+        GovernanceAuditHook.record_audit(
+            db=db,
+            actor=current_user,
+            action="DELETE",
+            entity_type="transactions",
+            entity_id=tx.id,
+            company_id=company_id,
+            before_state={
+                "txn_date": tx.txn_date,
+                "amount": tx.amount,
+                "payment_account": tx.payment_account,
+                "party_type": getattr(tx, "party_type", None),
+                "party_id": getattr(tx, "party_id", None),
+            },
+        )
+        db.delete(tx)
+
+    db.flush()
+    for acc_nm in affected_accounts:
+        recalculate_account_balance(db, company_id, acc_nm, reg_db=reg_db)
+    db.commit()
+    return {"status": "deleted", "source_record_id": source_record_id, "deleted_count": len(rows)}
 
 
 def _get_company_org_id(company: models.Company) -> Optional[int]:

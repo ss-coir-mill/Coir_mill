@@ -570,12 +570,37 @@ class TransactionBase(BaseModel):
     source_section: Optional[str] = None
     source_record_id: Optional[int] = None
     source_transaction_type: Optional[str] = None
+    party_type: Optional[str] = None
+    party_id: Optional[int] = None
+    party_name: Optional[str] = None
 
 class Transaction(TransactionBase):
     id: int
     company_id: int
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+
+class OtherPartyBase(BaseModel):
+    name: str
+    phone: Optional[str] = None
+    address: Optional[str] = None
+    bank_accounts: Optional[str] = None
+    upi_ids: Optional[str] = None
+    remarks: Optional[str] = None
+    is_active: Optional[bool] = True
+
+
+class OtherPartyCreate(OtherPartyBase):
+    pass
+
+
+class OtherParty(OtherPartyBase):
+    id: int
+    company_id: Optional[int] = None
 
     class Config:
         from_attributes = True

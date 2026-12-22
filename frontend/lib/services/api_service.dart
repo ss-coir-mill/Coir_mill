@@ -7243,7 +7243,50 @@ class ApiService {
 
     ''', [employeeId, 'Advance', 'Advance Deduction', 'Payment']);
 
-    return records.map((r) => Map<String, dynamic>.from(r)).toList();
+    final baseRows = records.map((r) => Map<String, dynamic>.from(r)).toList();
+    try {
+      final genRows = await db.rawQuery('''
+        SELECT MAX(id) AS id,
+               txn_date AS date,
+               txn_type,
+               category,
+               description,
+               remarks,
+               reference,
+               GROUP_CONCAT(payment_account, ', ') AS payment_account,
+               MAX(subcategory) AS payment_account_type,
+               COALESCE(source_record_id, id) AS group_id,
+               SUM(amount) AS amount
+        FROM transactions
+        WHERE party_type IN (?, ?, ?)
+          AND party_id = ?
+          AND COALESCE(source_module, 'GENERAL') = 'GENERAL'
+        GROUP BY COALESCE(source_record_id, id), txn_date, txn_type, category, description, remarks, reference
+        ORDER BY txn_date DESC, MAX(id) DESC
+      ''', ['employee', 'employee_advance', 'employees', employeeId]);
+      for (final g in genRows) {
+        final isCredit = (g['txn_type'] ?? '').toString().trim().toLowerCase() == 'credit';
+        baseRows.add({
+          'id': -((g['group_id'] as num?)?.toInt() ?? 1),
+          'is_general_party_txn': true,
+          'source_record_id': g['group_id'],
+          'employee_id': employeeId,
+          'date': g['date'],
+          'description': isCredit ? 'Advance Deduction' : 'Advance',
+          'display_label': (g['description'] ?? '').toString().trim().isNotEmpty
+              ? g['description']
+              : (isCredit ? 'General Income (Recovery)' : 'General Outgo (Payable / Advance)'),
+          'amount': (g['amount'] as num?)?.toDouble() ?? 0.0,
+          'payment_account': g['payment_account'],
+          'payment_account_type': g['payment_account_type'],
+          'remarks': g['remarks'],
+          'detail': g['reference'],
+        });
+      }
+      baseRows.sort((a, b) => (b['date'] ?? '').toString().compareTo((a['date'] ?? '').toString()));
+    } catch (_) {}
+
+    return baseRows;
 
   }
 
@@ -9884,6 +9927,61 @@ class ApiService {
     return true;
   }
 
+  Future<Map<String, dynamic>?> addClientReturning(Map<String, dynamic> data) async {
+    data = Map<String, dynamic>.from(data);
+    final compId = await _getCompanyId();
+    if (data['company_id'] == null && compId != null) {
+      data['company_id'] = compId;
+    }
+
+    bool hasApiError = false;
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/sales/clients');
+      final res = await http.post(
+        uri,
+        headers: headers,
+        body: jsonEncode({
+          'company_name': data['company_name'] ?? '',
+          'contact_person': data['contact_person'] ?? '',
+          'phone': data['phone'] ?? '',
+          'address': data['address'] ?? '',
+          'bank_accounts': data['bank_accounts'],
+          'upi_ids': data['upi_ids'],
+          'gstin': data['gstin'],
+          'state': data['state'],
+          'customer_group': data['customer_group'],
+        }),
+      ).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        SyncService.notifyDataChanged();
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map) return Map<String, dynamic>.from(decoded);
+      } else if (res.statusCode >= 400 &&
+          res.statusCode < 500 &&
+          res.statusCode != 401 &&
+          res.statusCode != 403 &&
+          res.statusCode != 404 &&
+          res.statusCode != 405) {
+        hasApiError = true;
+        String detail = 'Failed to add client (${res.statusCode})';
+        try {
+          final err = jsonDecode(res.body);
+          if (err is Map && err['detail'] != null) detail = err['detail'].toString();
+        } catch (_) {}
+        throw Exception(detail);
+      }
+    } catch (e) {
+      if (hasApiError) rethrow;
+      debugPrint('[ApiService] REST addClientReturning fallback to db: $e');
+    }
+
+    final newId = await _db.insert('clients', data);
+    SyncService.notifyDataChanged();
+    return {...data, 'id': newId};
+  }
+
   Future<bool> updateClient(int id, Map<String, dynamic> data) async {
     data = Map<String, dynamic>.from(data);
     final compId = await _getCompanyId();
@@ -10630,6 +10728,61 @@ class ApiService {
 
     return true;
 
+  }
+
+  Future<Map<String, dynamic>?> addVendorReturning(Map<String, dynamic> data) async {
+    data = Map<String, dynamic>.from(data);
+    final compId = await _getCompanyId();
+    if (data['company_id'] == null && compId != null) {
+      data['company_id'] = compId;
+    }
+
+    bool hasApiError = false;
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/vendors/');
+      final res = await http.post(
+        uri,
+        headers: headers,
+        body: jsonEncode({
+          'name': data['name'] ?? '',
+          'contact_person': data['contact_person'] ?? '',
+          'phone': data['phone'] ?? '',
+          'address': data['address'] ?? '',
+          'bank_accounts': data['bank_accounts'],
+          'upi_ids': data['upi_ids'],
+          'gstin': data['gstin'],
+          'state': data['state'],
+          'vendor_group': data['vendor_group'],
+        }),
+      ).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        SyncService.notifyDataChanged();
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map) return Map<String, dynamic>.from(decoded);
+      } else if (res.statusCode >= 400 &&
+          res.statusCode < 500 &&
+          res.statusCode != 401 &&
+          res.statusCode != 403 &&
+          res.statusCode != 404 &&
+          res.statusCode != 405) {
+        hasApiError = true;
+        String detail = 'Failed to add vendor (${res.statusCode})';
+        try {
+          final err = jsonDecode(res.body);
+          if (err is Map && err['detail'] != null) detail = err['detail'].toString();
+        } catch (_) {}
+        throw Exception(detail);
+      }
+    } catch (e) {
+      if (hasApiError) rethrow;
+      debugPrint('[ApiService] REST addVendorReturning fallback to db: $e');
+    }
+
+    final newId = await _db.insert('vendors', data);
+    SyncService.notifyDataChanged();
+    return {...data, 'id': newId};
   }
 
 
@@ -19476,6 +19629,116 @@ class ApiService {
       throw Exception(_extractApiError(res, 'Failed to load period balances', uri: uri));
     }
     return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+  }
+
+  Future<bool> deleteMultiSplitLedgerTransaction(
+    int sourceRecordId, {
+    String sourceModule = 'GENERAL',
+  }) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse(
+      '$_baseUrl/ledger/multi-transactions/$sourceRecordId?source_module=${Uri.encodeComponent(sourceModule)}',
+    );
+    var res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode == 200) {
+      SyncService.notifyDataChanged();
+      return true;
+    }
+    throw Exception(_extractApiError(res, 'Failed to delete multi-account transaction', uri: uri));
+  }
+
+  // --- Party Management (Other Parties & Party General Transactions) ---
+  Future<List<Map<String, dynamic>>> getOtherParties({bool includeInactive = false}) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/parties/other${includeInactive ? '?include_inactive=true' : ''}');
+    var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    }
+    if (res.statusCode == 200) {
+      final decoded = jsonDecode(res.body);
+      if (decoded is List) {
+        return decoded.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+      }
+      return [];
+    }
+    throw Exception(_extractApiError(res, 'Failed to load Other Parties', uri: uri));
+  }
+
+  Future<Map<String, dynamic>> createOtherParty(Map<String, dynamic> data) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/parties/other');
+    final body = jsonEncode(data);
+    var res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 20));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 20));
+    }
+    if (res.statusCode == 200 || res.statusCode == 201) {
+      SyncService.notifyDataChanged();
+      return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+    }
+    throw Exception(_extractApiError(res, 'Failed to create Other Party', uri: uri));
+  }
+
+  Future<Map<String, dynamic>> updateOtherParty(int id, Map<String, dynamic> data) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/parties/other/$id');
+    final body = jsonEncode(data);
+    var res = await http.put(uri, headers: headers, body: body).timeout(const Duration(seconds: 20));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.put(uri, headers: headers, body: body).timeout(const Duration(seconds: 20));
+    }
+    if (res.statusCode == 200) {
+      SyncService.notifyDataChanged();
+      return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+    }
+    throw Exception(_extractApiError(res, 'Failed to update Other Party', uri: uri));
+  }
+
+  Future<bool> deleteOtherParty(int id) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/parties/other/$id');
+    var res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 20));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 20));
+    }
+    if (res.statusCode == 200) {
+      SyncService.notifyDataChanged();
+      return true;
+    }
+    throw Exception(_extractApiError(res, 'Failed to delete Other Party', uri: uri));
+  }
+
+  Future<List<Map<String, dynamic>>> getPartyGeneralTransactions(String partyType, int partyId) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/parties/$partyType/$partyId/general-transactions');
+    var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    }
+    if (res.statusCode == 200) {
+      final decoded = jsonDecode(res.body);
+      if (decoded is List) {
+        return decoded.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+      }
+      return [];
+    }
+    throw Exception(_extractApiError(res, 'Failed to load party general transactions', uri: uri));
   }
 
   Future<Map<String, dynamic>> getEntityPeriodLedger({

@@ -3655,8 +3655,18 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
           ),
           branch(
             'set_contacts_parties_branch',
-            'Contacts & Parties',
+            'Party Management',
             children: [
+              branch(
+                'set_other_parties_branch',
+                'Other Parties',
+                children: [
+                  leaf('parties.other.view', customTitle: 'View Other Parties'),
+                  leaf('parties.other.create', customTitle: 'Add Other Party'),
+                  leaf('parties.other.edit', customTitle: 'Edit Other Party'),
+                  leaf('parties.other.delete', customTitle: 'Delete Other Party', sensitive: true),
+                ],
+              ),
               branch(
                 'set_cust_groups_branch',
                 'Customer Groups',

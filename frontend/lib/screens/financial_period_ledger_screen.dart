@@ -50,6 +50,13 @@ class _FinancialPeriodLedgerScreenState
       'dec': 'Payments / Debits',
     },
     {
+      'key': 'other_party',
+      'label': 'Other Parties',
+      'icon': Icons.handshake_outlined,
+      'inc': 'Debits / Given',
+      'dec': 'Credits / Received',
+    },
+    {
       'key': 'payment_account',
       'label': 'Payment Accounts',
       'icon': Icons.account_balance_wallet_outlined,
@@ -483,7 +490,9 @@ class _FinancialPeriodLedgerScreenState
                                 ? 'Debit (Receivable from Client)'
                                 : (_entityType == 'employee_advance'
                                     ? 'Debit (Advance Recoverable)'
-                                    : 'Debit (Available Balance)')),
+                                    : (_entityType == 'other_party'
+                                        ? 'Debit (Receivable from Party)'
+                                        : 'Debit (Available Balance)'))),
                       ),
                     ),
                     DropdownMenuItem(
@@ -495,7 +504,9 @@ class _FinancialPeriodLedgerScreenState
                                 ? 'Credit (Client Advance / Payable)'
                                 : (_entityType == 'employee_advance'
                                     ? 'Credit (Owed to Employee)'
-                                    : 'Credit (Overdrawn / Negative)')),
+                                    : (_entityType == 'other_party'
+                                        ? 'Credit (Payable to Party)'
+                                        : 'Credit (Overdrawn / Negative)'))),
                       ),
                     ),
                   ],
@@ -622,7 +633,7 @@ class _FinancialPeriodLedgerScreenState
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                'Closing this financial period will lock its transactions and automatically carry forward Closing Balances across Employee Advance, Clients, Vendors, and Payment Accounts into the next period.',
+                'Closing this financial period will lock its transactions and automatically carry forward Closing Balances across Employee Advance, Clients, Vendors, Other Parties, and Payment Accounts into the next period.',
                 style: TextStyle(fontSize: 13),
               ),
               const SizedBox(height: 10),

@@ -31,7 +31,7 @@ from services.common_account_service import (
     parse_extra_json,
 )
 
-ENTITY_TYPES = ("employee_advance", "client", "vendor", "payment_account")
+ENTITY_TYPES = ("employee_advance", "client", "vendor", "other_party", "payment_account")
 
 EXCLUDED_STATUSES = {
     "draft",
@@ -139,6 +139,8 @@ def direction_label(entity_type: str, signed_val: Decimal) -> str:
         return "Dr (Receivable)" if d == "debit" else "Cr (Advance / Payable)"
     if entity_type == "vendor":
         return "Cr (Payable)" if d == "credit" else "Dr (Advance / Receivable)"
+    if entity_type == "other_party":
+        return "Dr (Receivable)" if d == "debit" else "Cr (Payable)"
     return "Dr (Available)" if d == "debit" else "Cr (Overdrawn)"
 
 
@@ -151,6 +153,7 @@ def ensure_financial_period_tables(db: Session) -> None:
         "period_opening_balances",
         "period_closing_snapshots",
         "period_opening_balance_audits",
+        "other_parties",
     )
     insp = inspect(bind)
     existing = set(insp.get_table_names())
@@ -400,6 +403,15 @@ def _load_entities(db: Session, company_id: int, entity_type: str, entity_id: Op
             q = q.filter(models.Vendor.id == entity_id)
         rows = q.order_by(models.Vendor.name.asc(), models.Vendor.id.asc()).all()
         return [{"id": int(r.id), "name": r.name or f"Vendor #{r.id}", "meta": r.gstin or r.phone or ""} for r in rows]
+
+    if entity_type == "other_party":
+        q = db.query(models.OtherParty).filter(
+            (models.OtherParty.company_id == company_id) | (models.OtherParty.company_id.is_(None))
+        )
+        if entity_id is not None:
+            q = q.filter(models.OtherParty.id == entity_id)
+        rows = q.order_by(models.OtherParty.name.asc(), models.OtherParty.id.asc()).all()
+        return [{"id": int(r.id), "name": r.name or f"Other Party #{r.id}", "meta": r.phone or r.address or ""} for r in rows]
 
     if entity_type == "payment_account":
         q = db.query(models.Account).filter(
@@ -666,6 +678,99 @@ def _get_rejected_records(db: Session, target_table: str, ids: Iterable[int]) ->
     return rejected
 
 
+def _collect_general_party_movements(
+    db: Session,
+    company_id: int,
+    party_aliases: Tuple[str, ...],
+    entity_id: int,
+    start_iso: str,
+    end_iso: str,
+    *,
+    increase_on_txn_type: str = "Debit",
+) -> List[Dict[str, Any]]:
+    """Collects non-invoice Daily Ledger General Transactions linked to a specific party.
+
+    Multi-account split rows share (source_module, source_record_id) so each grouped entry
+    posts once for its combined total onto the party statement without double counting.
+    """
+    insp = inspect(db.get_bind())
+    if not insp.has_table("transactions"):
+        return []
+    cols = {c["name"] for c in insp.get_columns("transactions")}
+    if "party_type" not in cols or "party_id" not in cols:
+        return []
+
+    rows = (
+        db.query(models.Transaction)
+        .filter(
+            or_(models.Transaction.company_id == company_id, models.Transaction.company_id.is_(None)),
+            models.Transaction.party_type.in_(party_aliases),
+            models.Transaction.party_id == entity_id,
+        )
+        .all()
+    )
+    if not rows:
+        return []
+
+    rejected = _get_rejected_records(db, "transactions", [int(r.id) for r in rows if r.id is not None])
+    grouped: Dict[Tuple[str, int], Dict[str, Any]] = {}
+    for tx in rows:
+        if tx.id is None or int(tx.id) in rejected:
+            continue
+        src_mod = (tx.source_module or "GENERAL").strip().upper()
+        # Safeguard: only count General non-invoice transactions (never double-count invoice/HR postings)
+        if src_mod in ("PURCHASE_INVOICE", "GST_INVOICE", "HR_PAYROLL", "OPENING_BALANCE"):
+            continue
+        ds = _norm_date_str(tx.txn_date or tx.created_at)
+        if not _in_date_window(ds, start_iso, end_iso):
+            continue
+        amt = to_dec(tx.amount)
+        if amt <= Decimal("0.00"):
+            continue
+        rec_key = int(tx.source_record_id or tx.id)
+        gk = (src_mod or "GENERAL", rec_key)
+        bucket = grouped.get(gk)
+        if bucket is None:
+            bucket = {
+                "date": ds,
+                "source_module": "GENERAL_PARTY",
+                "source_id": rec_key,
+                "reference": (tx.reference or f"GEN-{rec_key}").strip(),
+                "description": (tx.description or tx.category or "General Transaction").strip(),
+                "remarks": (getattr(tx, "remarks", None) or "").strip() or None,
+                "txn_type": (tx.txn_type or "Debit").strip(),
+                "amount": Decimal("0.00"),
+                "accounts": [],
+            }
+            grouped[gk] = bucket
+        bucket["amount"] += amt
+        acc_label = (tx.payment_account or "").strip()
+        if acc_label and acc_label not in bucket["accounts"]:
+            bucket["accounts"].append(acc_label)
+
+    out: List[Dict[str, Any]] = []
+    inc_target = increase_on_txn_type.strip().lower()
+    for _, b in grouped.items():
+        tot = to_dec(b["amount"])
+        if tot <= Decimal("0.00"):
+            continue
+        is_increase = b["txn_type"].strip().lower() == inc_target
+        acc_suffix = f" [{', '.join(b['accounts'])}]" if b["accounts"] else ""
+        out.append({
+            "date": b["date"],
+            "source_module": b["source_module"],
+            "source_id": b["source_id"],
+            "reference": b["reference"],
+            "description": f"{b['description']}{acc_suffix}".strip(),
+            "remarks": b["remarks"],
+            "direction": "increase" if is_increase else "decrease",
+            "increase": to_float(tot) if is_increase else 0.0,
+            "decrease": 0.0 if is_increase else to_float(tot),
+            "signed_delta": tot if is_increase else -tot,
+        })
+    return out
+
+
 def _collect_employee_advance_movements(
     db: Session, company_id: int, entity_id: int, start_iso: str, end_iso: str
 ) -> List[Dict[str, Any]]:
@@ -728,6 +833,17 @@ def _collect_employee_advance_movements(
                 "decrease": to_float(amt),
                 "signed_delta": -amt,
             })
+    movements.extend(
+        _collect_general_party_movements(
+            db,
+            company_id,
+            ("employee", "employee_advance", "employees"),
+            entity_id,
+            start_iso,
+            end_iso,
+            increase_on_txn_type="Debit",
+        )
+    )
     movements.sort(key=lambda m: (m["date"], m["source_id"]))
     return movements
 
@@ -970,6 +1086,17 @@ def _collect_client_movements(
                     "signed_delta": -settled,
                 })
 
+    movements.extend(
+        _collect_general_party_movements(
+            db,
+            company_id,
+            ("client", "clients", "sale", "sales"),
+            entity_id,
+            start_iso,
+            end_iso,
+            increase_on_txn_type="Debit",
+        )
+    )
     movements.sort(key=lambda m: (m["date"], m["source_id"]))
     return movements
 
@@ -1144,6 +1271,33 @@ def _collect_vendor_movements(
                     "signed_delta": -settled,
                 })
 
+    movements.extend(
+        _collect_general_party_movements(
+            db,
+            company_id,
+            ("vendor", "vendors", "purchase", "purchases"),
+            entity_id,
+            start_iso,
+            end_iso,
+            increase_on_txn_type="Credit",
+        )
+    )
+    movements.sort(key=lambda m: (m["date"], m["source_id"]))
+    return movements
+
+
+def _collect_other_party_movements(
+    db: Session, company_id: int, entity_id: int, start_iso: str, end_iso: str
+) -> List[Dict[str, Any]]:
+    movements = _collect_general_party_movements(
+        db,
+        company_id,
+        ("other_party", "other", "other_parties"),
+        entity_id,
+        start_iso,
+        end_iso,
+        increase_on_txn_type="Debit",
+    )
     movements.sort(key=lambda m: (m["date"], m["source_id"]))
     return movements
 
@@ -1310,6 +1464,8 @@ def compute_entity_period_statement(
             all_movements = _collect_client_movements(db, company_id, entity["id"], period.start_date, eff_to)
         elif entity_type == "vendor":
             all_movements = _collect_vendor_movements(db, company_id, entity["id"], period.start_date, eff_to)
+        elif entity_type == "other_party":
+            all_movements = _collect_other_party_movements(db, company_id, entity["id"], period.start_date, eff_to)
         elif entity_type == "payment_account":
             all_movements = _collect_payment_account_movements(db, company_id, entity["obj"], period.start_date, eff_to, reg_db=reg_db)
         else:

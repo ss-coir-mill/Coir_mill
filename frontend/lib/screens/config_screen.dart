@@ -15,6 +15,7 @@ import '../services/database_helper.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'payment_account_screen.dart';
 import 'financial_period_ledger_screen.dart';
+import 'party_management_screen.dart';
 import 'product_screen.dart';
 import 'company_select_screen.dart';
 import 'admin/organization_management_screen.dart';
@@ -296,6 +297,23 @@ class ConfigScreen extends StatelessWidget {
     ];
 
     final contactItems = <Widget>[
+      if (isSys ||
+          company.hasPermission('hr.employees', 'view') ||
+          company.hasPermission('purchases.vendors', 'view') ||
+          company.hasPermission('sales.customers', 'view') ||
+          company.hasPermission('parties.other', 'view') ||
+          company.hasPermission('parties.other', 'create') ||
+          company.hasPermission('parties.other', 'edit') ||
+          company.hasPermission('settings.lookups', 'manage') ||
+          company.hasPermission('ledger.periods', 'view'))
+        _buildConfigItem(
+          'Party Management (Employees, Vendors, Clients, Other Parties)',
+          Icons.groups_2_outlined,
+          () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const PartyManagementScreen()),
+          ),
+        ),
       if (isSys || company.hasPermission('sales.customers', 'view') || company.hasPermission('sales.customers', 'manage') || company.hasLookupPermission('Customer Group', 'view') || company.hasLookupPermission('Customer Group', 'manage'))
         _buildConfigItem(
           'Customer Groups',
@@ -469,8 +487,8 @@ class ConfigScreen extends StatelessWidget {
           if (contactItems.isNotEmpty) ...[
             _buildCategoryCard(
               context,
-              'Contacts & Parties',
-              'Customer and Vendor groups',
+              'Party Management',
+              'Employees, Vendors, Clients, Other Parties & party groups',
               Icons.people,
               contactItems,
             ),

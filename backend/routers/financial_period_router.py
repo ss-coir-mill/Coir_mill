@@ -147,7 +147,7 @@ def create_company_financial_period(
 
 @router.get("/entity-balances")
 def get_active_entity_period_balances(
-    entity_type: str = Query(..., pattern="^(employee_advance|client|vendor|payment_account)$"),
+    entity_type: str = Query(..., pattern="^(employee_advance|client|vendor|other_party|payment_account)$"),
     period_id: Optional[int] = Query(None),
     as_of_date: Optional[str] = Query(None),
     company: models.Company = Depends(get_current_company),

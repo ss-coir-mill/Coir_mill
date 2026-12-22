@@ -102,7 +102,7 @@ void main() {
       'Electricity Bill',
     );
     await tester.enterText(
-      find.widgetWithText(TextFormField, 'Amount (₹) *'),
+      find.widgetWithText(TextFormField, 'Total Amount (₹) *'),
       '250',
     );
     final saveBtn = find.text('Save Transaction');

@@ -42,6 +42,16 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
   bool _isSaving = false;
   List<Map<String, dynamic>> _accounts = [];
   List<String> _paymentModes = [];
+
+  // Optional Party Linking (None | Employee | Purchases (Vendor) | Sales (Client) | Other Parties)
+  String _selectedPartyType = 'none';
+  int? _selectedPartyId;
+  String? _selectedPartyName;
+  bool _isLoadingParties = false;
+  List<dynamic> _partyEmployees = [];
+  List<dynamic> _partyVendors = [];
+  List<dynamic> _partyClients = [];
+  List<Map<String, dynamic>> _partyOthers = [];
   static const List<String> _defaultExpenseCategories = [
     'Office Supplies & Stationery',
     'Rent & Utilities',
@@ -317,8 +327,92 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
     }
   }
 
+  Future<void> _onPartyTypeChanged(String newType) async {
+    setState(() {
+      _selectedPartyType = newType;
+      _selectedPartyId = null;
+      _selectedPartyName = null;
+    });
+    if (newType == 'none') return;
+    setState(() => _isLoadingParties = true);
+    try {
+      if (newType == 'employee' && _partyEmployees.isEmpty) {
+        _partyEmployees = await _apiService.getEmployees();
+      } else if (newType == 'vendor' && _partyVendors.isEmpty) {
+        _partyVendors = await _apiService.getVendors();
+      } else if (newType == 'client' && _partyClients.isEmpty) {
+        _partyClients = await _apiService.getClients();
+      } else if (newType == 'other_party' && _partyOthers.isEmpty) {
+        _partyOthers = await _apiService.getOtherParties();
+      }
+    } catch (_) {}
+    if (mounted) {
+      setState(() => _isLoadingParties = false);
+    }
+  }
+
+  List<Map<String, dynamic>> _activePartyItems() {
+    switch (_selectedPartyType) {
+      case 'employee':
+        return _partyEmployees
+            .whereType<Map>()
+            .map((e) => {'id': int.tryParse(e['id']?.toString() ?? ''), 'label': (e['name'] ?? 'Employee #${e['id']}').toString()})
+            .where((e) => e['id'] != null)
+            .toList();
+      case 'vendor':
+        return _partyVendors
+            .whereType<Map>()
+            .map((v) => {'id': int.tryParse(v['id']?.toString() ?? ''), 'label': (v['name'] ?? 'Vendor #${v['id']}').toString()})
+            .where((v) => v['id'] != null)
+            .toList();
+      case 'client':
+        return _partyClients
+            .whereType<Map>()
+            .map((c) => {'id': int.tryParse(c['id']?.toString() ?? ''), 'label': (c['company_name'] ?? c['name'] ?? 'Client #${c['id']}').toString()})
+            .where((c) => c['id'] != null)
+            .toList();
+      case 'other_party':
+        return _partyOthers
+            .map((o) => {'id': int.tryParse(o['id']?.toString() ?? ''), 'label': (o['name'] ?? 'Other Party #${o['id']}').toString()})
+            .where((o) => o['id'] != null)
+            .toList();
+      default:
+        return [];
+    }
+  }
+
+  String _partyAccountingHint() {
+    final isIncome = _txnType == 'Income';
+    switch (_selectedPartyType) {
+      case 'employee':
+        return isIncome
+            ? 'Income from Employee reduces their recoverable advance balance (non-Payroll).'
+            : 'Outgo to Employee increases their recoverable advance balance (non-Payroll).';
+      case 'vendor':
+        return isIncome
+            ? 'Income from Vendor adjusts / increases vendor credit balance (no Purchase Invoice created).'
+            : 'Outgo to Vendor reduces vendor payable / adds vendor advance (no Purchase Invoice created).';
+      case 'client':
+        return isIncome
+            ? 'Income from Client reduces client receivable / records advance receipt (no Sales Invoice created).'
+            : 'Outgo to Client increases client receivable / settles client credit (no Sales Invoice created).';
+      case 'other_party':
+        return isIncome
+            ? 'Income from Other Party decreases party receivable / increases payable balance.'
+            : 'Outgo to Other Party increases party receivable balance.';
+      default:
+        return '';
+    }
+  }
+
   Future<void> _saveTransaction() async {
     if (!_formKey.currentState!.validate()) return;
+    if (_selectedPartyType != 'none' && _selectedPartyId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please select a party for the chosen party category.')),
+      );
+      return;
+    }
 
     final double enteredAmt = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
     final double splitTot = PaymentSplitsHelper.totalAmount(_splitEntries);
@@ -366,7 +460,7 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
       // Keep generated record ID within 32-bit signed INT range for MySQL `source_record_id`
       final generatedRecordId = DateTime.now().millisecondsSinceEpoch % 2000000000;
 
-      if (splitsPayload.length > 1) {
+      if (splitsPayload.length > 1 || _selectedPartyType != 'none') {
         await _apiService.createMultiSplitLedgerTransaction({
           'txn_date': dateStr,
           'txn_type': debitOrCredit,
@@ -381,6 +475,11 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
           'source_section': 'GENERAL_TRANSACTION',
           'source_record_id': generatedRecordId,
           'source_transaction_type': _txnType,
+          if (_selectedPartyType != 'none' && _selectedPartyId != null) ...{
+            'party_type': _selectedPartyType,
+            'party_id': _selectedPartyId,
+            'party_name': _selectedPartyName,
+          },
           'payment_splits': splitsPayload,
         });
       } else {
@@ -578,6 +677,82 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
                                 return null;
                               },
                             ),
+                            const SizedBox(height: 16),
+
+                            // Optional Party Selector (None | Employee | Purchases | Sales | Other Parties)
+                            DropdownButtonFormField<String>(
+                              key: const Key('gen_party_type_dropdown'),
+                              value: _selectedPartyType,
+                              isExpanded: true,
+                              decoration: const InputDecoration(
+                                labelText: 'Party Link (Optional)',
+                                border: OutlineInputBorder(),
+                                prefixIcon: Icon(Icons.groups_2_outlined),
+                              ),
+                              items: const [
+                                DropdownMenuItem(value: 'none', child: Text('None (Standalone General Transaction)')),
+                                DropdownMenuItem(value: 'employee', child: Text('Employee')),
+                                DropdownMenuItem(value: 'vendor', child: Text('Purchases (Vendor)')),
+                                DropdownMenuItem(value: 'client', child: Text('Sales (Client)')),
+                                DropdownMenuItem(value: 'other_party', child: Text('Other Parties')),
+                              ],
+                              onChanged: (v) {
+                                if (v != null) _onPartyTypeChanged(v);
+                              },
+                            ),
+                            if (_selectedPartyType != 'none') ...[
+                              const SizedBox(height: 12),
+                              if (_isLoadingParties)
+                                const Padding(
+                                  padding: EdgeInsets.symmetric(vertical: 8),
+                                  child: LinearProgressIndicator(),
+                                )
+                              else
+                                DropdownButtonFormField<int?>(
+                                  key: const Key('gen_party_entity_dropdown'),
+                                  value: _activePartyItems().any((it) => it['id'] == _selectedPartyId)
+                                      ? _selectedPartyId
+                                      : null,
+                                  isExpanded: true,
+                                  decoration: InputDecoration(
+                                    labelText: _selectedPartyType == 'employee'
+                                        ? 'Select Employee *'
+                                        : (_selectedPartyType == 'vendor'
+                                            ? 'Select Vendor *'
+                                            : (_selectedPartyType == 'client'
+                                                ? 'Select Client *'
+                                                : 'Select Other Party *')),
+                                    border: const OutlineInputBorder(),
+                                    prefixIcon: const Icon(Icons.person_search_outlined),
+                                  ),
+                                  items: _activePartyItems()
+                                      .map(
+                                        (it) => DropdownMenuItem<int?>(
+                                          value: it['id'] as int?,
+                                          child: Text(it['label'].toString(), overflow: TextOverflow.ellipsis),
+                                        ),
+                                      )
+                                      .toList(),
+                                  validator: (val) => (_selectedPartyType != 'none' && val == null)
+                                      ? 'Please select a party'
+                                      : null,
+                                  onChanged: (val) {
+                                    final hit = _activePartyItems().firstWhere(
+                                      (it) => it['id'] == val,
+                                      orElse: () => <String, dynamic>{},
+                                    );
+                                    setState(() {
+                                      _selectedPartyId = val;
+                                      _selectedPartyName = hit['label']?.toString();
+                                    });
+                                  },
+                                ),
+                              const SizedBox(height: 6),
+                              Text(
+                                _partyAccountingHint(),
+                                style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade700, fontStyle: FontStyle.italic),
+                              ),
+                            ],
                             const SizedBox(height: 16),
 
                             // Amount & Multi-Account Payment Splits

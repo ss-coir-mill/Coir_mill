@@ -191,7 +191,13 @@ class PaymentSplitsEditor extends StatelessWidget {
                 children: [
                   const Icon(Icons.account_balance_wallet_outlined, size: 16, color: Colors.teal),
                   const SizedBox(width: 6),
-                  Text(title, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold)),
+                  Flexible(
+                    child: Text(
+                      title,
+                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                 ],
               ),
               if (!readOnly && onAddRow != null)

@@ -21,6 +21,7 @@ import '../widgets/payment_splits_editor.dart';
 import '../widgets/read_only_field_display.dart';
 import '../widgets/remark_display.dart';
 import 'package:path/path.dart' as p;
+import 'sales_screen.dart' show showQuickClientFormDialog;
 
 class InvoicesTab extends StatelessWidget {
   const InvoicesTab({super.key});
@@ -1493,6 +1494,32 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     );
   }
 
+  void _applySelectedClientRecord(Map<String, dynamic> c) {
+    final cid = _toIntVal(c['id']);
+    _saleOrderClientId = cid;
+    final cname = (c['company_name'] ?? c['name'] ?? '').toString().trim();
+    final cgst = (c['gstin'] ?? '').toString().trim();
+    final gstMatch = _customers.firstWhere(
+      (gc) =>
+          (cname.isNotEmpty &&
+              ((gc['name_board'] ?? gc['company_name'] ?? '').toString().trim().toLowerCase() ==
+                  cname.toLowerCase())) ||
+          (cgst.isNotEmpty && (gc['gstin'] ?? '').toString().trim().toLowerCase() == cgst.toLowerCase()),
+      orElse: () => <String, dynamic>{},
+    );
+    _selectedCustomerId = gstMatch.isNotEmpty ? _toIntVal(gstMatch['id']) : null;
+    _nameCtrl.text = cname;
+    _gstinCtrl.text = cgst;
+    _stateCtrl.text = (c['state'] != null && c['state'].toString().trim().isNotEmpty)
+        ? c['state'].toString().trim()
+        : (_companyState.isNotEmpty ? _companyState : 'Tamil Nadu');
+    _addrCtrl.text = (c['address'] ?? '').toString();
+    _contactCtrl.text = (c['contact_person'] ?? '').toString();
+    _phoneCtrl.text = (c['phone'] ?? '').toString();
+    _resolveCustomerPeriodBalance();
+    _recalculateBalanceFromInputs();
+  }
+
   void _fillCustomer(int id) {
     final c = _customers.firstWhere((c) => c['id'] == id, orElse: () => <String, dynamic>{});
     if (c.isEmpty) return;
@@ -2124,6 +2151,72 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
 
             // Customer
             _sectionTitle('Customer Details'),
+            if (_saleId == null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<int?>(
+                        key: const Key('gst_client_lookup_dropdown'),
+                        value: _clientsList.any((c) => _toIntVal(c['id']) == _saleOrderClientId)
+                            ? _saleOrderClientId
+                            : null,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Select Client (Lookup)',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        items: _clientsList
+                            .map(
+                              (c) => DropdownMenuItem<int?>(
+                                value: _toIntVal(c['id']),
+                                child: Text(
+                                  (c['company_name'] ?? c['name'] ?? 'Client #${c['id']}').toString(),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: _saving
+                            ? null
+                            : (cid) {
+                                final match = _clientsList.firstWhere(
+                                  (c) => _toIntVal(c['id']) == cid,
+                                  orElse: () => <String, dynamic>{},
+                                );
+                                if (match.isNotEmpty) {
+                                  setState(() => _applySelectedClientRecord(match));
+                                }
+                              },
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      key: const Key('gst_add_client_shortcut'),
+                      onPressed: _saving
+                          ? null
+                          : () async {
+                              final created = await showQuickClientFormDialog(context);
+                              if (created != null && mounted) {
+                                final newId = _toIntVal(created['id']);
+                                setState(() {
+                                  if (newId != null &&
+                                      !_clientsList.any((c) => _toIntVal(c['id']) == newId)) {
+                                    _clientsList.insert(0, created);
+                                  }
+                                  _applySelectedClientRecord(created);
+                                });
+                                await _refreshCustomerPeriodBalances();
+                              }
+                            },
+                      icon: const Icon(Icons.person_add_alt_1_outlined, size: 18),
+                      label: const Text('Add Client'),
+                    ),
+                  ],
+                ),
+              ),
 
             _field(
               _nameCtrl,

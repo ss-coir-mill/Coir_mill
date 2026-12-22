@@ -717,6 +717,9 @@ class Transaction(Base):
     source_section = Column(String(255), nullable=True)
     source_record_id = Column(Integer, nullable=True)
     source_transaction_type = Column(String(255), nullable=True)
+    party_type = Column(String(40), nullable=True, index=True)  # none | employee | vendor | client | other_party
+    party_id = Column(Integer, nullable=True, index=True)
+    party_name = Column(String(255), nullable=True)
     created_at = Column(String(255), nullable=True)
     updated_at = Column(String(255), nullable=True)
 
@@ -1693,6 +1696,25 @@ class PeriodOpeningBalanceAudit(Base):
     changed_by = Column(Integer, nullable=True)
     changed_by_username = Column(String(120), nullable=True)
     changed_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+
+class OtherParty(Base):
+    """Non-employee, non-vendor, non-client counterparty for General Transactions & Balances."""
+    __tablename__ = "other_parties"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True, index=True)
+    offline_id = Column(String(255), nullable=True, index=True)
+    name = Column(String(255), nullable=False, index=True)
+    phone = Column(String(100), nullable=True)
+    address = Column(String(500), nullable=True)
+    bank_accounts = Column(Text, nullable=True)  # JSON list or bank details text
+    upi_ids = Column(Text, nullable=True)  # JSON list or UPI IDs text
+    remarks = Column(Text, nullable=True)
+    is_active = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
+
 
 
 

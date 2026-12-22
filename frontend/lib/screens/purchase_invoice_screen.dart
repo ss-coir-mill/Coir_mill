@@ -15,6 +15,7 @@ import '../widgets/invoice_payment_dialog.dart';
 import '../widgets/party_balance_summary_card.dart';
 import '../widgets/payment_splits_editor.dart';
 import '../widgets/read_only_field_display.dart';
+import 'purchase_screen.dart' show showQuickVendorFormDialog;
 
 class _PurchaseInvoiceItemDraft {
   int? productId;
@@ -265,10 +266,12 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
   List<Map<String, String>> _vendorSavedUpis = [];
 
   bool get _isPurchaseLinked => _linkedPurchaseId != null;
+  late List<dynamic> _vendorsList;
 
   @override
   void initState() {
     super.initState();
+    _vendorsList = List<dynamic>.from(widget.vendors);
     _svc = PurchaseInvoiceService(api: Provider.of<ApiService>(context, listen: false));
     _initData();
   }
@@ -502,7 +505,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
 
   Map<String, dynamic>? _findVendor(int? id) {
     if (id == null) return null;
-    for (final v in widget.vendors) {
+    for (final v in _vendorsList) {
       if (v != null && (v['id'] == id || v['id'].toString() == id.toString())) {
         return Map<String, dynamic>.from(v as Map);
       }
@@ -1910,30 +1913,57 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                     style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
                   ),
                   const SizedBox(height: 6),
-                  DropdownButtonFormField<int?>(
-                    key: const Key('pinv_vendor_dropdown'),
-                    value: widget.vendors.any((v) => _toInt(v['id']) == _selectedVendorId)
-                        ? _selectedVendorId
-                        : null,
-                    isExpanded: true,
-                    decoration: InputDecoration(
-                      labelText: _isPurchaseLinked ? 'Linked Vendor (Read-Only)' : 'Select Vendor *',
-                      border: const OutlineInputBorder(),
-                      isDense: true,
-                      filled: _isPurchaseLinked,
-                      fillColor: _isPurchaseLinked ? Colors.grey.shade100 : null,
-                    ),
-                    items: widget.vendors
-                        .map(
-                          (v) => DropdownMenuItem<int?>(
-                            value: _toInt(v['id']),
-                            child: Text(v['name']?.toString() ?? 'Vendor #${v['id']}'),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: DropdownButtonFormField<int?>(
+                          key: const Key('pinv_vendor_dropdown'),
+                          value: _vendorsList.any((v) => _toInt(v['id']) == _selectedVendorId)
+                              ? _selectedVendorId
+                              : null,
+                          isExpanded: true,
+                          decoration: InputDecoration(
+                            labelText: _isPurchaseLinked ? 'Linked Vendor (Read-Only)' : 'Select Vendor *',
+                            border: const OutlineInputBorder(),
+                            isDense: true,
+                            filled: _isPurchaseLinked,
+                            fillColor: _isPurchaseLinked ? Colors.grey.shade100 : null,
                           ),
-                        )
-                        .toList(),
-                    onChanged: _isPurchaseLinked
-                        ? null
-                        : (val) => setState(() => _applyVendor(val)),
+                          items: _vendorsList
+                              .map(
+                                (v) => DropdownMenuItem<int?>(
+                                  value: _toInt(v['id']),
+                                  child: Text(v['name']?.toString() ?? 'Vendor #${v['id']}'),
+                                ),
+                              )
+                              .toList(),
+                          onChanged: _isPurchaseLinked
+                              ? null
+                              : (val) => setState(() => _applyVendor(val)),
+                        ),
+                      ),
+                      if (!_isPurchaseLinked) ...[
+                        const SizedBox(width: 8),
+                        OutlinedButton.icon(
+                          key: const Key('pinv_add_vendor_shortcut'),
+                          onPressed: () async {
+                            final created = await showQuickVendorFormDialog(context);
+                            if (created != null && mounted) {
+                              final newId = _toInt(created['id']);
+                              setState(() {
+                                if (newId != null &&
+                                    !_vendorsList.any((v) => _toInt(v['id']) == newId)) {
+                                  _vendorsList.insert(0, created);
+                                }
+                                _applyVendor(newId);
+                              });
+                            }
+                          },
+                          icon: const Icon(Icons.add_business_outlined, size: 18),
+                          label: const Text('Add Vendor'),
+                        ),
+                      ],
+                    ],
                   ),
                   Builder(
                     builder: (_) {

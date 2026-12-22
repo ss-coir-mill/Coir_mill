@@ -105,14 +105,24 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
     }
   }
 
-  Future<void> _deleteTransaction(dynamic txnId) async {
+  Future<void> _deleteTransaction(dynamic txnId, [Map<String, dynamic>? txnObj]) async {
     final id = int.tryParse(txnId.toString());
     if (id == null) return;
+    final srcMod = (txnObj?['source_module'] ?? '').toString().toUpperCase();
+    final srcId = int.tryParse(txnObj?['source_record_id']?.toString() ?? '');
+    final parsedSplits = PaymentSplitsHelper.parseSplitsFromDetail(txnObj?['detail']?.toString());
+    final bool isMultiGroup = srcMod == 'GENERAL' &&
+        srcId != null &&
+        (parsedSplits.length > 1 || (txnObj?['offline_id']?.toString().contains('_SPLIT_') ?? false));
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Delete Transaction'),
-        content: Text('Are you sure you want to delete transaction #$id?'),
+        content: Text(
+          isMultiGroup
+              ? 'Delete this General Transaction and all its linked split account entries?'
+              : 'Are you sure you want to delete transaction #$id?',
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(
@@ -125,7 +135,11 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
     );
     if (confirm != true || !mounted) return;
     try {
-      await _txnService.deleteTransaction(id);
+      if (isMultiGroup) {
+        await ApiService().deleteMultiSplitLedgerTransaction(srcId);
+      } else {
+        await _txnService.deleteTransaction(id);
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -1802,10 +1816,13 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
       } catch (_) {}
     }
 
-    // Attempt to extract cleaner counterparty from description / detail
+    // Attempt to extract cleaner counterparty from party_name / description / detail
     String counterparty = txn['module'] != null ? '${txn['module']} Account' : 'Other Entity';
+    final explicitPartyName = (txn['party_name'] ?? detailMap?['party_name'] ?? '').toString().trim();
     final detailEmpName = detailMap?['employee_name']?.toString().trim() ?? '';
-    if (detailEmpName.isNotEmpty) {
+    if (explicitPartyName.isNotEmpty) {
+      counterparty = explicitPartyName;
+    } else if (detailEmpName.isNotEmpty) {
       counterparty = detailEmpName;
     } else if (purpose.startsWith('Salary Payment - ')) {
       counterparty = purpose.replaceFirst('Salary Payment - ', '').split(' (').first.trim();
@@ -2103,7 +2120,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                             tooltip: 'Delete Transaction',
                             padding: EdgeInsets.zero,
                             constraints: const BoxConstraints(),
-                            onPressed: () => _deleteTransaction(txn['id']),
+                            onPressed: () => _deleteTransaction(txn['id'], txn),
                           ),
                         ],
                       ],
@@ -2891,10 +2908,16 @@ class _TransactionDialogState extends State<TransactionDialog> {
   List<dynamic> _employees = [];
   List<dynamic> _vendors = [];
   List<dynamic> _clients = [];
+  List<dynamic> _otherParties = [];
   List<dynamic> _vehicles = [];
   List<dynamic> _assets = [];
   List<dynamic> _products = [];
   List<Map<String, dynamic>> _accounts = [];
+
+  // Optional party link for General Transactions
+  String _partyType = 'none'; // none | employee | vendor | client | other_party
+  int? _partyId;
+  String? _partyName;
   
   // Selected relational IDs
   int? _selectedEmployeeId;
@@ -2979,11 +3002,31 @@ class _TransactionDialogState extends State<TransactionDialog> {
       }
       final srcMod = (txn['source_module'] ?? '').toString().toUpperCase();
       final srcId = int.tryParse(txn['source_record_id']?.toString() ?? '');
+      String? initPartyType = txn['party_type']?.toString().trim();
+      int? initPartyId = int.tryParse(txn['party_id']?.toString() ?? '');
+      String? initPartyName = txn['party_name']?.toString().trim();
+      if ((initPartyType == null || initPartyType.isEmpty) && txn['detail'] != null) {
+        try {
+          final parsed = jsonDecode(txn['detail'].toString());
+          if (parsed is Map) {
+            initPartyType = parsed['party_type']?.toString().trim();
+            initPartyId ??= int.tryParse(parsed['party_id']?.toString() ?? '');
+            initPartyName ??= parsed['party_name']?.toString().trim();
+          }
+        } catch (_) {}
+      }
+      if (initPartyType != null && initPartyType.isNotEmpty && initPartyType != 'none') {
+        _partyType = initPartyType;
+        _partyId = initPartyId;
+        _partyName = initPartyName;
+      }
       final parsedSplits = PaymentSplitsHelper.parseSplitsFromDetail(txn['detail']?.toString());
-      if (srcMod == 'GENERAL' && srcId != null && (parsedSplits.length > 1 || (txn['offline_id']?.toString().contains('_SPLIT_') ?? false))) {
-        _isMultiSplitGroup = true;
+      if (srcMod == 'GENERAL' && srcId != null) {
         _multiSplitSourceRecordId = srcId;
-        _loadMultiSplitGroup(srcId);
+        if (parsedSplits.length > 1 || (txn['offline_id']?.toString().contains('_SPLIT_') ?? false)) {
+          _isMultiSplitGroup = true;
+          _loadMultiSplitGroup(srcId);
+        }
       }
     }
   }
@@ -3012,6 +3055,13 @@ class _TransactionDialogState extends State<TransactionDialog> {
         final totalAmt = (grp['total_amount'] as num?)?.toDouble() ?? PaymentSplitsHelper.totalAmount(_multiSplitEntries);
         _amountCtrl.text = totalAmt.toStringAsFixed(2);
         _paidAmountCtrl.text = totalAmt.toStringAsFixed(2);
+        final gpType = grp['party_type']?.toString().trim();
+        final gpId = int.tryParse(grp['party_id']?.toString() ?? '');
+        if (gpType != null && gpType.isNotEmpty && gpType != 'none') {
+          _partyType = gpType;
+          _partyId = gpId;
+          _partyName = grp['party_name']?.toString();
+        }
       });
     } catch (e) {
       debugPrint('Error loading multi-split transaction group #$sourceRecordId: $e');
@@ -3084,6 +3134,11 @@ class _TransactionDialogState extends State<TransactionDialog> {
         'category': _category ?? 'General',
         'description': _descCtrl.text.trim(),
         'remarks': _remarksCtrl.text.trim(),
+        'party_type': _partyType,
+        if (_partyType != 'none' && _partyId != null) ...{
+          'party_id': _partyId,
+          'party_name': _partyName,
+        },
         'payment_splits': PaymentSplitsHelper.toPayloadList(_multiSplitEntries),
       };
       if (widget.editTxn != null && _multiSplitSourceRecordId != null) {
@@ -3247,6 +3302,10 @@ class _TransactionDialogState extends State<TransactionDialog> {
       final emps = await _apiService.getEmployees();
       final vends = await _apiService.getVendors();
       final clnts = await _apiService.getClients();
+      List<dynamic> others = [];
+      try {
+        others = await _apiService.getOtherParties();
+      } catch (_) {}
       final vehs = await _apiService.getVehicles();
       final asts = await _apiService.getFactoryAssets();
       final prods = await _apiService.getProducts();
@@ -3255,6 +3314,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
           _employees = emps;
           _vendors = vends;
           _clients = clnts;
+          _otherParties = others;
           _vehicles = vehs;
           _assets = asts;
           _products = prods;
@@ -3299,10 +3359,42 @@ class _TransactionDialogState extends State<TransactionDialog> {
     }
     
     final dateStr = DateFormat('yyyy-MM-dd').format(_date);
+    if (_module == 'General' && _partyType != 'none' && _partyId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please select the target party for this General Transaction.')),
+      );
+      return;
+    }
     setState(() => _isSaving = true);
     
     try {
       if (widget.editTxn != null) {
+        final srcMod = (widget.editTxn!['source_module'] ?? '').toString().toUpperCase();
+        if (_module == 'General' && srcMod == 'GENERAL' && _multiSplitSourceRecordId != null) {
+          await _apiService.updateMultiSplitLedgerTransaction(_multiSplitSourceRecordId!, {
+            'txn_date': dateStr,
+            'txn_type': _type,
+            'module': 'General',
+            'category': _category ?? 'General',
+            'description': _descCtrl.text.trim(),
+            'remarks': _remarksCtrl.text.trim(),
+            'party_type': _partyType,
+            if (_partyType != 'none' && _partyId != null) ...{
+              'party_id': _partyId,
+              'party_name': _partyName,
+            },
+            'payment_splits': [
+              {
+                if (_selectedAccountId != null) 'payment_account_id': _selectedAccountId,
+                'payment_account': _account ?? 'Cash',
+                'amount': paidAmount,
+                'payment_mode': _selectedPaymentMode,
+              },
+            ],
+          });
+          if (mounted) Navigator.pop(context, true);
+          return;
+        }
         String ref = widget.editTxn!['reference']?.toString() ?? '';
         if (ref.isEmpty || ref == 'Cash' || ref == 'UPI' || ref == 'Bank Transfer' || ref == 'Cheque') {
           ref = _selectedPaymentMode;
@@ -3509,6 +3601,35 @@ class _TransactionDialogState extends State<TransactionDialog> {
         return;
       }
 
+      if (_module == 'General' && _partyType != 'none' && _partyId != null) {
+        final genRecId = DateTime.now().millisecondsSinceEpoch % 2000000000;
+        await _apiService.createMultiSplitLedgerTransaction({
+          'txn_date': dateStr,
+          'txn_type': _type,
+          'module': 'General',
+          'category': _category ?? 'General',
+          'description': _descCtrl.text.trim(),
+          'remarks': _remarksCtrl.text.trim(),
+          'source_module': 'GENERAL',
+          'source_section': 'GENERAL_TRANSACTION',
+          'source_record_id': genRecId,
+          'source_transaction_type': _type,
+          'party_type': _partyType,
+          'party_id': _partyId,
+          'party_name': _partyName,
+          'payment_splits': [
+            {
+              if (_selectedAccountId != null) 'payment_account_id': _selectedAccountId,
+              'payment_account': _account ?? 'Cash',
+              'amount': paidAmount,
+              'payment_mode': _selectedPaymentMode,
+            },
+          ],
+        });
+        if (mounted) Navigator.pop(context, true);
+        return;
+      }
+
       // Default generic save: deducts only actual paid amount!
       await _txnService.saveTransaction(
         accountId: _selectedAccountId,
@@ -3606,10 +3727,12 @@ class _TransactionDialogState extends State<TransactionDialog> {
                 value: _type,
                 decoration: const InputDecoration(labelText: 'Transaction Type', border: OutlineInputBorder()),
                 items: ['Debit', 'Credit'].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
-                onChanged: widget.editTxn != null ? null : (v) {
-                  setState(() => _type = v!);
-                  _updateProjectedBalance();
-                },
+                onChanged: (widget.editTxn != null && _module != 'General')
+                    ? null
+                    : (v) {
+                        setState(() => _type = v!);
+                        _updateProjectedBalance();
+                      },
               ),
               const SizedBox(height: 12),
               DropdownButtonFormField<String>(
@@ -3630,6 +3753,77 @@ class _TransactionDialogState extends State<TransactionDialog> {
               ),
               const SizedBox(height: 12),
               
+              if (_module == 'General') ...[
+                DropdownButtonFormField<String>(
+                  key: const Key('dl_gen_party_type_dropdown'),
+                  value: _partyType,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Party Link (Optional)',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: const [
+                    DropdownMenuItem(value: 'none', child: Text('None')),
+                    DropdownMenuItem(value: 'employee', child: Text('Employee')),
+                    DropdownMenuItem(value: 'vendor', child: Text('Purchases (Vendor)')),
+                    DropdownMenuItem(value: 'client', child: Text('Sales (Client)')),
+                    DropdownMenuItem(value: 'other_party', child: Text('Other Parties')),
+                  ],
+                  onChanged: (v) => setState(() {
+                    _partyType = v ?? 'none';
+                    _partyId = null;
+                    _partyName = null;
+                  }),
+                ),
+                if (_partyType != 'none') ...[
+                  const SizedBox(height: 12),
+                  Builder(builder: (_) {
+                    final rawList = _partyType == 'employee'
+                        ? _employees
+                        : (_partyType == 'vendor'
+                            ? _vendors
+                            : (_partyType == 'client' ? _clients : _otherParties));
+                    final items = rawList
+                        .whereType<Map>()
+                        .map((e) => {
+                              'id': int.tryParse(e['id']?.toString() ?? ''),
+                              'label': (_partyType == 'client'
+                                      ? (e['company_name'] ?? e['name'] ?? 'Client #${e['id']}')
+                                      : (e['name'] ?? 'Party #${e['id']}'))
+                                  .toString(),
+                            })
+                        .where((e) => e['id'] != null)
+                        .toList();
+                    return DropdownButtonFormField<int?>(
+                      key: const Key('dl_gen_party_entity_dropdown'),
+                      value: items.any((it) => it['id'] == _partyId) ? _partyId : null,
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        labelText: _partyType == 'employee'
+                            ? 'Select Employee *'
+                            : (_partyType == 'vendor'
+                                ? 'Select Vendor *'
+                                : (_partyType == 'client' ? 'Select Client *' : 'Select Other Party *')),
+                        border: const OutlineInputBorder(),
+                      ),
+                      items: items
+                          .map((it) => DropdownMenuItem<int?>(
+                                value: it['id'] as int?,
+                                child: Text(it['label'].toString(), overflow: TextOverflow.ellipsis),
+                              ))
+                          .toList(),
+                      onChanged: (val) {
+                        final hit = items.firstWhere((it) => it['id'] == val, orElse: () => <String, dynamic>{});
+                        setState(() {
+                          _partyId = val;
+                          _partyName = hit['label']?.toString();
+                        });
+                      },
+                    );
+                  }),
+                ],
+                const SizedBox(height: 12),
+              ],
               if (widget.editTxn == null && _module == 'HR & Payroll')
                 DropdownButtonFormField<int>(
                   value: _selectedEmployeeId,
