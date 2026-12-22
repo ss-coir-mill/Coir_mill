@@ -519,6 +519,8 @@ class IntercompanyTransferRequest(BaseModel):
     source_splits: Optional[list[dict]] = None
     target_account_id: Optional[int] = None
     target_account_name: Optional[str] = None
+    target_payment_mode: Optional[str] = None
+    target_splits: Optional[list[dict]] = None
     amount: Optional[float] = None
     txn_date: Optional[str] = None
     payment_mode: Optional[str] = None
@@ -1369,67 +1371,157 @@ def create_intercompany_transfer(
 
     source_committed = False
     src_txns = []
+    tgt_txns = []
     src_txn = None
     tgt_txn = None
     try:
-        target_acc = _resolve_target_receiving_account(
-            target_db,
-            target_company.id,
-            target_account_id=payload.target_account_id,
-            target_account_name=payload.target_account_name,
-        )
+        from services.multi_payment_service import _to_paise, _from_paise
+
+        raw_tgt_splits = getattr(payload, "target_splits", None)
+        target_splits_norm = []
+        if raw_tgt_splits:
+            sum_tgt_p = 0
+            for idx, row in enumerate(raw_tgt_splits):
+                if not isinstance(row, dict):
+                    continue
+                t_amt_f = float(row.get("amount") or 0.0)
+                t_amt_p = _to_paise(t_amt_f)
+                if t_amt_p <= 0:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Receiver payment split #{idx + 1} amount must be greater than zero.",
+                    )
+                t_acc_id = row.get("payment_account_id") if row.get("payment_account_id") is not None else row.get("account_id")
+                t_acc_name = row.get("payment_account") or row.get("payment_account_name") or row.get("account_name")
+                t_acc = _resolve_target_receiving_account(
+                    target_db,
+                    target_company.id,
+                    target_account_id=int(t_acc_id) if t_acc_id is not None else None,
+                    target_account_name=str(t_acc_name) if t_acc_name else None,
+                )
+                t_mode = str(
+                    row.get("payment_mode")
+                    or payload.target_payment_mode
+                    or payload.payment_mode
+                    or t_acc.type
+                    or "Bank Transfer"
+                ).strip() or "Bank Transfer"
+                t_ref = str(row.get("reference_no") or row.get("reference") or transfer_code).strip() or None
+                sum_tgt_p += t_amt_p
+                target_splits_norm.append(
+                    {
+                        "account": t_acc,
+                        "payment_account_id": t_acc.id,
+                        "payment_account": t_acc.name,
+                        "payment_mode": t_mode,
+                        "amount": _from_paise(t_amt_p),
+                        "amount_paise": t_amt_p,
+                        "reference_no": t_ref,
+                    }
+                )
+            if not target_splits_norm:
+                raise HTTPException(status_code=400, detail="At least one receiver payment account is required.")
+            exp_p = _to_paise(amount)
+            if abs(sum_tgt_p - exp_p) > 1:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Total of receiver payment splits ({_from_paise(sum_tgt_p):.2f}) must match "
+                        f"the transfer amount ({_from_paise(exp_p):.2f})."
+                    ),
+                )
+        else:
+            single_target_acc = _resolve_target_receiving_account(
+                target_db,
+                target_company.id,
+                target_account_id=payload.target_account_id,
+                target_account_name=payload.target_account_name,
+            )
+            single_tgt_mode = str(
+                payload.target_payment_mode
+                or payload.payment_mode
+                or single_target_acc.type
+                or "Bank Transfer"
+            ).strip() or "Bank Transfer"
+            target_splits_norm = [
+                {
+                    "account": single_target_acc,
+                    "payment_account_id": single_target_acc.id,
+                    "payment_account": single_target_acc.name,
+                    "payment_mode": single_tgt_mode,
+                    "amount": amount,
+                    "amount_paise": _to_paise(amount),
+                    "reference_no": (payload.reference or "").strip() or None,
+                }
+            ]
+
+        target_acc = target_splits_norm[0]["account"]
 
         from services.common_account_service import get_common_account_key
 
-        tgt_key = get_common_account_key(target_acc)
         for sp in source_splits:
             s_acc = sp["account"]
             s_key = get_common_account_key(s_acc)
-            if is_same_company and s_acc.id == target_acc.id:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Source and receiver payment accounts cannot be the same.",
-                )
-            if s_key and tgt_key and s_key == tgt_key:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Source and receiver refer to the same Common Organization Payment Account.",
-                )
+            for tp in target_splits_norm:
+                t_acc = tp["account"]
+                t_key = get_common_account_key(t_acc)
+                if is_same_company and s_acc.id == t_acc.id:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Source and receiver payment accounts cannot be the same.",
+                    )
+                if s_key and t_key and s_key == t_key:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Source and receiver refer to the same Common Organization Payment Account.",
+                    )
 
         src_acc_ids = [sp["payment_account_id"] for sp in source_splits]
+        tgt_acc_ids = [tp["payment_account_id"] for tp in target_splits_norm]
         if same_physical_db:
-            LockManager.acquire_level4_accounts_sorted(source_db, models.Account, src_acc_ids + [target_acc.id])
+            LockManager.acquire_level4_accounts_sorted(source_db, models.Account, src_acc_ids + tgt_acc_ids)
         else:
             LockManager.acquire_level4_accounts_sorted(source_db, models.Account, src_acc_ids)
-            LockManager.acquire_level4_accounts_sorted(target_db, models.Account, [target_acc.id])
+            LockManager.acquire_level4_accounts_sorted(target_db, models.Account, tgt_acc_ids)
 
-        src_sub = f"{target_company.name} ({target_acc.name})" if is_same_company else target_company.name
+        tgt_summary_names = summarize_split_accounts(target_splits_norm)
         src_summary_names = summarize_split_accounts(source_splits)
+        src_sub = f"{target_company.name} ({tgt_summary_names})" if is_same_company else target_company.name
         tgt_sub = f"{company.name} ({src_summary_names})" if is_same_company else company.name
         src_detail_note = notes_str or (
-            f"Account transfer to {target_acc.name}" if is_same_company else f"Transfer to {target_company.name}"
+            f"Account transfer to {tgt_summary_names}" if is_same_company else f"Transfer to {target_company.name}"
         )
         tgt_detail_note = notes_str or (
             f"Account transfer from {src_summary_names}" if is_same_company else f"Transfer from {company.name}"
         )
 
+        src_modes = list(dict.fromkeys([str(sp.get("payment_mode") or "").strip() for sp in source_splits if str(sp.get("payment_mode") or "").strip()]))
+        tgt_modes = list(dict.fromkeys([str(tp.get("payment_mode") or "").strip() for tp in target_splits_norm if str(tp.get("payment_mode") or "").strip()]))
+
         for idx, sp in enumerate(source_splits):
             s_acc = sp["account"]
+            sp_mode = str(sp.get("payment_mode") or mode_str or "").strip()
+            sp_suffix_parts = [p for p in (sp_mode, notes_str) if p]
+            sp_suffix = f" ({' - '.join(sp_suffix_parts)})" if sp_suffix_parts else ""
             s_desc = (
-                f"Transfer to {target_acc.name}{suffix}"
+                f"Transfer to {tgt_summary_names}{sp_suffix}"
                 if is_same_company
-                else f"Transfer to {target_company.name}{suffix}"
+                else f"Transfer to {target_company.name}{sp_suffix}"
             )
             if len(source_splits) > 1:
                 s_desc = f"{s_desc} [{idx + 1}/{len(source_splits)}: {s_acc.name}]"
             s_det = (
                 build_split_detail_json(
                     source_splits,
-                    base_detail={"note": src_detail_note, "transfer_ref": transfer_code},
+                    base_detail={
+                        "note": src_detail_note,
+                        "transfer_ref": transfer_code,
+                        **({"payment_mode": ", ".join(src_modes)} if src_modes else {}),
+                    },
                     split_group=transfer_code,
                     split_index=idx,
                 )
-                if len(source_splits) > 1
+                if (len(source_splits) > 1 or sp_mode)
                 else src_detail_note
             )
             tx = models.Transaction(
@@ -1443,7 +1535,7 @@ def create_intercompany_transfer(
                 detail=s_det,
                 amount=sp["amount"],
                 payment_account=s_acc.name,
-                reference=transfer_code,
+                reference=sp.get("reference_no") or transfer_code,
                 description=s_desc,
                 source_module="INTERCOMPANY_TRANSFER",
                 source_section="INTERCOMPANY_OUT",
@@ -1458,51 +1550,70 @@ def create_intercompany_transfer(
             tx.source_record_id = tx.id
         src_txn = src_txns[0]
 
-        tgt_desc = (
-            f"Transfer from {src_summary_names}{suffix}"
-            if is_same_company
-            else f"Transfer from {company.name}{suffix}"
-        )
-        tgt_det = (
-            build_split_detail_json(
-                source_splits if is_same_company else [{"payment_account": company.name, "amount": amount}],
-                base_detail={"note": tgt_detail_note, "transfer_ref": transfer_code},
-                split_group=transfer_code,
-                split_index=0,
+        for idx, tp in enumerate(target_splits_norm):
+            t_acc = tp["account"]
+            tp_mode = str(tp.get("payment_mode") or payload.target_payment_mode or mode_str or "").strip()
+            tp_suffix_parts = [p for p in (tp_mode, notes_str) if p]
+            tp_suffix = f" ({' - '.join(tp_suffix_parts)})" if tp_suffix_parts else ""
+            tgt_desc = (
+                f"Transfer from {src_summary_names}{tp_suffix}"
+                if is_same_company
+                else f"Transfer from {company.name}{tp_suffix}"
             )
-            if len(source_splits) > 1 and is_same_company
-            else tgt_detail_note
-        )
-        tgt_txn = models.Transaction(
-            company_id=target_company.id,
-            offline_id=f"{transfer_code}-IN",
-            txn_date=txn_date,
-            txn_type="Credit",
-            module="Inter-Company Transfer",
-            category="Transfer In",
-            subcategory=tgt_sub,
-            detail=tgt_det,
-            amount=amount,
-            payment_account=target_acc.name,
-            reference=transfer_code,
-            description=tgt_desc,
-            source_module="INTERCOMPANY_TRANSFER",
-            source_section="INTERCOMPANY_IN",
-            source_transaction_type="TRANSFER_IN",
-            related_record_id=src_txn.id,
-            created_at=now_str,
-            updated_at=now_str,
-        )
-        target_db.add(tgt_txn)
+            if len(target_splits_norm) > 1:
+                tgt_desc = f"{tgt_desc} [{idx + 1}/{len(target_splits_norm)}: {t_acc.name}]"
+            tgt_det = (
+                build_split_detail_json(
+                    target_splits_norm if not is_same_company else target_splits_norm,
+                    base_detail={
+                        "note": tgt_detail_note,
+                        "transfer_ref": transfer_code,
+                        **({"payment_mode": ", ".join(tgt_modes)} if tgt_modes else {}),
+                    },
+                    split_group=f"{transfer_code}-IN",
+                    split_index=idx,
+                )
+                if (len(target_splits_norm) > 1 or tp_mode)
+                else tgt_detail_note
+            )
+            t_tx = models.Transaction(
+                company_id=target_company.id,
+                offline_id=f"{transfer_code}-IN" if len(target_splits_norm) == 1 else f"{transfer_code}-IN-{idx}",
+                txn_date=txn_date,
+                txn_type="Credit",
+                module="Inter-Company Transfer",
+                category="Transfer In",
+                subcategory=tgt_sub,
+                detail=tgt_det,
+                amount=tp["amount"],
+                payment_account=t_acc.name,
+                reference=tp.get("reference_no") or transfer_code,
+                description=tgt_desc,
+                source_module="INTERCOMPANY_TRANSFER",
+                source_section="INTERCOMPANY_IN",
+                source_transaction_type="TRANSFER_IN",
+                related_record_id=src_txn.id,
+                created_at=now_str,
+                updated_at=now_str,
+            )
+            target_db.add(t_tx)
+            tgt_txns.append(t_tx)
         target_db.flush()
-        tgt_txn.source_record_id = tgt_txn.id
+        for t_tx in tgt_txns:
+            t_tx.source_record_id = t_tx.id
+        tgt_txn = tgt_txns[0]
         for tx in src_txns:
             tx.related_record_id = tgt_txn.id
 
         for sp in source_splits:
             s_acc = sp["account"]
             recalculate_account_balance(source_db, company.id, s_acc.name, s_acc.id, reg_db=reg_db)
-        recalculate_account_balance(target_db, target_company.id, target_acc.name, target_acc.id, reg_db=reg_db)
+        seen_tgt_ids = set()
+        for tp in target_splits_norm:
+            t_acc = tp["account"]
+            if t_acc.id not in seen_tgt_ids:
+                seen_tgt_ids.add(t_acc.id)
+                recalculate_account_balance(target_db, target_company.id, t_acc.name, t_acc.id, reg_db=reg_db)
 
         for tx in src_txns:
             GovernanceAuditHook.record_audit(
@@ -1521,32 +1632,36 @@ def create_intercompany_transfer(
                     "source_splits": serialize_splits_public(source_splits),
                     "target_company_id": target_company.id,
                     "target_company_name": target_company.name,
-                    "target_account": target_acc.name,
+                    "target_account": tgt_summary_names,
+                    "target_splits": serialize_splits_public(target_splits_norm),
                     "amount": tx.amount,
                     "total_amount": amount,
                     "txn_date": txn_date,
                 },
             )
-        GovernanceAuditHook.record_audit(
-            db=target_db,
-            actor=current_user,
-            action="INTERCOMPANY_TRANSFER_IN",
-            entity_type="transactions",
-            entity_id=tgt_txn.id,
-            company_id=target_company.id,
-            organisation_id=target_org_id,
-            after_state={
-                "transfer_ref": transfer_code,
-                "is_same_company": is_same_company,
-                "source_company_id": company.id,
-                "source_company_name": company.name,
-                "source_account": source_acc.name if is_same_company else None,
-                "target_company_id": target_company.id,
-                "target_account": target_acc.name,
-                "amount": amount,
-                "txn_date": txn_date,
-            },
-        )
+        for t_tx in tgt_txns:
+            GovernanceAuditHook.record_audit(
+                db=target_db,
+                actor=current_user,
+                action="INTERCOMPANY_TRANSFER_IN",
+                entity_type="transactions",
+                entity_id=t_tx.id,
+                company_id=target_company.id,
+                organisation_id=target_org_id,
+                after_state={
+                    "transfer_ref": transfer_code,
+                    "is_same_company": is_same_company,
+                    "source_company_id": company.id,
+                    "source_company_name": company.name,
+                    "source_account": source_acc.name if is_same_company else None,
+                    "target_company_id": target_company.id,
+                    "target_account": t_tx.payment_account,
+                    "target_splits": serialize_splits_public(target_splits_norm),
+                    "amount": t_tx.amount,
+                    "total_amount": amount,
+                    "txn_date": txn_date,
+                },
+            )
 
         if same_physical_db:
             source_db.commit()
@@ -1566,6 +1681,7 @@ def create_intercompany_transfer(
             "source_company_name": company.name,
             "source_account_id": source_acc.id,
             "source_account_name": summarize_split_accounts(source_splits),
+            "source_payment_mode": ", ".join(src_modes) if src_modes else mode_str,
             "source_splits": serialize_splits_public(source_splits),
             "source_new_balance": round(float(source_acc.current_balance or 0.0), 2),
             "source_transaction_id": src_txn.id,
@@ -1573,7 +1689,10 @@ def create_intercompany_transfer(
             "target_company_id": target_company.id,
             "target_company_name": target_company.name,
             "target_account_id": target_acc.id,
-            "target_account_name": target_acc.name,
+            "target_account_name": tgt_summary_names,
+            "target_payment_mode": ", ".join(tgt_modes) if tgt_modes else (payload.target_payment_mode or mode_str),
+            "target_splits": serialize_splits_public(target_splits_norm),
+            "target_transaction_ids": [t.id for t in tgt_txns],
         }
         if is_same_company:
             source_db.refresh(target_acc)

@@ -53,6 +53,7 @@ class _IntercompanyTransferScreenState
   List<Map<String, dynamic>> _targetCompanyAccounts = [];
   int? _selectedTargetAccountId;
   String? _selectedTargetAccountName;
+  final List<PaymentSplitEntry> _targetSplits = [];
 
   List<String> _paymentModes = [];
   String? _selectedPaymentMode;
@@ -67,6 +68,9 @@ class _IntercompanyTransferScreenState
   void dispose() {
     for (final s in _sourceSplits) {
       s.dispose();
+    }
+    for (final t in _targetSplits) {
+      t.dispose();
     }
     _amountCtrl.dispose();
     _refCtrl.dispose();
@@ -116,10 +120,27 @@ class _IntercompanyTransferScreenState
         _selectedTargetCompanyId = targetCompanies.isNotEmpty
             ? (targetCompanies.first['id'] as num?)?.toInt()
             : null;
-        _syncTargetCompanyAccounts(_selectedTargetCompanyId);
 
-        _paymentModes = modes.isNotEmpty
+        final rawModes = modes.isNotEmpty
             ? modes
+            : [
+                'Bank Transfer',
+                'NEFT',
+                'RTGS',
+                'IMPS',
+                'UPI',
+                'Cash',
+                'Cheque',
+              ];
+        final uniqueModes = <String>[];
+        for (final m in rawModes) {
+          final clean = m.trim();
+          if (clean.isNotEmpty && !uniqueModes.contains(clean)) {
+            uniqueModes.add(clean);
+          }
+        }
+        _paymentModes = uniqueModes.isNotEmpty
+            ? uniqueModes
             : [
                 'Bank Transfer',
                 'NEFT',
@@ -139,6 +160,7 @@ class _IntercompanyTransferScreenState
             ),
           );
         }
+        _syncTargetCompanyAccounts(_selectedTargetCompanyId);
         _isLoading = false;
       });
     } catch (e) {
@@ -150,11 +172,18 @@ class _IntercompanyTransferScreenState
     }
   }
 
-  void _syncTargetCompanyAccounts(int? targetCompanyId) {
+  void _syncTargetCompanyAccounts(
+    int? targetCompanyId, {
+    bool resetTargetSplits = true,
+  }) {
     if (targetCompanyId == null) {
       _targetCompanyAccounts = [];
       _selectedTargetAccountId = null;
       _selectedTargetAccountName = null;
+      for (final t in _targetSplits) {
+        t.dispose();
+      }
+      _targetSplits.clear();
       return;
     }
     final company = _targetCompanies.firstWhere(
@@ -197,11 +226,46 @@ class _IntercompanyTransferScreenState
     if (parsedAccs.isEmpty) {
       _selectedTargetAccountId = null;
       _selectedTargetAccountName = null;
+      for (final t in _targetSplits) {
+        t.dispose();
+      }
+      _targetSplits.clear();
     } else {
       final preferred =
           TransactionService.pickDefaultAccount(parsedAccs) ?? parsedAccs.first;
-      _selectedTargetAccountId = (preferred['id'] as num?)?.toInt();
-      _selectedTargetAccountName = preferred['name']?.toString();
+      final validIds = parsedAccs
+          .map((a) => (a['id'] as num?)?.toInt())
+          .whereType<int>()
+          .toSet();
+
+      if (resetTargetSplits || _targetSplits.isEmpty) {
+        _selectedTargetAccountId = (preferred['id'] as num?)?.toInt();
+        _selectedTargetAccountName = preferred['name']?.toString();
+        for (final t in _targetSplits) {
+          t.dispose();
+        }
+        _targetSplits.clear();
+        final amtText = (double.tryParse(_amountCtrl.text.trim()) ?? 0.0) > 0
+            ? (double.parse(_amountCtrl.text.trim())).toStringAsFixed(2)
+            : '';
+        _targetSplits.add(
+          PaymentSplitEntry(
+            paymentAccountId: _selectedTargetAccountId,
+            paymentAccountName: _selectedTargetAccountName,
+            initialAmount: amtText,
+            paymentMode: _selectedPaymentMode,
+          ),
+        );
+      } else {
+        for (final t in _targetSplits) {
+          if (t.paymentAccountId == null || !validIds.contains(t.paymentAccountId)) {
+            t.paymentAccountId = (preferred['id'] as num?)?.toInt();
+            t.paymentAccountName = preferred['name']?.toString();
+          }
+        }
+        _selectedTargetAccountId = _targetSplits.first.paymentAccountId;
+        _selectedTargetAccountName = _targetSplits.first.paymentAccountName;
+      }
     }
   }
 
@@ -249,18 +313,22 @@ class _IntercompanyTransferScreenState
       return;
     }
 
-    if (_selectedTargetAccountId == null ||
-        (_selectedTargetAccountName ?? '').trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please select a receiver company bank payment account'),
-        ),
-      );
+    if (_targetSplits.length == 1 && _targetSplits.first.amount <= 0 && amount > 0) {
+      _targetSplits.first.amountCtrl.text = amount.toStringAsFixed(2);
+    }
+
+    final tgtSplitErr = PaymentSplitsHelper.validate(_targetSplits, expectedTotal: amount);
+    if (tgtSplitErr != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Receiver Payment Details: $tgtSplitErr')));
       return;
     }
 
     final splitsPayload = PaymentSplitsHelper.toPayloadList(_sourceSplits);
     final firstSplit = splitsPayload.first;
+    final targetSplitsPayload = PaymentSplitsHelper.toPayloadList(_targetSplits);
+    final firstTargetSplit = targetSplitsPayload.first;
+    final effectiveSrcMode = (firstSplit['payment_mode'] ?? _selectedPaymentMode)?.toString();
+    final effectiveTgtMode = (firstTargetSplit['payment_mode'] ?? effectiveSrcMode)?.toString();
 
     setState(() => _isSaving = true);
     try {
@@ -270,11 +338,13 @@ class _IntercompanyTransferScreenState
         sourceAccountId: (firstSplit['payment_account_id'] as int?) ?? _selectedSourceAccountId,
         sourceAccountName: (firstSplit['payment_account'] ?? _selectedSourceAccountName)?.toString(),
         sourceSplits: splitsPayload,
-        targetAccountId: _selectedTargetAccountId,
-        targetAccountName: _selectedTargetAccountName,
+        targetAccountId: (firstTargetSplit['payment_account_id'] as int?) ?? _selectedTargetAccountId,
+        targetAccountName: (firstTargetSplit['payment_account'] ?? _selectedTargetAccountName)?.toString(),
+        targetPaymentMode: effectiveTgtMode,
+        targetSplits: targetSplitsPayload,
         amount: amount,
         txnDate: dateStr,
-        paymentMode: _selectedPaymentMode,
+        paymentMode: effectiveSrcMode,
         reference: _refCtrl.text.trim(),
         notes: _notesCtrl.text.trim(),
       );
@@ -333,6 +403,16 @@ class _IntercompanyTransferScreenState
     final activeCompanyLabel = _sourceCompanyName.isNotEmpty
         ? _sourceCompanyName
         : company.displayCompanyName;
+    final selectedTargetObj = _targetCompanies.firstWhere(
+      (c) => (c['id'] as num?)?.toInt() == _selectedTargetCompanyId,
+      orElse: () => <String, dynamic>{},
+    );
+    final selectedTargetName = (selectedTargetObj['name'] ?? '').toString().trim();
+    final targetCompanyHeaderLabel = selectedTargetName.isNotEmpty
+        ? (selectedTargetObj['is_current_company'] == true
+            ? '$selectedTargetName (This Company)'
+            : selectedTargetName)
+        : 'Select Company';
 
     return CustomScaffold(
       title: 'Transaction Between Companies',
@@ -397,7 +477,82 @@ class _IntercompanyTransferScreenState
                         ),
                         const SizedBox(height: 16),
 
-                        // Section 1: Source (From)
+                        // 1. Transfer Date & 2. Total Transfer Amount
+                        Card(
+                          elevation: 1.5,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                InkWell(
+                                  key: const Key('ict_transfer_date_field'),
+                                  onTap: _selectDate,
+                                  child: InputDecorator(
+                                    decoration: const InputDecoration(
+                                      labelText: 'Transfer Date *',
+                                      border: OutlineInputBorder(),
+                                      prefixIcon: Icon(Icons.calendar_today),
+                                    ),
+                                    child: Text(
+                                      FormatService.formatDate(_txnDate),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 14),
+                                TextFormField(
+                                  key: const Key('ict_total_amount_field'),
+                                  controller: _amountCtrl,
+                                  keyboardType:
+                                      const TextInputType.numberWithOptions(
+                                          decimal: true),
+                                  inputFormatters: [
+                                    FilteringTextInputFormatter.allow(
+                                        RegExp(r'^\d*\.?\d{0,2}')),
+                                  ],
+                                  decoration: InputDecoration(
+                                    labelText:
+                                        'Total Transfer Amount (${FormatService.currencySymbol}) *',
+                                    border: const OutlineInputBorder(),
+                                    prefixIcon:
+                                        Icon(FormatService.currencyIcon),
+                                    hintText: 'Enter total amount to transfer',
+                                  ),
+                                  onChanged: (val) {
+                                    final parsed =
+                                        double.tryParse(val.trim()) ?? 0.0;
+                                    final formatted = parsed > 0
+                                        ? parsed.toStringAsFixed(2)
+                                        : '';
+                                    if (_sourceSplits.length == 1) {
+                                      _sourceSplits.first.amountCtrl.text =
+                                          formatted;
+                                    }
+                                    if (_targetSplits.length == 1) {
+                                      _targetSplits.first.amountCtrl.text =
+                                          formatted;
+                                    }
+                                    setState(() {});
+                                  },
+                                  validator: (v) {
+                                    final parsed =
+                                        double.tryParse((v ?? '').trim());
+                                    if (parsed == null || parsed <= 0) {
+                                      return 'Enter a valid amount greater than 0';
+                                    }
+                                    return null;
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+
+                        // 3. From : Company Name -> Payment details
                         Card(
                           elevation: 1.5,
                           shape: RoundedRectangleBorder(
@@ -413,11 +568,13 @@ class _IntercompanyTransferScreenState
                                     Icon(Icons.outbound_outlined,
                                         color: Colors.red.shade700, size: 20),
                                     const SizedBox(width: 8),
-                                    Text(
-                                      'From: $activeCompanyLabel',
-                                      style: const TextStyle(
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.bold,
+                                    Expanded(
+                                      child: Text(
+                                        'From : $activeCompanyLabel',
+                                        style: const TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.bold,
+                                        ),
                                       ),
                                     ),
                                   ],
@@ -443,31 +600,64 @@ class _IntercompanyTransferScreenState
                                     entries: _sourceSplits,
                                     accounts: _sourceAccounts,
                                     paymentModes: _paymentModes,
-                                    expectedTotal: (double.tryParse(_amountCtrl.text.trim()) ?? 0.0) > 0
-                                        ? double.tryParse(_amountCtrl.text.trim())
+                                    expectedTotal: (double.tryParse(
+                                                    _amountCtrl.text.trim()) ??
+                                                0.0) >
+                                            0
+                                        ? double.tryParse(
+                                            _amountCtrl.text.trim())
                                         : null,
-                                    showPaymentMode: false,
-                                    title: 'Source Payment Account(s) & Split Amounts',
+                                    showPaymentMode: true,
+                                    showReference: true,
+                                    title: 'Payment details',
                                     onChanged: () {
-                                      final tot = PaymentSplitsHelper.totalAmount(_sourceSplits);
-                                      if (_sourceSplits.length > 1 || (tot > 0 && _amountCtrl.text.trim().isEmpty)) {
-                                        _amountCtrl.text = tot.toStringAsFixed(2);
+                                      final tot =
+                                          PaymentSplitsHelper.totalAmount(
+                                              _sourceSplits);
+                                      if (_sourceSplits.length > 1 ||
+                                          (tot > 0 &&
+                                              _amountCtrl.text
+                                                  .trim()
+                                                  .isEmpty)) {
+                                        _amountCtrl.text =
+                                            tot.toStringAsFixed(2);
+                                        if (_targetSplits.length == 1 &&
+                                            tot > 0) {
+                                          _targetSplits.first.amountCtrl.text =
+                                              tot.toStringAsFixed(2);
+                                        }
                                       }
                                       if (_sourceSplits.isNotEmpty) {
-                                        _selectedSourceAccountId = _sourceSplits.first.paymentAccountId;
-                                        _selectedSourceAccountName = _sourceSplits.first.paymentAccountName;
+                                        _selectedSourceAccountId =
+                                            _sourceSplits
+                                                .first.paymentAccountId;
+                                        _selectedSourceAccountName =
+                                            _sourceSplits
+                                                .first.paymentAccountName;
+                                        _selectedPaymentMode =
+                                            _sourceSplits.first.paymentMode ??
+                                                _selectedPaymentMode;
                                       }
-                                      _syncTargetCompanyAccounts(_selectedTargetCompanyId);
+                                      _syncTargetCompanyAccounts(
+                                        _selectedTargetCompanyId,
+                                        resetTargetSplits: false,
+                                      );
                                       setState(() {});
                                     },
                                     onAddRow: () {
                                       setState(() {
-                                        final def = TransactionService.pickDefaultAccount(_sourceAccounts) ??
-                                            (_sourceAccounts.isNotEmpty ? _sourceAccounts.first : <String, dynamic>{});
+                                        final def = TransactionService
+                                                .pickDefaultAccount(
+                                                    _sourceAccounts) ??
+                                            (_sourceAccounts.isNotEmpty
+                                                ? _sourceAccounts.first
+                                                : <String, dynamic>{});
                                         _sourceSplits.add(
                                           PaymentSplitEntry(
-                                            paymentAccountId: (def['id'] as num?)?.toInt(),
-                                            paymentAccountName: def['name']?.toString(),
+                                            paymentAccountId:
+                                                (def['id'] as num?)?.toInt(),
+                                            paymentAccountName:
+                                                def['name']?.toString(),
                                             paymentMode: _selectedPaymentMode,
                                           ),
                                         );
@@ -477,9 +667,15 @@ class _IntercompanyTransferScreenState
                                       setState(() {
                                         _sourceSplits.removeAt(idx).dispose();
                                         if (_sourceSplits.length > 1) {
-                                          _amountCtrl.text = PaymentSplitsHelper.totalAmount(_sourceSplits).toStringAsFixed(2);
+                                          _amountCtrl.text =
+                                              PaymentSplitsHelper.totalAmount(
+                                                      _sourceSplits)
+                                                  .toStringAsFixed(2);
                                         }
-                                        _syncTargetCompanyAccounts(_selectedTargetCompanyId);
+                                        _syncTargetCompanyAccounts(
+                                          _selectedTargetCompanyId,
+                                          resetTargetSplits: false,
+                                        );
                                       });
                                     },
                                   ),
@@ -489,7 +685,7 @@ class _IntercompanyTransferScreenState
                         ),
                         const SizedBox(height: 12),
 
-                        // Section 2: Amount & Target Company
+                        // 4. To : Company Name -> Payment Details
                         Card(
                           elevation: 1.5,
                           shape: RoundedRectangleBorder(
@@ -502,51 +698,21 @@ class _IntercompanyTransferScreenState
                               children: [
                                 Row(
                                   children: [
-                                    Icon(Icons.swap_horiz_rounded,
-                                        color: Colors.teal.shade700, size: 22),
+                                    Icon(Icons.move_to_inbox_outlined,
+                                        color: Colors.teal.shade700, size: 20),
                                     const SizedBox(width: 8),
-                                    const Text(
-                                      'Transfer Amount & Destination Company',
-                                      style: TextStyle(
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.bold,
+                                    Expanded(
+                                      child: Text(
+                                        'To : $targetCompanyHeaderLabel',
+                                        style: const TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.bold,
+                                        ),
                                       ),
                                     ),
                                   ],
                                 ),
-                                const SizedBox(height: 14),
-                                TextFormField(
-                                  controller: _amountCtrl,
-                                  keyboardType:
-                                      const TextInputType.numberWithOptions(
-                                          decimal: true),
-                                  inputFormatters: [
-                                    FilteringTextInputFormatter.allow(
-                                        RegExp(r'^\d*\.?\d{0,2}')),
-                                  ],
-                                  decoration: InputDecoration(
-                                    labelText: 'Total Transfer Amount (${FormatService.currencySymbol}) *',
-                                    border: const OutlineInputBorder(),
-                                    prefixIcon: Icon(FormatService.currencyIcon),
-                                    hintText: 'Enter amount to transfer',
-                                  ),
-                                  onChanged: (val) {
-                                    final parsed = double.tryParse(val.trim()) ?? 0.0;
-                                    if (_sourceSplits.length == 1) {
-                                      _sourceSplits.first.amountCtrl.text = parsed > 0 ? parsed.toStringAsFixed(2) : '';
-                                    }
-                                    setState(() {});
-                                  },
-                                  validator: (v) {
-                                    final parsed =
-                                        double.tryParse((v ?? '').trim());
-                                    if (parsed == null || parsed <= 0) {
-                                      return 'Enter a valid amount greater than 0';
-                                    }
-                                    return null;
-                                  },
-                                ),
-                                const SizedBox(height: 14),
+                                const SizedBox(height: 12),
                                 if (_targetCompanies.isEmpty)
                                   Container(
                                     padding: const EdgeInsets.all(12),
@@ -563,6 +729,7 @@ class _IntercompanyTransferScreenState
                                   )
                                 else
                                   DropdownButtonFormField<int>(
+                                    key: const Key('ict_target_company_dropdown'),
                                     initialValue: _selectedTargetCompanyId,
                                     isExpanded: true,
                                     decoration: const InputDecoration(
@@ -616,48 +783,67 @@ class _IntercompanyTransferScreenState
                                       ),
                                     )
                                   else
-                                    DropdownButtonFormField<int>(
+                                    PaymentSplitsEditor(
                                       key: ValueKey(
-                                          'target_acc_${_selectedTargetCompanyId ?? 'none'}_${_selectedSourceAccountId ?? 'none'}'),
-                                      initialValue: _selectedTargetAccountId,
-                                      isExpanded: true,
-                                      decoration: const InputDecoration(
-                                        labelText:
-                                            'Receiver Bank Payment Account *',
-                                        border: OutlineInputBorder(),
-                                        prefixIcon: Icon(
-                                            Icons.account_balance_outlined),
-                                      ),
-                                      items: _targetCompanyAccounts.map((acc) {
-                                        final id = (acc['id'] as num?)?.toInt();
-                                        final name = (acc['name'] ?? 'Bank Account')
-                                            .toString();
-                                        final isDef = acc['is_default'] == true;
-                                        return DropdownMenuItem<int>(
-                                          value: id,
-                                          child: Text(
-                                            isDef ? '$name (Default)' : name,
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                        );
-                                      }).toList(),
-                                      onChanged: (val) {
-                                        if (val == null) return;
-                                        final found =
-                                            _targetCompanyAccounts.firstWhere(
-                                          (a) =>
-                                              (a['id'] as num?)?.toInt() == val,
-                                          orElse: () => <String, dynamic>{},
-                                        );
-                                        setState(() {
-                                          _selectedTargetAccountId = val;
+                                          'target_acc_${_selectedTargetCompanyId ?? 'none'}'),
+                                      keyPrefix: 'ict_tgt_splits',
+                                      entries: _targetSplits,
+                                      accounts: _targetCompanyAccounts,
+                                      paymentModes: _paymentModes,
+                                      expectedTotal: (double.tryParse(
+                                                      _amountCtrl.text.trim()) ??
+                                                  0.0) >
+                                              0
+                                          ? double.tryParse(
+                                              _amountCtrl.text.trim())
+                                          : null,
+                                      showPaymentMode: true,
+                                      showReference: true,
+                                      title: 'Payment Details',
+                                      onChanged: () {
+                                        if (_targetSplits.isNotEmpty) {
+                                          _selectedTargetAccountId =
+                                              _targetSplits
+                                                  .first.paymentAccountId;
                                           _selectedTargetAccountName =
-                                              found['name']?.toString();
+                                              _targetSplits
+                                                  .first.paymentAccountName;
+                                        }
+                                        setState(() {});
+                                      },
+                                      onAddRow: () {
+                                        setState(() {
+                                          final def = TransactionService
+                                                  .pickDefaultAccount(
+                                                      _targetCompanyAccounts) ??
+                                              (_targetCompanyAccounts.isNotEmpty
+                                                  ? _targetCompanyAccounts.first
+                                                  : <String, dynamic>{});
+                                          _targetSplits.add(
+                                            PaymentSplitEntry(
+                                              paymentAccountId:
+                                                  (def['id'] as num?)?.toInt(),
+                                              paymentAccountName:
+                                                  def['name']?.toString(),
+                                              paymentMode:
+                                                  _selectedPaymentMode,
+                                            ),
+                                          );
                                         });
                                       },
-                                      validator: (v) => v == null
-                                          ? 'Select a receiver bank payment account'
-                                          : null,
+                                      onRemoveRow: (idx) {
+                                        setState(() {
+                                          _targetSplits.removeAt(idx).dispose();
+                                          if (_targetSplits.isNotEmpty) {
+                                            _selectedTargetAccountId =
+                                                _targetSplits
+                                                    .first.paymentAccountId;
+                                            _selectedTargetAccountName =
+                                                _targetSplits
+                                                    .first.paymentAccountName;
+                                          }
+                                        });
+                                      },
                                     ),
                                 ],
                               ],
@@ -666,7 +852,7 @@ class _IntercompanyTransferScreenState
                         ),
                         const SizedBox(height: 12),
 
-                        // Section 3: Metadata
+                        // 5. Additional Transfer Notes / Reference
                         Card(
                           elevation: 1.5,
                           shape: RoundedRectangleBorder(
@@ -677,38 +863,6 @@ class _IntercompanyTransferScreenState
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                InkWell(
-                                  onTap: _selectDate,
-                                  child: InputDecorator(
-                                    decoration: const InputDecoration(
-                                      labelText: 'Transfer Date',
-                                      border: OutlineInputBorder(),
-                                      prefixIcon: Icon(Icons.calendar_today),
-                                    ),
-                                    child: Text(
-                                      FormatService.formatDate(_txnDate),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(height: 14),
-                                DropdownButtonFormField<String>(
-                                  initialValue: _selectedPaymentMode,
-                                  isExpanded: true,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Payment Mode',
-                                    border: OutlineInputBorder(),
-                                    prefixIcon: Icon(Icons.payments_outlined),
-                                  ),
-                                  items: _paymentModes
-                                      .map((m) => DropdownMenuItem<String>(
-                                            value: m,
-                                            child: Text(m),
-                                          ))
-                                      .toList(),
-                                  onChanged: (val) => setState(
-                                      () => _selectedPaymentMode = val),
-                                ),
-                                const SizedBox(height: 14),
                                 TextFormField(
                                   controller: _refCtrl,
                                   decoration: const InputDecoration(

@@ -75,8 +75,11 @@ class _FakeIntercompanyApiService extends ApiService {
     required int targetCompanyId,
     int? sourceAccountId,
     String? sourceAccountName,
+    List<Map<String, dynamic>>? sourceSplits,
     int? targetAccountId,
     String? targetAccountName,
+    String? targetPaymentMode,
+    List<Map<String, dynamic>>? targetSplits,
     required double amount,
     String? txnDate,
     String? paymentMode,
@@ -262,15 +265,15 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Transaction Between Companies'), findsOneWidget);
-      expect(find.textContaining('From: Alpha Coir'), findsOneWidget);
+      expect(find.textContaining('From : Alpha Coir'), findsOneWidget);
       expect(find.text('Beta Mills (BM2)'), findsOneWidget);
-      expect(find.text('Receiver Bank Payment Account *'), findsOneWidget);
-      expect(find.text('SBI Main (Default)'), findsOneWidget);
+      expect(find.text('Payment Details'), findsOneWidget);
+      expect(find.text('SBI Main'), findsOneWidget);
       expect(find.textContaining('Petty Cash (₹2500.00)'), findsOneWidget);
 
       // Select non-default receiver bank account 'ICICI Current'
-      await tester.ensureVisible(find.text('SBI Main (Default)'));
-      await tester.tap(find.text('SBI Main (Default)'));
+      await tester.ensureVisible(find.text('SBI Main'));
+      await tester.tap(find.text('SBI Main'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('ICICI Current').last);
       await tester.pumpAndSettle();
@@ -290,13 +293,13 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Beta Mills (BM2)').last);
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('SBI Main (Default)'));
-      await tester.tap(find.text('SBI Main (Default)'));
+      await tester.ensureVisible(find.text('SBI Main'));
+      await tester.tap(find.text('SBI Main'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('ICICI Current').last);
       await tester.pumpAndSettle();
 
-      await tester.enterText(find.widgetWithText(TextFormField, 'Amount (₹) *'), '2500');
+      await tester.enterText(find.byKey(const Key('ict_total_amount_field')), '2500');
       await tester.pump();
 
       await tester.ensureVisible(find.text('Send Amount & Update Both Ledgers'));

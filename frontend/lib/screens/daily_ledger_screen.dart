@@ -2398,6 +2398,22 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                     _buildDetailRow('Balance After', '${FormatService.currencySymbol}${balanceAfter.toStringAsFixed(2)}'),
                   if (txn['payment_mode'] != null && txn['payment_mode'].toString().isNotEmpty)
                     _buildDetailRow('Payment Mode', txn['payment_mode'].toString())
+                  else if (() {
+                    try {
+                      final rawDet = txn['detail']?.toString().trim() ?? '';
+                      if (rawDet.startsWith('{')) {
+                        final parsed = jsonDecode(rawDet);
+                        if (parsed is Map && (parsed['payment_mode']?.toString().trim() ?? '').isNotEmpty) {
+                          return true;
+                        }
+                      }
+                    } catch (_) {}
+                    return false;
+                  }())
+                    _buildDetailRow(
+                      'Payment Mode',
+                      (jsonDecode(txn['detail'].toString()) as Map)['payment_mode'].toString(),
+                    )
                   else if (txn['reference'] != null && txn['reference'].toString().isNotEmpty)
                     _buildDetailRow('Payment Mode / Ref', txn['reference'].toString()),
                   _buildDetailRow('Module & Category', '${sourceDef.displayName} • ${txn['category'] ?? ''}'),

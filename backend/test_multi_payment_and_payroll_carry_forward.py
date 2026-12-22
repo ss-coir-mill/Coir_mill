@@ -702,11 +702,19 @@ def test_general_multi_split_and_intercompany_multi_source_transfer(mp_env):
                 {"payment_account_id": cash_id, "amount": 1000.0, "payment_mode": "Cash"},
                 {"payment_account_id": bank1_id, "amount": 2000.0, "payment_mode": "NEFT"},
             ],
+            "target_payment_mode": "RTGS",
+            "target_splits": [
+                {"payment_account_id": target_bank_id, "amount": 3000.0, "payment_mode": "RTGS"},
+            ],
         },
     )
     assert ic_res.status_code == 200, ic_res.text
     ic_data = ic_res.json()
     assert ic_data["amount"] == pytest.approx(3000.0)
+    assert ic_data["source_payment_mode"] == "Cash, NEFT"
+    assert ic_data["target_payment_mode"] == "RTGS"
+    assert len(ic_data["target_splits"]) == 1
+    assert ic_data["target_splits"][0]["payment_mode"] == "RTGS"
     assert _acc_bal(db, cash_id) == pytest.approx(c_cash_pre - 1000.0)
     assert _acc_bal(db, bank1_id) == pytest.approx(c_bank1_pre - 2000.0)
     assert _acc_bal(db, target_bank_id) == pytest.approx(b_tgt_0 + 3000.0)

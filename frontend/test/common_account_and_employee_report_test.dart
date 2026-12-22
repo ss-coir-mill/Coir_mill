@@ -134,8 +134,11 @@ class _FakeFeatureApiService extends ApiService {
     required int targetCompanyId,
     int? sourceAccountId,
     String? sourceAccountName,
+    List<Map<String, dynamic>>? sourceSplits,
     int? targetAccountId,
     String? targetAccountName,
+    String? targetPaymentMode,
+    List<Map<String, dynamic>>? targetSplits,
     required double amount,
     String? txnDate,
     String? paymentMode,
@@ -354,7 +357,7 @@ void main() {
     // Source defaulted to HDFC Bank (11), so Receiver excludes 11 and picks KVB Bank (13)
     expect(find.text('KVB Bank'), findsOneWidget);
 
-    await tester.enterText(find.widgetWithText(TextFormField, 'Amount (₹) *'), '2000');
+    await tester.enterText(find.byKey(const Key('ict_total_amount_field')), '2000');
     await tester.ensureVisible(find.text('Send Amount & Update Both Ledgers'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Send Amount & Update Both Ledgers'));
