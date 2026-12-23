@@ -25,6 +25,34 @@ class AssetService {
     }
   }
 
+  Future<bool> _trySilentReauth() async {
+    try {
+      await _initBaseUrl();
+      final prefs = await SharedPreferences.getInstance();
+      final username = prefs.getString('saved_username')?.trim();
+      final password = prefs.getString('saved_password');
+      if (username == null || username.isEmpty || password == null || password.isEmpty) {
+        return false;
+      }
+      final resp = await http.post(
+        Uri.parse('$_baseUrl/auth/token'),
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: {'username': username, 'password': password},
+      ).timeout(const Duration(seconds: 20));
+      if (resp.statusCode == 200) {
+        final data = jsonDecode(resp.body);
+        final newToken = data['access_token']?.toString();
+        if (newToken != null && newToken.isNotEmpty) {
+          await prefs.setString('jwt_token', newToken);
+          return true;
+        }
+      }
+    } catch (e) {
+      debugPrint('[AssetService] Silent reauth error: $e');
+    }
+    return false;
+  }
+
   Future<Map<String, String>> _getHeaders() async {
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString('jwt_token') ?? '';
@@ -36,6 +64,8 @@ class AssetService {
       if (companyId != null && companyId > 0) 'X-Company-ID': companyId.toString(),
     };
   }
+
+  String? lastDocumentError;
 
   // ── Query Assets Registry ──────────────────────────────────────────────────
   Future<List<Map<String, dynamic>>> getAssets({
@@ -216,16 +246,30 @@ class AssetService {
 
   // ── Asset Documents (Decisions 33 & 34) ────────────────────────────────────
   Future<List<Map<String, dynamic>>> getAssetDocuments(int assetId, {bool includeAllVersions = false}) async {
+    lastDocumentError = null;
     try {
       await _initBaseUrl();
-      final headers = await _getHeaders();
+      var headers = await _getHeaders();
       final uri = Uri.parse('$_baseUrl/api/v1/assets/$assetId/documents?include_all_versions=$includeAllVersions');
-      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 401 && await _trySilentReauth()) {
+        headers = await _getHeaders();
+        res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      }
       if (res.statusCode == 200) {
         final List<dynamic> data = jsonDecode(res.body);
         return data.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      } else {
+        String detail = 'Failed to load documents (HTTP ${res.statusCode})';
+        try {
+          final body = jsonDecode(res.body);
+          if (body is Map && body['detail'] != null) detail = body['detail'].toString();
+        } catch (_) {}
+        lastDocumentError = detail;
+        debugPrint('[AssetService] getAssetDocuments failed: ${res.statusCode} $detail');
       }
     } catch (e) {
+      lastDocumentError = 'Network error loading documents: $e';
       debugPrint('[AssetService] getAssetDocuments error: $e');
     }
     return [];
@@ -244,17 +288,17 @@ class AssetService {
     String? expiryDate,
     String? comments,
   }) async {
-    try {
-      await _initBaseUrl();
-      final prefs = await SharedPreferences.getInstance();
-      final token = prefs.getString('jwt_token') ?? '';
-      final rawCompId = prefs.get('company_id') ?? prefs.get('selected_company_id');
+    await _initBaseUrl();
+    final prefs = await SharedPreferences.getInstance();
+    var token = prefs.getString('jwt_token') ?? '';
+    final rawCompId = prefs.get('company_id') ?? prefs.get('selected_company_id');
     final companyId = rawCompId is int ? rawCompId : int.tryParse(rawCompId?.toString() ?? '');
 
+    Future<http.Response> sendUpload(String activeToken) async {
       final uri = Uri.parse('$_baseUrl/api/v1/assets/$assetId/documents');
       final request = http.MultipartRequest('POST', uri);
 
-      request.headers['Authorization'] = 'Bearer $token';
+      request.headers['Authorization'] = 'Bearer $activeToken';
       if (companyId != null && companyId > 0) {
         request.headers['X-Company-ID'] = companyId.toString();
       }
@@ -276,26 +320,42 @@ class AssetService {
         ),
       );
 
-      final streamedResponse = await request.send().timeout(const Duration(seconds: 30));
-      final response = await http.Response.fromStream(streamedResponse);
-
-      if (response.statusCode == 200 || response.statusCode == 201) {
-        return jsonDecode(response.body) as Map<String, dynamic>;
-      } else {
-        debugPrint('[AssetService] uploadAssetDocument failed: ${response.statusCode} ${response.body}');
-      }
-    } catch (e) {
-      debugPrint('[AssetService] uploadAssetDocument error: $e');
+      final streamedResponse = await request.send().timeout(const Duration(seconds: 45));
+      return await http.Response.fromStream(streamedResponse);
     }
-    return null;
+
+    var response = await sendUpload(token);
+    if (response.statusCode == 401 && await _trySilentReauth()) {
+      token = (await SharedPreferences.getInstance()).getString('jwt_token') ?? token;
+      response = await sendUpload(token);
+    }
+
+    if (response.statusCode == 200 || response.statusCode == 201) {
+      SyncService.notifyDataChanged();
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    }
+
+    String detail = 'Document upload failed (HTTP ${response.statusCode})';
+    try {
+      final err = jsonDecode(response.body);
+      if (err is Map && err['detail'] != null) {
+        detail = err['detail'].toString();
+      }
+    } catch (_) {}
+    debugPrint('[AssetService] uploadAssetDocument failed: ${response.statusCode} $detail');
+    throw Exception(detail);
   }
 
   Future<bool> updateAssetDocument(int assetId, int docId, Map<String, dynamic> payload) async {
     try {
       await _initBaseUrl();
-      final headers = await _getHeaders();
+      var headers = await _getHeaders();
       final uri = Uri.parse('$_baseUrl/api/v1/assets/$assetId/documents/$docId');
-      final res = await http.put(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 15));
+      var res = await http.put(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 401 && await _trySilentReauth()) {
+        headers = await _getHeaders();
+        res = await http.put(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 15));
+      }
       return res.statusCode == 200;
     } catch (e) {
       debugPrint('[AssetService] updateAssetDocument error: $e');
@@ -306,22 +366,36 @@ class AssetService {
   Future<bool> deleteAssetDocument(int assetId, int docId) async {
     try {
       await _initBaseUrl();
-      final headers = await _getHeaders();
+      var headers = await _getHeaders();
       final uri = Uri.parse('$_baseUrl/api/v1/assets/$assetId/documents/$docId');
-      final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 15));
-      return res.statusCode == 200;
+      var res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 401 && await _trySilentReauth()) {
+        headers = await _getHeaders();
+        res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 15));
+      }
+      if (res.statusCode == 200) {
+        SyncService.notifyDataChanged();
+        return true;
+      }
+      return false;
     } catch (e) {
       debugPrint('[AssetService] deleteAssetDocument error: $e');
       return false;
     }
   }
 
-  Future<Uint8List?> downloadAssetDocument(int assetId, int docId) async {
+  Future<Uint8List?> downloadAssetDocument(int assetId, int docId, {bool asAttachment = false}) async {
     try {
       await _initBaseUrl();
-      final headers = await _getHeaders();
-      final uri = Uri.parse('$_baseUrl/api/v1/assets/$assetId/documents/$docId/download');
-      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 30));
+      var headers = await _getHeaders();
+      final uri = Uri.parse(
+        '$_baseUrl/api/v1/assets/$assetId/documents/$docId/download${asAttachment ? '?download=true' : ''}',
+      );
+      var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 45));
+      if (res.statusCode == 401 && await _trySilentReauth()) {
+        headers = await _getHeaders();
+        res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 45));
+      }
       if (res.statusCode == 200) {
         return res.bodyBytes;
       } else {

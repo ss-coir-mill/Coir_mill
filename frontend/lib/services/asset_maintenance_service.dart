@@ -25,10 +25,37 @@ class AssetMaintenanceService {
     }
   }
 
+  Future<bool> _trySilentReauth() async {
+    try {
+      await _initBaseUrl();
+      final prefs = await SharedPreferences.getInstance();
+      final username = prefs.getString('saved_username')?.trim();
+      final password = prefs.getString('saved_password');
+      if (username == null || username.isEmpty || password == null || password.isEmpty) {
+        return false;
+      }
+      final resp = await http.post(
+        Uri.parse('$_baseUrl/auth/token'),
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: {'username': username, 'password': password},
+      ).timeout(const Duration(seconds: 20));
+      if (resp.statusCode == 200) {
+        final data = jsonDecode(resp.body);
+        final newToken = data['access_token']?.toString();
+        if (newToken != null && newToken.isNotEmpty) {
+          await prefs.setString('jwt_token', newToken);
+          return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
   Future<Map<String, String>> _getHeaders() async {
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString('jwt_token') ?? '';
-    final companyId = prefs.getInt('company_id') ?? prefs.getInt('selected_company_id');
+    final rawCompId = prefs.get('company_id') ?? prefs.get('selected_company_id');
+    final companyId = rawCompId is int ? rawCompId : int.tryParse(rawCompId?.toString() ?? '');
     return {
       'Content-Type': 'application/json',
       'Authorization': 'Bearer $token',
@@ -214,31 +241,38 @@ class AssetMaintenanceService {
     try {
       await _initBaseUrl();
       final prefs = await SharedPreferences.getInstance();
-      final token = prefs.getString('jwt_token') ?? '';
-      final companyId = prefs.getInt('company_id') ?? prefs.getInt('selected_company_id');
+      var token = prefs.getString('jwt_token') ?? '';
+      final rawCompId = prefs.get('company_id') ?? prefs.get('selected_company_id');
+      final companyId = rawCompId is int ? rawCompId : int.tryParse(rawCompId?.toString() ?? '');
 
-      final uri = Uri.parse('$_baseUrl/api/v1/asset-maintenance/$maintenanceId/documents');
-      final request = http.MultipartRequest('POST', uri);
-      request.headers['Authorization'] = 'Bearer $token';
-      if (companyId != null && companyId > 0) {
-        request.headers['X-Company-ID'] = companyId.toString();
+      Future<http.Response> sendReq(String activeToken) async {
+        final uri = Uri.parse('$_baseUrl/api/v1/asset-maintenance/$maintenanceId/documents');
+        final request = http.MultipartRequest('POST', uri);
+        request.headers['Authorization'] = 'Bearer $activeToken';
+        if (companyId != null && companyId > 0) {
+          request.headers['X-Company-ID'] = companyId.toString();
+        }
+        request.fields['title'] = title;
+        request.fields['document_category'] = documentCategory;
+        request.files.add(
+          http.MultipartFile.fromBytes(
+            'file',
+            fileBytes,
+            filename: fileName,
+          ),
+        );
+        final streamedResponse = await request.send().timeout(const Duration(seconds: 45));
+        return await http.Response.fromStream(streamedResponse);
       }
 
-      request.fields['title'] = title;
-      request.fields['document_category'] = documentCategory;
+      var res = await sendReq(token);
+      if (res.statusCode == 401 && await _trySilentReauth()) {
+        token = (await SharedPreferences.getInstance()).getString('jwt_token') ?? token;
+        res = await sendReq(token);
+      }
 
-      request.files.add(
-        http.MultipartFile.fromBytes(
-          'file',
-          fileBytes,
-          filename: fileName,
-        ),
-      );
-
-      final streamedResponse = await request.send().timeout(const Duration(seconds: 30));
-      final res = await http.Response.fromStream(streamedResponse);
-
-      if (res.statusCode == 201) {
+      if (res.statusCode == 201 || res.statusCode == 200) {
+        SyncService.notifyDataChanged();
         return {'success': true, 'data': jsonDecode(res.body)};
       } else {
         final err = jsonDecode(res.body);
@@ -247,6 +281,27 @@ class AssetMaintenanceService {
     } catch (e) {
       return {'success': false, 'error': e.toString()};
     }
+  }
+
+  Future<Uint8List?> downloadDocumentBytes(int docId, {bool asAttachment = false}) async {
+    try {
+      await _initBaseUrl();
+      var headers = await _getHeaders();
+      final uri = Uri.parse(
+        '$_baseUrl/api/v1/asset-maintenance/documents/$docId/download${asAttachment ? '?download=true' : ''}',
+      );
+      var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 45));
+      if (res.statusCode == 401 && await _trySilentReauth()) {
+        headers = await _getHeaders();
+        res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 45));
+      }
+      if (res.statusCode == 200) {
+        return res.bodyBytes;
+      }
+    } catch (e) {
+      debugPrint('[AssetMaintenanceService] downloadDocumentBytes error: $e');
+    }
+    return null;
   }
 
   // ── Get Document Download URL ──────────────────────────────────────────────

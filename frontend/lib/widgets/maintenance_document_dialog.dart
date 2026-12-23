@@ -1,9 +1,7 @@
-import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:file_picker/file_picker.dart';
-import 'package:url_launcher/url_launcher.dart';
 import '../services/asset_maintenance_service.dart';
+import 'document_capture_helper.dart';
 
 class MaintenanceDocumentDialog extends StatefulWidget {
   final int maintenanceId;
@@ -68,49 +66,30 @@ class _MaintenanceDocumentDialogState extends State<MaintenanceDocumentDialog> {
   }
 
   Future<void> _pickFile() async {
-    try {
-      final files = await FilePicker.pickFiles();
-      if (files.isNotEmpty) {
-        final fileItem = files.first;
-        // file_picker 13.x: PlatformFile has no .bytes; use readAsBytes()
-        Uint8List bytes;
-        try {
-          bytes = await fileItem.readAsBytes();
-        } catch (_) {
-          if (fileItem.path != null) {
-            bytes = await File(fileItem.path!).readAsBytes();
-          } else {
-            rethrow;
-          }
+    final picked = await DocumentCaptureHelper.pickFile(context);
+    if (picked != null && mounted) {
+      setState(() {
+        _pickedFileName = picked.fileName;
+        _pickedFileBytes = picked.bytes;
+        _pickedFileSize = picked.sizeBytes;
+        if (_titleController.text.trim().isEmpty) {
+          _titleController.text = picked.fileName;
         }
+      });
+    }
+  }
 
-        if (bytes.length > 10 * 1024 * 1024) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('File exceeds 10 MB limit (Decision 34 Safety Rule).'),
-                backgroundColor: Colors.red,
-              ),
-            );
-          }
-          return;
+  Future<void> _takePhoto() async {
+    final captured = await DocumentCaptureHelper.takePhotoWithPreview(context);
+    if (captured != null && mounted) {
+      setState(() {
+        _pickedFileName = captured.fileName;
+        _pickedFileBytes = captured.bytes;
+        _pickedFileSize = captured.sizeBytes;
+        if (_titleController.text.trim().isEmpty) {
+          _titleController.text = captured.fileName;
         }
-
-        setState(() {
-          _pickedFileName = fileItem.name;
-          _pickedFileBytes = bytes;
-          _pickedFileSize = bytes.length;
-          if (_titleController.text.trim().isEmpty) {
-            _titleController.text = fileItem.name;
-          }
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('File picking error: $e')),
-        );
-      }
+      });
     }
   }
 
@@ -164,18 +143,44 @@ class _MaintenanceDocumentDialogState extends State<MaintenanceDocumentDialog> {
     }
   }
 
-  Future<void> _openDownloadUrl(int docId) async {
-    final url = await _maintService.getDocumentDownloadUrl(docId);
-    final uri = Uri.parse(url);
-    if (await canLaunchUrl(uri)) {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } else {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not launch URL: $url')),
-        );
-      }
+  Future<void> _viewExistingDoc(Map<String, dynamic> doc) async {
+    final docId = int.tryParse(doc['id']?.toString() ?? '');
+    if (docId == null) return;
+    final fileName = (doc['file_name'] ?? 'document').toString();
+    final bytes = await _maintService.downloadDocumentBytes(docId);
+    if (!mounted) return;
+    if (bytes == null || bytes.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Failed to load maintenance document.')),
+      );
+      return;
     }
+    await DocumentCaptureHelper.viewDocumentBytes(
+      context,
+      bytes: bytes,
+      fileName: fileName,
+      mimeType: doc['mime_type']?.toString(),
+    );
+  }
+
+  Future<void> _downloadExistingDoc(Map<String, dynamic> doc) async {
+    final docId = int.tryParse(doc['id']?.toString() ?? '');
+    if (docId == null) return;
+    final fileName = (doc['file_name'] ?? 'document').toString();
+    final bytes = await _maintService.downloadDocumentBytes(docId, asAttachment: true);
+    if (!mounted) return;
+    if (bytes == null || bytes.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Failed to download maintenance document.')),
+      );
+      return;
+    }
+    await DocumentCaptureHelper.saveDocumentBytes(
+      context,
+      bytes: bytes,
+      fileName: fileName,
+      mimeType: doc['mime_type']?.toString(),
+    );
   }
 
   @override
@@ -271,42 +276,66 @@ class _MaintenanceDocumentDialogState extends State<MaintenanceDocumentDialog> {
                           ),
                           const SizedBox(height: 16),
 
-                          // File picker button / dropzone
-                          InkWell(
-                            onTap: _pickFile,
-                            borderRadius: BorderRadius.circular(8),
-                            child: Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-                              decoration: BoxDecoration(
-                                color: Colors.blue.shade50.withOpacity(0.5),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(
-                                  color: _pickedFileName != null ? Colors.green : Colors.blue.shade200,
-                                  width: _pickedFileName != null ? 1.5 : 1,
-                                ),
+                          // File picker & camera capture box
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                            decoration: BoxDecoration(
+                              color: Colors.blue.shade50.withOpacity(0.5),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: _pickedFileName != null ? Colors.green : Colors.blue.shade200,
+                                width: _pickedFileName != null ? 1.5 : 1,
                               ),
-                              child: Column(
-                                children: [
-                                  Icon(
-                                    _pickedFileName != null ? Icons.check_circle : Icons.cloud_upload_outlined,
-                                    size: 36,
-                                    color: _pickedFileName != null ? Colors.green : Colors.blue,
+                            ),
+                            child: Column(
+                              children: [
+                                if (_pickedFileName != null &&
+                                    _pickedFileBytes != null &&
+                                    DocumentCaptureHelper.isImageFile(_pickedFileName!)) ...[
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(6),
+                                    child: Image.memory(_pickedFileBytes!, height: 120, fit: BoxFit.contain),
                                   ),
                                   const SizedBox(height: 8),
-                                  Text(
-                                    _pickedFileName != null
-                                        ? 'Selected: $_pickedFileName (${(_pickedFileSize! / 1024).toStringAsFixed(1)} KB)'
-                                        : 'Click to select Invoice PDF or Replaced Parts Photo (Max 10 MB)',
-                                    style: TextStyle(
-                                      fontWeight: _pickedFileName != null ? FontWeight.bold : FontWeight.normal,
-                                      color: _pickedFileName != null ? Colors.green.shade900 : Colors.blue.shade900,
-                                      fontSize: 13,
-                                    ),
-                                    textAlign: TextAlign.center,
+                                ] else ...[
+                                  Icon(
+                                    _pickedFileName != null ? Icons.check_circle : Icons.cloud_upload_outlined,
+                                    size: 32,
+                                    color: _pickedFileName != null ? Colors.green : Colors.blue,
                                   ),
+                                  const SizedBox(height: 6),
                                 ],
-                              ),
+                                Text(
+                                  _pickedFileName != null
+                                      ? 'Selected: $_pickedFileName (${DocumentCaptureHelper.formatFileSize(_pickedFileSize ?? 0)})'
+                                      : 'Choose a file or capture a photo with camera (Max 10 MB)',
+                                  style: TextStyle(
+                                    fontWeight: _pickedFileName != null ? FontWeight.bold : FontWeight.normal,
+                                    color: _pickedFileName != null ? Colors.green.shade900 : Colors.blue.shade900,
+                                    fontSize: 13,
+                                  ),
+                                  textAlign: TextAlign.center,
+                                ),
+                                const SizedBox(height: 10),
+                                Wrap(
+                                  spacing: 10,
+                                  runSpacing: 8,
+                                  alignment: WrapAlignment.center,
+                                  children: [
+                                    FilledButton.tonalIcon(
+                                      onPressed: _isUploading ? null : _pickFile,
+                                      icon: const Icon(Icons.file_open, size: 16),
+                                      label: const Text('Choose File'),
+                                    ),
+                                    FilledButton.tonalIcon(
+                                      onPressed: _isUploading ? null : _takePhoto,
+                                      icon: const Icon(Icons.camera_alt_outlined, size: 16),
+                                      label: const Text('Take Photo'),
+                                    ),
+                                  ],
+                                ),
+                              ],
                             ),
                           ),
                           const SizedBox(height: 16),
@@ -318,12 +347,57 @@ class _MaintenanceDocumentDialogState extends State<MaintenanceDocumentDialog> {
                               icon: _isUploading
                                   ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
                                   : const Icon(Icons.upload_file),
-                              label: const Text('Store in MySQL LONGBLOB'),
+                              label: const Text('Upload Document'),
                             ),
                           ),
                         ],
                       ),
                     ),
+
+                    if (_isLoading)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 12),
+                        child: Center(child: CircularProgressIndicator()),
+                      )
+                    else if (((_maintenanceDetail?['documents'] as List?) ?? []).isNotEmpty) ...[
+                      const SizedBox(height: 16),
+                      const Divider(),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Uploaded Documents (${(_maintenanceDetail?['documents'] as List).length})',
+                        style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
+                      ),
+                      const SizedBox(height: 8),
+                      ...((_maintenanceDetail?['documents'] as List).whereType<Map>().map((rawDoc) {
+                        final doc = Map<String, dynamic>.from(rawDoc);
+                        final fileName = (doc['file_name'] ?? 'document').toString();
+                        final isImg = DocumentCaptureHelper.isImageFile(fileName);
+                        return Card(
+                          margin: const EdgeInsets.only(bottom: 6),
+                          child: ListTile(
+                            dense: true,
+                            leading: Icon(isImg ? Icons.image_outlined : Icons.attach_file, color: Colors.teal),
+                            title: Text((doc['title'] ?? fileName).toString(), style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5)),
+                            subtitle: Text('${doc['document_category'] ?? 'Invoice'} • $fileName', style: const TextStyle(fontSize: 11)),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  icon: const Icon(Icons.visibility, size: 18, color: Colors.teal),
+                                  tooltip: 'View',
+                                  onPressed: () => _viewExistingDoc(doc),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.download, size: 18, color: Colors.indigo),
+                                  tooltip: 'Download',
+                                  onPressed: () => _downloadExistingDoc(doc),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      })),
+                    ],
 
                     const SizedBox(height: 24),
                     const Divider(),

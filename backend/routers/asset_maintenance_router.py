@@ -10,6 +10,7 @@ Follows:
 
 import hashlib
 import json
+import os
 from typing import List, Optional, Any, Dict
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, status
@@ -201,7 +202,17 @@ def _verify_maintenance_access(db: Session, user: models.User, company_id: int, 
         "assets.manage", "universal_assets.manage",
     }
     if action == "view":
-        valid_perms.update({"assets.view", "universal_assets.view", "assets:read", "assets:view"})
+        valid_perms.update({
+            "assets.view",
+            "universal_assets.view",
+            "assets.documents.view",
+            "universal_assets.document.view",
+            "assets.registry.view_details",
+            "assets:read",
+            "assets:view",
+        })
+    elif action == "create":
+        valid_perms.update({"assets.documents.upload", "universal_assets.document.upload"})
     elif action == "payment":
         valid_perms.update({
             "assets.maintenance.pay", "universal_assets.maintenance.pay",
@@ -1023,7 +1034,18 @@ def attach_maintenance_document(
         title=title.strip(),
         file_name=file.filename or "attachment.pdf",
         file_size=file_size,
-        mime_type=file.content_type or "application/octet-stream",
+        mime_type=(
+            file.content_type
+            if (file.content_type and file.content_type != "application/octet-stream")
+            else {
+                ".pdf": "application/pdf",
+                ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg",
+                ".png": "image/png",
+                ".webp": "image/webp",
+                ".gif": "image/gif",
+            }.get(os.path.splitext((file.filename or "").strip())[1].lower(), "application/octet-stream")
+        ),
         sha256_hash=sha256,
         document_number=document_number.strip() if document_number else None,
         effective_date=parsed_eff,
@@ -1056,6 +1078,7 @@ def attach_maintenance_document(
 @router.get("/documents/{doc_id}/download")
 def download_document(
     doc_id: int,
+    download: bool = Query(False),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db)
@@ -1067,7 +1090,8 @@ def download_document(
 
     doc = db.query(UniversalAssetDocument).filter(
         UniversalAssetDocument.id == doc_id,
-        UniversalAssetDocument.company_id == company_id
+        UniversalAssetDocument.company_id == company_id,
+        UniversalAssetDocument.is_active == True
     ).first()
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found.")
@@ -1076,10 +1100,23 @@ def download_document(
     if not blob:
         raise HTTPException(status_code=404, detail="Document binary payload not found.")
 
+    disposition = "attachment" if download else "inline"
+    safe_name = os.path.basename(doc.file_name or "document").replace('"', '')
+    ct = (doc.mime_type or "").strip().lower()
+    if not ct or ct == "application/octet-stream":
+        ct = {
+            ".pdf": "application/pdf",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".png": "image/png",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
+        }.get(os.path.splitext(safe_name)[1].lower(), "application/octet-stream")
+
     return Response(
         content=blob.blob_data,
-        media_type=doc.mime_type,
-        headers={"Content-Disposition": f'inline; filename="{doc.file_name}"'}
+        media_type=ct,
+        headers={"Content-Disposition": f'{disposition}; filename="{safe_name}"'}
     )
 
 

@@ -1,11 +1,14 @@
 import '../../widgets/maintenance_form_dialog.dart';
 import '../../widgets/maintenance_payment_dialog.dart';
+import '../../widgets/maintenance_document_dialog.dart';
+import '../../widgets/document_capture_helper.dart';
 import '../../widgets/expiry_notifications_panel.dart';
 import '../../widgets/remark_display.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../services/asset_service.dart';
 import '../../services/asset_config_service.dart';
+import '../../services/asset_maintenance_service.dart';
 import '../../services/asset_report_service.dart';
 import '../../services/format_service.dart';
 import '../../services/sync_service.dart';
@@ -508,7 +511,27 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
               ],
 
               // Attached Maintenance Documents (Phase 2 FIX)
-              const Text('Attached Maintenance Documents:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('Attached Maintenance Documents:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  TextButton.icon(
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      showDialog(
+                        context: context,
+                        builder: (_) => MaintenanceDocumentDialog(
+                          maintenanceId: maintId,
+                          maintenanceCode: (detail['maintenance_code'] ?? 'MNT').toString(),
+                          onDocumentUploaded: _loadAllData,
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.upload_file, size: 16),
+                    label: const Text('Attach / Photo'),
+                  ),
+                ],
+              ),
               const SizedBox(height: 6),
               if (attachedDocs.isEmpty)
                 const Padding(
@@ -520,15 +543,64 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                       margin: const EdgeInsets.only(bottom: 6),
                       child: ListTile(
                         dense: true,
-                        leading: const Icon(Icons.attach_file, color: Colors.teal),
+                        leading: Icon(
+                          DocumentCaptureHelper.isImageFile((doc['file_name'] ?? '').toString())
+                              ? Icons.image_outlined
+                              : Icons.attach_file,
+                          color: Colors.teal,
+                        ),
                         title: Text(doc['title'] ?? 'Document', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
                         subtitle: Text(
                           '${doc['document_category']} • ${doc['file_name'] ?? ""}${doc['document_number'] != null ? " • #${doc['document_number']}" : ""}',
                           style: const TextStyle(fontSize: 11),
                         ),
-                        trailing: (doc['expiry_date'] != null)
-                            ? Text('Exp: ${DateFormat('dd/MM/yy').format(DateTime.parse(doc['expiry_date']))}', style: const TextStyle(fontSize: 10, color: Colors.orange))
-                            : null,
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              icon: const Icon(Icons.visibility, size: 18, color: Colors.teal),
+                              tooltip: 'View',
+                              onPressed: () async {
+                                final docId = int.tryParse(doc['id']?.toString() ?? '');
+                                if (docId == null) return;
+                                final bytes = await AssetMaintenanceService().downloadDocumentBytes(docId);
+                                if (!ctx.mounted) return;
+                                if (bytes == null || bytes.isEmpty) {
+                                  ScaffoldMessenger.of(ctx).showSnackBar(
+                                    const SnackBar(content: Text('Failed to load document.')),
+                                  );
+                                  return;
+                                }
+                                await DocumentCaptureHelper.viewDocumentBytes(
+                                  ctx,
+                                  bytes: bytes,
+                                  fileName: (doc['file_name'] ?? 'document').toString(),
+                                );
+                              },
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.download, size: 18, color: Colors.indigo),
+                              tooltip: 'Download',
+                              onPressed: () async {
+                                final docId = int.tryParse(doc['id']?.toString() ?? '');
+                                if (docId == null) return;
+                                final bytes = await AssetMaintenanceService().downloadDocumentBytes(docId, asAttachment: true);
+                                if (!ctx.mounted) return;
+                                if (bytes == null || bytes.isEmpty) {
+                                  ScaffoldMessenger.of(ctx).showSnackBar(
+                                    const SnackBar(content: Text('Failed to download document.')),
+                                  );
+                                  return;
+                                }
+                                await DocumentCaptureHelper.saveDocumentBytes(
+                                  ctx,
+                                  bytes: bytes,
+                                  fileName: (doc['file_name'] ?? 'document').toString(),
+                                );
+                              },
+                            ),
+                          ],
+                        ),
                       ),
                     )),
               const SizedBox(height: 12),

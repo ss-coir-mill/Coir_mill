@@ -12,6 +12,7 @@ Provides REST API endpoints for:
 - Safe Decommissioning / Deletion Guard (Decision 08)
 """
 
+import os
 import uuid
 import hashlib
 from typing import List, Optional, Any, Dict
@@ -38,7 +39,7 @@ from models_assets import (
     AssetMaintenanceRecord,
 )
 from rbac import RBACService
-from services.governance_guard import VerificationLockGuard
+from services.governance_guard import VerificationLockGuard, GovernanceAuditHook
 
 
 router = APIRouter(prefix="/api/v1/assets", tags=["universal asset registry"])
@@ -181,33 +182,82 @@ class AssetDocumentUpdateIn(BaseModel):
 # RBAC & Authorization Helpers (Strict Deny-by-Default, No Admin Bypasses)
 # =========================================================================
 
+def _infer_asset_doc_mime_type(filename: Optional[str], content_type: Optional[str]) -> str:
+    ct = (content_type or "").strip().lower()
+    if ct and ct != "application/octet-stream":
+        return ct
+    ext = os.path.splitext((filename or "").strip())[1].lower()
+    return {
+        ".pdf": "application/pdf",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+        ".gif": "image/gif",
+        ".bmp": "image/bmp",
+    }.get(ext, "application/octet-stream")
+
+
 def _verify_asset_access(db: Session, user: models.User, company_id: int, action: str):
     """Enforce granular permissions for universal asset operations."""
-    if (getattr(user, "is_global_admin", False) and user.role in ("SuperAdmin", "Admin")) or (user.role == "SuperAdmin" and (getattr(user, "is_global_admin", False) or user.id in (1, 16, 130))):
+    if RBACService.is_system_admin_user(db, user) or (getattr(user, "is_global_admin", False) and user.role in ("SuperAdmin", "Admin")) or (user.role == "SuperAdmin" and (getattr(user, "is_global_admin", False) or user.id in (1, 16, 130))):
         return True
 
     if user.role == "Admin" and (user.company_id == company_id or getattr(user, "is_global_admin", False)):
         return True
 
-    if RBACService.is_read_only_user(db, user, company_id) or user.role in ("ReadOnly", "Viewer"):
-        if action in ("create", "edit", "delete", "upload"):
-            raise HTTPException(status_code=403, detail="Read-only access: asset modifications are not permitted.")
-        return True
+    if user.role in ("OrgAdmin", "ORG_ADMIN"):
+        comp = db.query(models.Company).filter(models.Company.id == company_id).first()
+        user_org = getattr(user, "organization_id", None) or getattr(user, "organisation_id", None)
+        if comp and user_org and (comp.organization_id == user_org or getattr(comp, "organisation_id", None) == user_org):
+            return True
+
+    is_read_only = RBACService.is_read_only_user(db, user, company_id) or user.role in ("ReadOnly", "Viewer")
+    if is_read_only and action in ("create", "edit", "delete", "upload", "document.upload", "document.edit", "document.delete"):
+        raise HTTPException(status_code=403, detail="Read-only access: asset modifications are not permitted.")
 
     effective = RBACService.get_user_effective_permissions(db, user.id, company_id)
-    
+    if is_read_only and action in ("view", "document.view"):
+        return True
+
     permission_map = {
-        "view": ("universal_assets.view", "assets.view"),
-        "create": ("universal_assets.create", "assets.create"),
-        "edit": ("universal_assets.edit", "assets.edit"),
-        "delete": ("universal_assets.delete", "assets.delete"),
-        "document.view": ("universal_assets.document.view", "universal_assets.view", "assets.view"),
-        "document.upload": ("universal_assets.document.upload", "universal_assets.edit", "assets.edit"),
-        "document.edit": ("universal_assets.document.edit", "universal_assets.edit", "assets.edit"),
-        "document.delete": ("universal_assets.document.delete", "universal_assets.delete", "assets.delete"),
+        "view": ("assets.registry.view", "assets.registry.view_details", "universal_assets.view", "assets.view"),
+        "create": ("assets.registry.create", "universal_assets.create", "assets.create"),
+        "edit": ("assets.registry.edit", "universal_assets.edit", "assets.edit"),
+        "delete": ("assets.registry.delete", "universal_assets.delete", "assets.delete"),
+        "document.view": (
+            "assets.documents.view",
+            "universal_assets.document.view",
+            "assets.registry.view_details",
+            "assets.registry.view",
+            "universal_assets.view",
+            "assets.view",
+        ),
+        "document.upload": (
+            "assets.documents.upload",
+            "universal_assets.document.upload",
+            "assets.registry.edit",
+            "universal_assets.edit",
+            "assets.edit",
+        ),
+        "document.edit": (
+            "assets.documents.edit",
+            "assets.documents.upload",
+            "universal_assets.document.edit",
+            "assets.registry.edit",
+            "universal_assets.edit",
+            "assets.edit",
+        ),
+        "document.delete": (
+            "assets.documents.delete",
+            "universal_assets.document.delete",
+            "assets.registry.delete",
+            "universal_assets.delete",
+            "assets.delete",
+        ),
     }
-    required = permission_map.get(action, (f"universal_assets.{action}", f"assets.{action}"))
-    if any(p in effective for p in ("*:*", "*", "assets:*", "universal_assets:*", *required)):
+    required = permission_map.get(action, (f"assets.{action}", f"universal_assets.{action}"))
+    if any(p in effective for p in ("*:*", "*", "assets:*", "assets.*", "universal_assets:*", *required)):
         return True
 
     raise HTTPException(status_code=403, detail=f"Permission denied: explicit '{required[0]}' permission is required.")
@@ -764,7 +814,10 @@ def list_asset_documents(
         UniversalAssetDocument.is_active == True
     )
     if not include_all_versions:
-        query = query.filter(UniversalAssetDocument.is_current_version == True)
+        query = query.filter(
+            (UniversalAssetDocument.is_current_version == True) |
+            (UniversalAssetDocument.is_current_version.is_(None))
+        )
 
     docs = query.order_by(UniversalAssetDocument.created_at.desc()).all()
 
@@ -883,7 +936,7 @@ def upload_asset_document(
         title=title.strip(),
         file_name=file.filename or "attachment.pdf",
         file_size=file_size,
-        mime_type=file.content_type or "application/octet-stream",
+        mime_type=_infer_asset_doc_mime_type(file.filename, file.content_type),
         sha256_hash=sha256,
         provider=provider.strip() if provider else None,
         document_number=document_number.strip() if document_number else None,
@@ -905,6 +958,22 @@ def upload_asset_document(
         is_compressed=False
     )
     db.add(blob)
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="ASSET_DOCUMENT_UPLOAD",
+        entity_type="universal_asset_documents",
+        entity_id=doc.id,
+        company_id=company_id,
+        after_state={
+            "asset_id": asset.id,
+            "title": doc.title,
+            "file_name": doc.file_name,
+            "file_size": doc.file_size,
+            "mime_type": doc.mime_type,
+            "version_number": doc.version_number,
+        },
+    )
     db.commit()
 
     return {
@@ -921,6 +990,7 @@ def upload_asset_document(
 def download_asset_document(
     asset_id: int,
     doc_id: int,
+    download: bool = Query(False),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db)
@@ -933,7 +1003,8 @@ def download_asset_document(
     doc = db.query(UniversalAssetDocument).filter(
         UniversalAssetDocument.id == doc_id,
         UniversalAssetDocument.asset_id == asset_id,
-        UniversalAssetDocument.company_id == company_id
+        UniversalAssetDocument.company_id == company_id,
+        UniversalAssetDocument.is_active == True
     ).first()
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found.")
@@ -942,10 +1013,13 @@ def download_asset_document(
     if not blob:
         raise HTTPException(status_code=404, detail="Document binary payload not found.")
 
+    disposition = "attachment" if download else "inline"
+    safe_name = os.path.basename(doc.file_name or "document").replace('"', '')
+    media_type = _infer_asset_doc_mime_type(doc.file_name, doc.mime_type)
     return Response(
         content=blob.blob_data,
-        media_type=doc.mime_type,
-        headers={"Content-Disposition": f'inline; filename="{doc.file_name}"'}
+        media_type=media_type,
+        headers={"Content-Disposition": f'{disposition}; filename="{safe_name}"'}
     )
 
 
@@ -999,5 +1073,14 @@ def delete_asset_document(
 
     doc.is_active = False
     doc.updated_at = datetime.utcnow()
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="ASSET_DOCUMENT_DELETE",
+        entity_type="universal_asset_documents",
+        entity_id=doc.id,
+        company_id=company_id,
+        before_state={"asset_id": asset_id, "title": doc.title, "file_name": doc.file_name},
+    )
     db.commit()
     return {"status": "deleted", "message": "Document soft-deleted successfully."}

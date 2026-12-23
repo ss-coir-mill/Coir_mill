@@ -1,10 +1,9 @@
-import 'dart:io';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
-import 'package:file_picker/file_picker.dart';
+import 'document_capture_helper.dart';
 import '../services/asset_service.dart';
 import '../services/asset_config_service.dart';
 import '../services/format_service.dart';
@@ -500,9 +499,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
     DateTime? effDate = DateTime.now();
     DateTime? expDate = trackExpiry ? DateTime.now().add(const Duration(days: 365)) : null;
 
-    PlatformFile? pickedFile;
-    Uint8List? fileBytes;
-    int? fileSize;
+    PickedDocumentAttachment? pickedDoc;
     String? fileError;
 
     final attached = await showDialog<Map<String, dynamic>>(
@@ -535,13 +532,15 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                   ),
                   const SizedBox(height: 12),
 
-                  // Real File Picker Box
+                  // File / Camera Picker Box
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: pickedFile != null ? Colors.teal.shade50 : Colors.grey.shade50,
+                      color: pickedDoc != null ? Colors.teal.shade50 : Colors.grey.shade50,
                       borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: pickedFile != null ? Colors.teal.shade300 : Colors.grey.shade300),
+                      border: Border.all(
+                        color: pickedDoc != null ? Colors.teal.shade300 : Colors.grey.shade300,
+                      ),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -549,80 +548,82 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                         Row(
                           children: [
                             Icon(
-                              pickedFile != null ? Icons.check_circle : Icons.upload_file,
-                              color: pickedFile != null ? Colors.teal.shade700 : Colors.grey.shade700,
+                              pickedDoc != null
+                                  ? (pickedDoc!.isImage ? Icons.image : Icons.check_circle)
+                                  : Icons.upload_file,
+                              color: pickedDoc != null ? Colors.teal.shade700 : Colors.grey.shade700,
                               size: 20,
                             ),
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                pickedFile != null ? pickedFile!.name : 'No file selected (PDF, JPG, PNG)',
+                                pickedDoc != null
+                                    ? pickedDoc!.fileName
+                                    : 'No file selected (PDF, JPG, PNG)',
                                 style: TextStyle(
-                                  fontWeight: pickedFile != null ? FontWeight.bold : FontWeight.normal,
+                                  fontWeight: pickedDoc != null ? FontWeight.bold : FontWeight.normal,
                                   fontSize: 12,
-                                  color: pickedFile != null ? Colors.teal.shade900 : Colors.black54,
+                                  color: pickedDoc != null ? Colors.teal.shade900 : Colors.black54,
                                 ),
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
-                            if (fileSize != null)
+                            if (pickedDoc != null)
                               Text(
-                                '${(fileSize! / 1024).toStringAsFixed(1)} KB',
+                                DocumentCaptureHelper.formatFileSize(pickedDoc!.sizeBytes),
                                 style: TextStyle(fontSize: 11, color: Colors.teal.shade800),
                               ),
                           ],
                         ),
+                        if (pickedDoc != null && pickedDoc!.isImage) ...[
+                          const SizedBox(height: 8),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(6),
+                            child: Image.memory(
+                              pickedDoc!.bytes,
+                              height: 110,
+                              width: double.infinity,
+                              fit: BoxFit.contain,
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 8),
-                        Row(
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             FilledButton.tonalIcon(
                               onPressed: () async {
                                 setModalState(() => fileError = null);
-                                try {
-                                  final files = await FilePicker.pickFiles();
-                                  if (files.isNotEmpty) {
-                                    final f = files.first;
-                                    Uint8List? bytes;
-                                    try {
-                                      bytes = await f.readAsBytes();
-                                    } catch (_) {
-                                      if (f.path != null) {
-                                        final localFile = File(f.path!);
-                                        if (localFile.existsSync()) {
-                                          bytes = await localFile.readAsBytes();
-                                        }
-                                      }
-                                    }
-                                    if (bytes != null) {
-                                      setModalState(() {
-                                        pickedFile = f;
-                                        fileBytes = bytes;
-                                        fileSize = bytes!.length;
-                                      });
-                                    } else {
-                                      setModalState(() => fileError = 'Could not read file data. Try another file.');
-                                    }
-                                  }
-                                } catch (e) {
-                                  setModalState(() => fileError = 'Picker error: $e');
+                                final picked = await DocumentCaptureHelper.pickFile(ctx);
+                                if (picked != null && ctx.mounted) {
+                                  setModalState(() => pickedDoc = picked);
                                 }
                               },
                               icon: const Icon(Icons.file_open, size: 16),
-                              label: Text(pickedFile != null ? 'Change File' : 'Choose File', style: const TextStyle(fontSize: 12)),
+                              label: Text(
+                                pickedDoc != null ? 'Change File' : 'Choose File',
+                                style: const TextStyle(fontSize: 12),
+                              ),
                             ),
-                            if (pickedFile != null) ...[
-                              const SizedBox(width: 8),
+                            OutlinedButton.icon(
+                              onPressed: () async {
+                                setModalState(() => fileError = null);
+                                final captured = await DocumentCaptureHelper.takePhotoWithPreview(ctx);
+                                if (captured != null && ctx.mounted) {
+                                  setModalState(() => pickedDoc = captured);
+                                }
+                              },
+                              icon: const Icon(Icons.camera_alt_outlined, size: 16),
+                              label: const Text('Take Photo', style: TextStyle(fontSize: 12)),
+                            ),
+                            if (pickedDoc != null)
                               IconButton(
                                 icon: const Icon(Icons.close, color: Colors.red, size: 18),
-                                onPressed: () {
-                                  setModalState(() {
-                                    pickedFile = null;
-                                    fileBytes = null;
-                                    fileSize = null;
-                                  });
-                                },
+                                tooltip: 'Remove file',
+                                onPressed: () => setModalState(() => pickedDoc = null),
                               ),
-                            ],
                           ],
                         ),
                         if (fileError != null) ...[
@@ -684,8 +685,8 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                 style: FilledButton.styleFrom(backgroundColor: Colors.teal.shade700),
                 onPressed: () {
                   if (titleCtrl.text.trim().isEmpty) return;
-                  if (fileBytes == null || pickedFile == null) {
-                    setModalState(() => fileError = 'Please select a document file before attaching.');
+                  if (pickedDoc == null) {
+                    setModalState(() => fileError = 'Please select or capture a document before attaching.');
                     return;
                   }
                   Navigator.pop(ctx, {
@@ -695,9 +696,9 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                     'document_number': docNumCtrl.text.trim().isNotEmpty ? docNumCtrl.text.trim() : null,
                     'effective_date': effDate,
                     'expiry_date': expDate,
-                    'file_name': pickedFile!.name,
-                    'file_size': fileSize ?? fileBytes?.length ?? 0,
-                    'file_bytes': fileBytes,
+                    'file_name': pickedDoc!.fileName,
+                    'file_size': pickedDoc!.sizeBytes,
+                    'file_bytes': pickedDoc!.bytes,
                   });
                 },
                 child: const Text('Attach File'),

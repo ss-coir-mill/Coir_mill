@@ -342,3 +342,140 @@ def test_07_rbac_read_only_lockout(client):
     assert create_resp.status_code == 403
     assert "Read-only access" in create_resp.json()["detail"]
 
+
+def test_08_asset_documents_visibility_rbac_mime_and_download(client):
+    """Verify document upload (no requirement_id), MIME inference, visibility, download, RBAC, and soft-delete."""
+    import io
+    import permission_registry
+    from rbac import invalidate_permissions_cache
+
+    db = TestingSessionLocal()
+    try:
+        permission_registry.sync_permissions(db)
+        invalidate_permissions_cache()
+
+        doc_role = db.query(models.Role).filter(models.Role.code == "ASSET_DOC_MGR").first()
+        if not doc_role:
+            doc_role = models.Role(
+                name="Asset Doc Manager",
+                code="ASSET_DOC_MGR",
+                scope="company",
+                company_id=1,
+            )
+            db.add(doc_role)
+            db.flush()
+
+        for perm_key in ("assets.documents.view", "assets.documents.upload", "assets.documents.delete"):
+            perm = db.query(models.Permission).filter(models.Permission.permission_code == perm_key).first()
+            assert perm is not None, f"Missing permission {perm_key}"
+            exists = db.query(models.RolePermission).filter_by(role_id=doc_role.id, permission_id=perm.id).first()
+            if not exists:
+                db.add(models.RolePermission(role_id=doc_role.id, permission_id=perm.id))
+
+        mgr = db.query(models.User).filter(models.User.username == "doc_mgr").first()
+        if not mgr:
+            mgr = models.User(
+                id=101,
+                username="doc_mgr",
+                hashed_password=auth.get_password_hash("mgr123"),
+                company_id=1,
+                role="Manager",
+                is_active=True,
+            )
+            db.add(mgr)
+            db.flush()
+
+        ur = db.query(models.UserRole).filter_by(user_id=mgr.id, role_id=doc_role.id, company_id=1).first()
+        if not ur:
+            db.add(models.UserRole(user_id=mgr.id, role_id=doc_role.id, company_id=1))
+
+        v_type = db.query(AssetType).filter_by(code="VEHICLE").first()
+        v_type_id = v_type.id
+        db.commit()
+    finally:
+        db.close()
+
+    admin_headers = {"Authorization": f"Bearer {get_token(client, 'admin', 'admin123')}", "X-Company-Id": "1"}
+    create_asset_resp = client.post(
+        "/api/v1/assets",
+        headers=admin_headers,
+        json={"asset_type_id": v_type_id, "asset_code": "TN-38-BZ-9001", "name": "Camera Doc Test Truck"},
+    )
+    assert create_asset_resp.status_code == 201, create_asset_resp.text
+    asset_id = create_asset_resp.json()["id"]
+
+    mgr_headers = {"Authorization": f"Bearer {get_token(client, 'doc_mgr', 'mgr123')}", "X-Company-Id": "1"}
+    viewer_headers = {"Authorization": f"Bearer {get_token(client, 'viewer', 'view123')}", "X-Company-Id": "1"}
+    other_comp_headers = {"Authorization": f"Bearer {get_token(client, 'admin', 'admin123')}", "X-Company-Id": "2"}
+
+    # Upload camera photo without requirement_id and with generic octet-stream MIME
+    jpeg_bytes = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+    up_res = client.post(
+        f"/api/v1/assets/{asset_id}/documents",
+        headers=mgr_headers,
+        data={"title": "RC Photo", "document_category": "RC"},
+        files={"file": ("camera_rc.jpg", io.BytesIO(jpeg_bytes), "application/octet-stream")},
+    )
+    assert up_res.status_code in (200, 201), up_res.text
+
+    # Visible in documents list for Manager and ReadOnly viewer
+    list_res = client.get(f"/api/v1/assets/{asset_id}/documents", headers=mgr_headers)
+    assert list_res.status_code == 200, list_res.text
+    docs = list_res.json()
+    assert len(docs) == 1
+    doc = docs[0]
+    doc_id = doc["id"]
+    assert doc["title"] == "RC Photo"
+    assert doc["file_name"] == "camera_rc.jpg"
+    assert doc["requirement_id"] is None
+    assert doc["mime_type"] == "image/jpeg"
+
+    viewer_list = client.get(f"/api/v1/assets/{asset_id}/documents", headers=viewer_headers)
+    assert viewer_list.status_code == 200
+    assert len(viewer_list.json()) == 1
+
+    # Inline view & attachment download preserve bytes and inferred MIME type
+    view_dl = client.get(f"/api/v1/assets/{asset_id}/documents/{doc_id}/download", headers=viewer_headers)
+    assert view_dl.status_code == 200
+    assert view_dl.headers["content-type"].startswith("image/jpeg")
+    assert view_dl.content == jpeg_bytes
+
+    attach_dl = client.get(
+        f"/api/v1/assets/{asset_id}/documents/{doc_id}/download?download=true",
+        headers=mgr_headers,
+    )
+    assert attach_dl.status_code == 200
+    assert "attachment" in attach_dl.headers.get("content-disposition", "").lower()
+    assert attach_dl.content == jpeg_bytes
+
+    # Cross-company isolation returns 404
+    assert client.get(f"/api/v1/assets/{asset_id}/documents", headers=other_comp_headers).status_code == 404
+    assert client.get(f"/api/v1/assets/{asset_id}/documents/{doc_id}/download", headers=other_comp_headers).status_code == 404
+
+    # ReadOnly user blocked from upload & delete
+    assert (
+        client.post(
+            f"/api/v1/assets/{asset_id}/documents",
+            headers=viewer_headers,
+            data={"title": "Blocked", "document_category": "General"},
+            files={"file": ("hack.pdf", io.BytesIO(b"%PDF-1.4\n%%EOF"), "application/pdf")},
+        ).status_code
+        == 403
+    )
+    assert client.delete(f"/api/v1/assets/{asset_id}/documents/{doc_id}", headers=viewer_headers).status_code == 403
+
+    # Manager soft-deletes document and verifies disappearance + DB retention
+    del_res = client.delete(f"/api/v1/assets/{asset_id}/documents/{doc_id}", headers=mgr_headers)
+    assert del_res.status_code == 200, del_res.text
+    assert client.get(f"/api/v1/assets/{asset_id}/documents", headers=mgr_headers).json() == []
+    assert client.get(f"/api/v1/assets/{asset_id}/documents/{doc_id}/download", headers=mgr_headers).status_code == 404
+
+    db = TestingSessionLocal()
+    try:
+        from models_assets import UniversalAssetDocument
+        row = db.query(UniversalAssetDocument).filter_by(id=doc_id).first()
+        assert row is not None
+        assert row.is_active is False
+    finally:
+        db.close()
+

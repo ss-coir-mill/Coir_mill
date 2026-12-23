@@ -22,6 +22,7 @@ remain completely untouched.
 from sqlalchemy import (
     Column, Integer, String, Float, ForeignKey, DateTime, Boolean, Text, LargeBinary, UniqueConstraint
 )
+from sqlalchemy.dialects.mysql import LONGBLOB
 from sqlalchemy.orm import relationship
 from database import Base
 import datetime
@@ -390,7 +391,7 @@ class AssetDocumentBlob(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     document_id = Column(Integer, ForeignKey("universal_asset_documents.id", ondelete="CASCADE"), unique=True, nullable=False, index=True)
-    blob_data = Column(LargeBinary, nullable=False)
+    blob_data = Column(LargeBinary().with_variant(LONGBLOB, "mysql"), nullable=False)
     chunk_count = Column(Integer, default=1, nullable=False)
     is_compressed = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)

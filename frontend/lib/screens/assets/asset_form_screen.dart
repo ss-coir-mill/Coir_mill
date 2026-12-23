@@ -1,12 +1,11 @@
-import 'dart:io';
 import 'dart:typed_data';
-import 'package:file_picker/file_picker.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../services/asset_service.dart';
 import '../../services/asset_config_service.dart';
 import '../../services/format_service.dart';
+import '../../widgets/document_capture_helper.dart';
 import '../../widgets/dynamic_form_renderer.dart';
 
 class AssetFormScreen extends StatefulWidget {
@@ -323,18 +322,18 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
     });
   }
 
-  Future<void> _openAttachDocumentModal(Map<String, dynamic> docReq) async {
-    final reqId = docReq['id'] as int;
-    final reqName = docReq['document_name'] as String;
-    final trackExpiry = docReq['track_expiry'] == true;
-    final allowMultiple = docReq['allow_multiple'] == true;
+  Future<void> _openAttachDocumentModal(Map<String, dynamic>? docReq) async {
+    final int reqId = (docReq?['id'] as int?) ?? 0;
+    final String reqName = (docReq?['document_name'] as String?) ?? 'General Document';
+    final bool trackExpiry = docReq?['track_expiry'] == true;
+    final bool allowMultiple = docReq == null ? true : (docReq['allow_multiple'] == true);
 
     final docNumCtrl = TextEditingController();
-    final titleCtrl = TextEditingController(text: reqName);
+    final titleCtrl = TextEditingController(text: docReq != null ? reqName : '');
     DateTime? effDate = DateTime.now();
     DateTime? expDate = trackExpiry ? DateTime.now().add(const Duration(days: 365)) : null;
 
-    PlatformFile? pickedFile;
+    String? selectedFileName;
     Uint8List? fileBytes;
     int? fileSize;
     String? fileError;
@@ -369,94 +368,106 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
                   ),
                   const SizedBox(height: 12),
 
-                  // Real File Selection Box
+                  // File & Camera Attachment Box
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: pickedFile != null ? Colors.teal.shade50 : Colors.grey.shade50,
+                      color: selectedFileName != null ? Colors.teal.shade50 : Colors.grey.shade50,
                       borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: pickedFile != null ? Colors.teal.shade300 : Colors.grey.shade300),
+                      border: Border.all(color: selectedFileName != null ? Colors.teal.shade300 : Colors.grey.shade300),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        if (selectedFileName != null &&
+                            fileBytes != null &&
+                            DocumentCaptureHelper.isImageFile(selectedFileName!)) ...[
+                          Center(
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(6),
+                              child: Image.memory(fileBytes!, height: 120, fit: BoxFit.contain),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                        ],
                         Row(
                           children: [
                             Icon(
-                              pickedFile != null ? Icons.check_circle : Icons.attach_file,
-                              color: pickedFile != null ? Colors.teal.shade700 : Colors.grey.shade700,
+                              selectedFileName != null ? Icons.check_circle : Icons.attach_file,
+                              color: selectedFileName != null ? Colors.teal.shade700 : Colors.grey.shade700,
                               size: 20,
                             ),
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                pickedFile != null ? pickedFile!.name : 'No file selected (PDF, JPG, PNG)',
+                                selectedFileName ?? 'No file selected (PDF, JPG, PNG)',
                                 style: TextStyle(
-                                  fontWeight: pickedFile != null ? FontWeight.bold : FontWeight.normal,
+                                  fontWeight: selectedFileName != null ? FontWeight.bold : FontWeight.normal,
                                   fontSize: 12,
-                                  color: pickedFile != null ? Colors.teal.shade900 : Colors.black54,
+                                  color: selectedFileName != null ? Colors.teal.shade900 : Colors.black54,
                                 ),
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
                             if (fileSize != null)
                               Text(
-                                '${(fileSize! / 1024).toStringAsFixed(1)} KB',
+                                DocumentCaptureHelper.formatFileSize(fileSize!),
                                 style: TextStyle(fontSize: 11, color: Colors.teal.shade800),
                               ),
                           ],
                         ),
                         const SizedBox(height: 8),
-                        Row(
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
                           children: [
                             FilledButton.tonalIcon(
                               onPressed: () async {
                                 setModalState(() => fileError = null);
-                                try {
-                                  final files = await FilePicker.pickFiles();
-                                  if (files.isNotEmpty) {
-                                    final f = files.first;
-                                    Uint8List? bytes;
-                                    try {
-                                      bytes = await f.readAsBytes();
-                                    } catch (_) {
-                                      if (f.path != null) {
-                                        final localFile = File(f.path!);
-                                        if (localFile.existsSync()) {
-                                          bytes = await localFile.readAsBytes();
-                                        }
-                                      }
+                                final res = await DocumentCaptureHelper.pickFile(context);
+                                if (res != null) {
+                                  setModalState(() {
+                                    selectedFileName = res.fileName;
+                                    fileBytes = res.bytes;
+                                    fileSize = res.sizeBytes;
+                                    if (titleCtrl.text.trim().isEmpty) {
+                                      titleCtrl.text = res.fileName;
                                     }
-                                    if (bytes != null) {
-                                      setModalState(() {
-                                        pickedFile = f;
-                                        fileBytes = bytes;
-                                        fileSize = bytes!.length;
-                                      });
-                                    } else {
-                                      setModalState(() => fileError = 'Could not read file data. Try another file.');
-                                    }
-                                  }
-                                } catch (e) {
-                                  setModalState(() => fileError = 'File picker error: $e');
+                                  });
                                 }
                               },
                               icon: const Icon(Icons.file_open, size: 16),
-                              label: Text(pickedFile != null ? 'Change File' : 'Choose File', style: const TextStyle(fontSize: 12)),
+                              label: Text(selectedFileName != null ? 'Change File' : 'Choose File', style: const TextStyle(fontSize: 12)),
                             ),
-                            if (pickedFile != null) ...[
-                              const SizedBox(width: 8),
+                            FilledButton.tonalIcon(
+                              onPressed: () async {
+                                setModalState(() => fileError = null);
+                                final res = await DocumentCaptureHelper.takePhotoWithPreview(context);
+                                if (res != null) {
+                                  setModalState(() {
+                                    selectedFileName = res.fileName;
+                                    fileBytes = res.bytes;
+                                    fileSize = res.sizeBytes;
+                                    if (titleCtrl.text.trim().isEmpty) {
+                                      titleCtrl.text = res.fileName;
+                                    }
+                                  });
+                                }
+                              },
+                              icon: const Icon(Icons.camera_alt_outlined, size: 16),
+                              label: const Text('Take Photo', style: TextStyle(fontSize: 12)),
+                            ),
+                            if (selectedFileName != null)
                               IconButton(
                                 icon: const Icon(Icons.close, color: Colors.red, size: 18),
                                 onPressed: () {
                                   setModalState(() {
-                                    pickedFile = null;
+                                    selectedFileName = null;
                                     fileBytes = null;
                                     fileSize = null;
                                   });
                                 },
                               ),
-                            ],
                           ],
                         ),
                         if (fileError != null) ...[
@@ -518,16 +529,19 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
                 icon: const Icon(Icons.check, size: 16),
                 label: const Text('Attach File'),
                 onPressed: () {
-                  if (titleCtrl.text.trim().isEmpty) return;
-                  if (fileBytes == null || pickedFile == null) {
-                    setModalState(() => fileError = 'Please select a document file before attaching.');
+                  if (titleCtrl.text.trim().isEmpty) {
+                    setModalState(() => fileError = 'Please enter a Document Title.');
+                    return;
+                  }
+                  if (fileBytes == null || selectedFileName == null) {
+                    setModalState(() => fileError = 'Please select a file or take a photo before attaching.');
                     return;
                   }
                   Navigator.pop(ctx, {
-                    'requirement_id': reqId,
-                    'document_category': docReq['document_code'] ?? 'General',
+                    'requirement_id': reqId > 0 ? reqId : null,
+                    'document_category': docReq?['document_code'] ?? 'General',
                     'title': titleCtrl.text.trim(),
-                    'file_name': pickedFile!.name,
+                    'file_name': selectedFileName!,
                     'file_size': fileSize ?? fileBytes?.length ?? 0,
                     'document_number': docNumCtrl.text.trim().isNotEmpty ? docNumCtrl.text.trim() : null,
                     'effective_date': effDate,
@@ -545,7 +559,7 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
 
     if (attached != null) {
       setState(() {
-        if (!allowMultiple) {
+        if (!allowMultiple && reqId > 0) {
           _stagedDocuments[reqId] = [attached];
         } else {
           _stagedDocuments.putIfAbsent(reqId, () => []).add(attached);
@@ -641,7 +655,8 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
     if (result != null && result['id'] != null) {
       final assetId = result['id'] as int;
 
-      // Upload newly staged statutory documents
+      // Upload newly staged statutory & general documents
+      final List<String> uploadErrors = [];
       for (final entry in _stagedDocuments.entries) {
         for (final doc in entry.value) {
           if (doc['is_new'] == true) {
@@ -652,13 +667,14 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
                 documentCategory: doc['document_category'] ?? 'General',
                 fileName: doc['file_name'] ?? 'document.pdf',
                 fileBytes: doc['file_bytes'] ?? utf8.encode('Sample document content'),
-                requirementId: doc['requirement_id'],
+                requirementId: doc['requirement_id'] as int?,
                 documentNumber: doc['document_number'],
                 effectiveDate: doc['effective_date'] != null ? _dateFormat.format(doc['effective_date']) : null,
                 expiryDate: doc['expiry_date'] != null ? _dateFormat.format(doc['expiry_date']) : null,
               );
             } catch (docErr) {
               debugPrint('[AssetFormScreen] Error uploading document: $docErr');
+              uploadErrors.add('${doc['title'] ?? doc['file_name']}: ${docErr.toString().replaceFirst('Exception: ', '')}');
             }
           }
         }
@@ -667,12 +683,22 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
       if (!mounted) return;
       setState(() => _isLoading = false);
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(_isEdit ? 'Asset updated successfully!' : 'Asset registered successfully with statutory compliance!'),
-          backgroundColor: Colors.green,
-        ),
-      );
+      if (uploadErrors.isNotEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Asset saved, but document upload failed: ${uploadErrors.join('; ')}'),
+            backgroundColor: Colors.orange.shade800,
+            duration: const Duration(seconds: 5),
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(_isEdit ? 'Asset updated successfully!' : 'Asset registered successfully with statutory compliance!'),
+            backgroundColor: Colors.green,
+          ),
+        );
+      }
       Navigator.pop(context, true);
     } else {
       if (!mounted) return;
@@ -690,7 +716,13 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
     final docReqs = ((_formSchema?['document_requirements'] as List?) ?? [])
         .where((dr) => ((dr['target'] ?? 'asset').toString().trim().toLowerCase() == 'asset'))
         .toList();
-    if (docReqs.isEmpty) return const SizedBox.shrink();
+    final matchedReqIds = docReqs.map((dr) => dr['id'] as int).toSet();
+    final generalDocs = <Map<String, dynamic>>[];
+    for (final entry in _stagedDocuments.entries) {
+      if (!matchedReqIds.contains(entry.key)) {
+        generalDocs.addAll(entry.value);
+      }
+    }
 
     return Card(
       margin: const EdgeInsets.only(bottom: 16),
@@ -709,15 +741,20 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Statutory & Compliance Documents (${docReqs.length})',
+                        'Documents & Attachments (${docReqs.length + generalDocs.length})',
                         style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                       ),
                       const Text(
-                        'Category-driven mandatory and compliance certificate requirements',
+                        'Statutory requirements & general asset documents/photos',
                         style: TextStyle(fontSize: 11, color: Colors.grey),
                       ),
                     ],
                   ),
+                ),
+                TextButton.icon(
+                  icon: const Icon(Icons.add_circle_outline, size: 16),
+                  label: const Text('Add Document'),
+                  onPressed: () => _openAttachDocumentModal(null),
                 ),
               ],
             ),
@@ -848,6 +885,58 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
                 ),
               );
             }),
+            if (generalDocs.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              const Text(
+                'General & Additional Attached Documents',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+              ),
+              const SizedBox(height: 8),
+              ...generalDocs.map((doc) {
+                final docNum = doc['document_number'] != null ? ' • Ref: ${doc['document_number']}' : '';
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 6),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.grey.shade50,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: Colors.teal.shade200),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        DocumentCaptureHelper.isImageFile((doc['file_name'] ?? '').toString())
+                            ? Icons.image_outlined
+                            : Icons.picture_as_pdf,
+                        color: Colors.teal.shade700,
+                        size: 18,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '${doc['title'] ?? 'Document'} (${doc['file_name']})$docNum',
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (doc['is_new'] == true)
+                        IconButton(
+                          icon: const Icon(Icons.close, size: 16, color: Colors.red),
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(),
+                          onPressed: () {
+                            setState(() {
+                              for (final list in _stagedDocuments.values) {
+                                list.remove(doc);
+                              }
+                            });
+                          },
+                        ),
+                    ],
+                  ),
+                );
+              }),
+            ],
           ],
         ),
       ),

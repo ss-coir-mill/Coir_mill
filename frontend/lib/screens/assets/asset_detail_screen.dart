@@ -1,9 +1,10 @@
-import 'dart:io';
-import 'package:open_file/open_file.dart';
-import 'package:path_provider/path_provider.dart';
 import '../../widgets/maintenance_form_dialog.dart';
+import '../../widgets/document_capture_helper.dart';
+import '../../providers/company_provider.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
 import '../../services/asset_service.dart';
 import '../../services/asset_config_service.dart';
 import '../../services/format_service.dart';
@@ -11,16 +12,25 @@ import 'asset_form_screen.dart';
 
 class AssetDetailScreen extends StatefulWidget {
   final int assetId;
+  final AssetService? assetService;
+  final AssetConfigService? configService;
+  final Future<XFile?> Function()? cameraCaptureOverride;
 
-  const AssetDetailScreen({super.key, required this.assetId});
+  const AssetDetailScreen({
+    super.key,
+    required this.assetId,
+    this.assetService,
+    this.configService,
+    this.cameraCaptureOverride,
+  });
 
   @override
   State<AssetDetailScreen> createState() => _AssetDetailScreenState();
 }
 
 class _AssetDetailScreenState extends State<AssetDetailScreen> {
-  final AssetService _assetService = AssetService();
-  final AssetConfigService _configService = AssetConfigService();
+  late final AssetService _assetService = widget.assetService ?? AssetService();
+  late final AssetConfigService _configService = widget.configService ?? AssetConfigService();
   NumberFormat get _currencyFormat => NumberFormat.currency(
         locale: 'en_IN',
         symbol: FormatService.currencySymbol,
@@ -28,6 +38,8 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
       );
 
   bool _isLoading = true;
+  bool _isLoadingDocuments = false;
+  String? _documentsError;
   bool _isSystemAdmin = false;
   Map<String, dynamic>? _asset;
   List<Map<String, dynamic>> _documents = [];
@@ -42,7 +54,7 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
     setState(() => _isLoading = true);
     _isSystemAdmin = _configService.checkIsSystemAdminSync(context);
     final data = await _assetService.getAssetDetail(widget.assetId);
-    _loadDocuments();
+    await _loadDocuments();
     if (mounted) {
       try {
         final isSys = await _configService.checkIsSystemAdmin(context);
@@ -57,11 +69,29 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
   }
 
   Future<void> _loadDocuments() async {
+    if (mounted) {
+      setState(() {
+        _isLoadingDocuments = true;
+        _documentsError = null;
+      });
+    }
     try {
       final docs = await _assetService.listAssetDocuments(widget.assetId);
-      if (mounted) setState(() => _documents = docs);
+      if (mounted) {
+        setState(() {
+          _documents = docs;
+          _documentsError = _assetService.lastDocumentError;
+          _isLoadingDocuments = false;
+        });
+      }
     } catch (e) {
       debugPrint('[AssetDetailScreen] Error loading documents: $e');
+      if (mounted) {
+        setState(() {
+          _documentsError = e.toString().replaceFirst('Exception: ', '');
+          _isLoadingDocuments = false;
+        });
+      }
     }
   }
 
@@ -98,12 +128,44 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
   }
 
   Future<void> _viewDocument(Map<String, dynamic> doc) async {
-    final docId = doc['id'] as int;
-    final fileName = doc['file_name'] ?? 'document.pdf';
+    final docId = int.tryParse(doc['id']?.toString() ?? '');
+    if (docId == null) return;
+    final fileName = (doc['file_name'] ?? 'document.pdf').toString();
+    final mimeType = doc['mime_type']?.toString();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Loading $fileName...'), duration: const Duration(seconds: 1)),
+    );
+    final bytes = await _assetService.downloadAssetDocument(widget.assetId, docId);
+    if (bytes == null || bytes.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Failed to load document or file is empty.')),
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
+    await DocumentCaptureHelper.viewDocumentBytes(
+      context,
+      bytes: bytes,
+      fileName: fileName,
+      mimeType: mimeType,
+    );
+  }
+
+  Future<void> _downloadDocument(Map<String, dynamic> doc) async {
+    final docId = int.tryParse(doc['id']?.toString() ?? '');
+    if (docId == null) return;
+    final fileName = (doc['file_name'] ?? 'document.pdf').toString();
+    final mimeType = doc['mime_type']?.toString();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('Downloading $fileName...'), duration: const Duration(seconds: 1)),
     );
-    final bytes = await _assetService.downloadAssetDocument(widget.assetId, docId);
+    final bytes = await _assetService.downloadAssetDocument(
+      widget.assetId,
+      docId,
+      asAttachment: true,
+    );
     if (bytes == null || bytes.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -112,24 +174,419 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
       }
       return;
     }
+    if (!mounted) return;
+    await DocumentCaptureHelper.saveDocumentBytes(
+      context,
+      bytes: bytes,
+      fileName: fileName,
+      mimeType: mimeType,
+    );
+  }
 
-    try {
-      final tempDir = await getTemporaryDirectory();
-      final filePath = '${tempDir.path}/$fileName';
-      final file = File(filePath);
-      await file.writeAsBytes(bytes);
-      final result = await OpenFile.open(filePath);
-      if (result.type != ResultType.done && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('File saved to $filePath: ${result.message}')),
+  Future<void> _openUploadDocumentDialog() async {
+    List<Map<String, dynamic>> assetRequirements = [];
+    final assetTypeId = int.tryParse(_asset?['asset_type_id']?.toString() ?? '');
+    if (assetTypeId != null) {
+      try {
+        final schema = await _configService.getFormSchema(
+          assetTypeId,
+          versionId: int.tryParse(_asset?['category_version_id']?.toString() ?? ''),
         );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error opening file: $e')),
-        );
-      }
+        final rawReqs = (schema?['document_requirements'] as List?) ?? [];
+        assetRequirements = rawReqs
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .where((dr) => (dr['target'] ?? 'asset').toString().trim().toLowerCase() == 'asset')
+            .toList();
+      } catch (_) {}
+    }
+
+    if (!mounted) return;
+
+    final titleCtrl = TextEditingController();
+    final docNumCtrl = TextEditingController();
+    final commentsCtrl = TextEditingController();
+    int? selectedReqId;
+    String selectedCategory = 'General';
+    DateTime? effDate = DateTime.now();
+    DateTime? expDate;
+    PickedDocumentAttachment? attachment;
+    String? modalError;
+    bool isUploading = false;
+
+    const categoryOptions = [
+      'General',
+      'Purchase Invoice',
+      'RC',
+      'Insurance',
+      'FC',
+      'Pollution',
+      'Warranty',
+      'Contract',
+      'Photo',
+      'Other',
+    ];
+
+    final uploaded = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (modalCtx, setModalState) {
+          return AlertDialog(
+            title: const Row(
+              children: [
+                Icon(Icons.upload_file, color: Colors.teal),
+                SizedBox(width: 8),
+                Expanded(child: Text('Upload Asset Document')),
+              ],
+            ),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 500),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (assetRequirements.isNotEmpty) ...[
+                      DropdownButtonFormField<int?>(
+                        key: const Key('asset_doc_requirement_dropdown'),
+                        value: selectedReqId,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Document Type / Requirement',
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                        ),
+                        items: [
+                          const DropdownMenuItem<int?>(
+                            value: null,
+                            child: Text('General / Unlinked Document'),
+                          ),
+                          ...assetRequirements.map((dr) {
+                            final id = dr['id'] as int?;
+                            return DropdownMenuItem<int?>(
+                              value: id,
+                              child: Text(
+                                (dr['document_name'] ?? 'Document').toString(),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            );
+                          }),
+                        ],
+                        onChanged: isUploading
+                            ? null
+                            : (val) {
+                                setModalState(() {
+                                  selectedReqId = val;
+                                  if (val != null) {
+                                    final hit = assetRequirements.firstWhere(
+                                      (r) => r['id'] == val,
+                                      orElse: () => {},
+                                    );
+                                    if (hit.isNotEmpty) {
+                                      if (titleCtrl.text.trim().isEmpty) {
+                                        titleCtrl.text = (hit['document_name'] ?? '').toString();
+                                      }
+                                      if (hit['track_expiry'] == true && expDate == null) {
+                                        expDate = DateTime.now().add(const Duration(days: 365));
+                                      }
+                                    }
+                                  }
+                                });
+                              },
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    DropdownButtonFormField<String>(
+                      key: const Key('asset_doc_category_dropdown'),
+                      value: categoryOptions.contains(selectedCategory) ? selectedCategory : 'General',
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Category',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                      items: categoryOptions
+                          .map((c) => DropdownMenuItem(value: c, child: Text(c)))
+                          .toList(),
+                      onChanged: isUploading
+                          ? null
+                          : (val) => setModalState(() => selectedCategory = val ?? 'General'),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      key: const Key('asset_doc_title_field'),
+                      controller: titleCtrl,
+                      enabled: !isUploading,
+                      decoration: const InputDecoration(
+                        labelText: 'Document Title *',
+                        hintText: 'e.g. Purchase Invoice, RC Book, Machine Photo',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      key: const Key('asset_doc_number_field'),
+                      controller: docNumCtrl,
+                      enabled: !isUploading,
+                      decoration: const InputDecoration(
+                        labelText: 'Document / Registration No (Optional)',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: InkWell(
+                            onTap: isUploading
+                                ? null
+                                : () async {
+                                    final p = await showDatePicker(
+                                      context: modalCtx,
+                                      initialDate: effDate ?? DateTime.now(),
+                                      firstDate: DateTime(1990),
+                                      lastDate: DateTime(2100),
+                                    );
+                                    if (p != null) setModalState(() => effDate = p);
+                                  },
+                            child: InputDecorator(
+                              decoration: const InputDecoration(
+                                labelText: 'Effective Date',
+                                isDense: true,
+                                border: OutlineInputBorder(),
+                              ),
+                              child: Text(
+                                effDate != null ? FormatService.formatDate(effDate!) : 'Select',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: InkWell(
+                            onTap: isUploading
+                                ? null
+                                : () async {
+                                    final p = await showDatePicker(
+                                      context: modalCtx,
+                                      initialDate: expDate ?? DateTime.now().add(const Duration(days: 365)),
+                                      firstDate: DateTime(2000),
+                                      lastDate: DateTime(2100),
+                                    );
+                                    if (p != null) setModalState(() => expDate = p);
+                                  },
+                            child: InputDecorator(
+                              decoration: const InputDecoration(
+                                labelText: 'Expiry Date (Opt.)',
+                                isDense: true,
+                                border: OutlineInputBorder(),
+                              ),
+                              child: Text(
+                                expDate != null ? FormatService.formatDate(expDate!) : 'None',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: attachment != null ? Colors.teal.shade50 : Colors.grey.shade50,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: attachment != null ? Colors.teal.shade300 : Colors.grey.shade300,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (attachment != null && attachment!.isImage) ...[
+                            Center(
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(6),
+                                child: Image.memory(
+                                  attachment!.bytes,
+                                  height: 140,
+                                  fit: BoxFit.contain,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                          ],
+                          Row(
+                            children: [
+                              Icon(
+                                attachment != null ? Icons.check_circle : Icons.attach_file,
+                                color: attachment != null ? Colors.teal.shade700 : Colors.grey.shade700,
+                                size: 20,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  attachment != null
+                                      ? '${attachment!.fileName} (${DocumentCaptureHelper.formatFileSize(attachment!.sizeBytes)})'
+                                      : 'Choose a file or capture a photo with camera (Max 10 MB)',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: attachment != null ? FontWeight.bold : FontWeight.normal,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              if (attachment != null && !isUploading)
+                                IconButton(
+                                  icon: const Icon(Icons.close, color: Colors.red, size: 18),
+                                  onPressed: () => setModalState(() => attachment = null),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              FilledButton.tonalIcon(
+                                key: const Key('asset_doc_choose_file_btn'),
+                                onPressed: isUploading
+                                    ? null
+                                    : () async {
+                                        setModalState(() => modalError = null);
+                                        final res = await DocumentCaptureHelper.pickFile(modalCtx);
+                                        if (res != null) {
+                                          setModalState(() {
+                                            attachment = res;
+                                            if (titleCtrl.text.trim().isEmpty) {
+                                              titleCtrl.text = res.fileName;
+                                            }
+                                          });
+                                        }
+                                      },
+                                icon: const Icon(Icons.file_open, size: 16),
+                                label: const Text('Choose File'),
+                              ),
+                              FilledButton.tonalIcon(
+                                key: const Key('asset_doc_take_photo_btn'),
+                                onPressed: isUploading
+                                    ? null
+                                    : () async {
+                                        setModalState(() => modalError = null);
+                                        final res = await DocumentCaptureHelper.takePhotoWithPreview(
+                                          modalCtx,
+                                          cameraCaptureOverride: widget.cameraCaptureOverride,
+                                        );
+                                        if (res != null) {
+                                          setModalState(() {
+                                            attachment = res;
+                                            if (titleCtrl.text.trim().isEmpty) {
+                                              titleCtrl.text = 'Photo_${DateFormat('yyyyMMdd_HHmmss').format(DateTime.now())}';
+                                            }
+                                            if (selectedCategory == 'General') {
+                                              selectedCategory = 'Photo';
+                                            }
+                                          });
+                                        }
+                                      },
+                                icon: const Icon(Icons.camera_alt_outlined, size: 16),
+                                label: const Text('Take Photo'),
+                              ),
+                            ],
+                          ),
+                          if (modalError != null) ...[
+                            const SizedBox(height: 8),
+                            Text(modalError!, style: const TextStyle(color: Colors.red, fontSize: 12)),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: commentsCtrl,
+                      enabled: !isUploading,
+                      maxLines: 2,
+                      decoration: const InputDecoration(
+                        labelText: 'Comments / Remarks (Optional)',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: isUploading ? null : () => Navigator.pop(ctx, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton.icon(
+                key: const Key('asset_doc_submit_btn'),
+                onPressed: isUploading
+                    ? null
+                    : () async {
+                        if (titleCtrl.text.trim().isEmpty) {
+                          setModalState(() => modalError = 'Please enter a Document Title.');
+                          return;
+                        }
+                        if (attachment == null) {
+                          setModalState(() => modalError = 'Please select a file or take a photo first.');
+                          return;
+                        }
+                        setModalState(() {
+                          isUploading = true;
+                          modalError = null;
+                        });
+                        try {
+                          final dateFmt = DateFormat('yyyy-MM-dd');
+                          await _assetService.uploadAssetDocument(
+                            assetId: widget.assetId,
+                            fileBytes: attachment!.bytes,
+                            fileName: attachment!.fileName,
+                            title: titleCtrl.text.trim(),
+                            requirementId: selectedReqId,
+                            documentCategory: selectedCategory,
+                            documentNumber: docNumCtrl.text.trim().isNotEmpty ? docNumCtrl.text.trim() : null,
+                            effectiveDate: effDate != null ? dateFmt.format(effDate!) : null,
+                            expiryDate: expDate != null ? dateFmt.format(expDate!) : null,
+                            comments: commentsCtrl.text.trim().isNotEmpty ? commentsCtrl.text.trim() : null,
+                          );
+                          if (ctx.mounted) Navigator.pop(ctx, true);
+                        } catch (e) {
+                          setModalState(() {
+                            isUploading = false;
+                            modalError = e.toString().replaceFirst('Exception: ', '');
+                          });
+                        }
+                      },
+                icon: isUploading
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Icon(Icons.cloud_upload, size: 18),
+                label: Text(isUploading ? 'Uploading...' : 'Upload Document'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    if (uploaded == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Document uploaded successfully.'),
+          backgroundColor: Colors.green,
+        ),
+      );
+      await _loadDocuments();
     }
   }
 
@@ -428,6 +885,20 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
   }
 
   Widget _buildDocumentsCard() {
+    final company = Provider.of<CompanyProvider>(context, listen: false);
+    final canUpload = !company.isReadOnly &&
+        (company.isSuperAdmin ||
+            company.hasPermission('assets.documents', 'upload') ||
+            company.hasPermission('universal_assets.document', 'upload') ||
+            company.hasPermission('assets.registry', 'edit') ||
+            company.hasPermission('assets', 'edit'));
+    final canDelete = !company.isReadOnly &&
+        (company.isSuperAdmin ||
+            company.hasPermission('assets.documents', 'delete') ||
+            company.hasPermission('universal_assets.document', 'delete') ||
+            company.hasPermission('assets.registry', 'delete') ||
+            company.hasPermission('assets', 'delete'));
+
     return Card(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       child: Padding(
@@ -435,25 +906,86 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Icon(Icons.assignment_turned_in, color: Colors.teal.shade700, size: 20),
-                const SizedBox(width: 8),
-                Text('Statutory & Compliance Documents (${_documents.length})',
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.assignment_turned_in, color: Colors.teal.shade700, size: 20),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        'Documents (${_documents.length})',
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                      ),
+                    ),
+                  ],
+                ),
+                if (canUpload)
+                  FilledButton.icon(
+                    key: const Key('asset_detail_upload_doc_btn'),
+                    onPressed: _openUploadDocumentDialog,
+                    icon: const Icon(Icons.upload_file, size: 16),
+                    label: const Text('Upload Document'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.teal.shade700,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    ),
+                  ),
               ],
             ),
             const Divider(height: 16),
-            if (_documents.isEmpty)
+            if (_isLoadingDocuments)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 12),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (_documentsError != null)
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.red.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.red.shade200),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.error_outline, color: Colors.red, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _documentsError!,
+                        style: TextStyle(color: Colors.red.shade900, fontSize: 12.5),
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: _loadDocuments,
+                      icon: const Icon(Icons.refresh, size: 16),
+                      label: const Text('Retry'),
+                    ),
+                  ],
+                ),
+              )
+            else if (_documents.isEmpty)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 8),
-                child: Text('No compliance documents attached yet.', style: TextStyle(color: Colors.grey, fontSize: 13)),
+                child: Text('No documents attached yet.', style: TextStyle(color: Colors.grey, fontSize: 13)),
               )
             else
               ..._documents.map((doc) {
                 final isExpired = doc['is_expired'] == true;
                 final expiry = doc['expiry_date'] != null ? FormatService.formatDate(doc['expiry_date']) : 'No Expiry';
                 final docNumber = doc['document_number'] != null ? 'Ref: ${doc['document_number']}' : '';
+                final fileName = (doc['file_name'] ?? 'document').toString();
+                final mimeType = doc['mime_type']?.toString();
+                final isImg = DocumentCaptureHelper.isImageFile(fileName, mimeType);
+                final fileSize = int.tryParse(doc['file_size']?.toString() ?? '') ?? 0;
+                final category = (doc['document_category'] ?? 'General').toString();
+
                 return Container(
                   margin: const EdgeInsets.only(bottom: 8),
                   padding: const EdgeInsets.all(12),
@@ -465,25 +997,43 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
                   child: Row(
                     children: [
                       CircleAvatar(
-                        radius: 16,
+                        radius: 18,
                         backgroundColor: isExpired ? Colors.red.shade50 : Colors.teal.shade50,
-                        child: Icon(Icons.picture_as_pdf, size: 18, color: isExpired ? Colors.red.shade700 : Colors.teal.shade700),
+                        child: Icon(
+                          isImg ? Icons.image_outlined : Icons.picture_as_pdf,
+                          size: 18,
+                          color: isExpired ? Colors.red.shade700 : Colors.teal.shade700,
+                        ),
                       ),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(doc['title'] ?? doc['file_name'] ?? 'Document',
-                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                            Text(
+                              doc['title'] ?? fileName,
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '$category • $fileName${fileSize > 0 ? ' (${DocumentCaptureHelper.formatFileSize(fileSize)})' : ''}',
+                              style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+                              overflow: TextOverflow.ellipsis,
+                            ),
                             const SizedBox(height: 2),
                             Wrap(
                               spacing: 6,
                               children: [
                                 if (docNumber.isNotEmpty)
                                   Text(docNumber, style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
-                                Text('Valid until: $expiry',
-                                    style: TextStyle(fontSize: 11, color: isExpired ? Colors.red.shade800 : Colors.grey.shade700, fontWeight: isExpired ? FontWeight.bold : FontWeight.normal)),
+                                Text(
+                                  'Valid until: $expiry',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: isExpired ? Colors.red.shade800 : Colors.grey.shade700,
+                                    fontWeight: isExpired ? FontWeight.bold : FontWeight.normal,
+                                  ),
+                                ),
                               ],
                             ),
                           ],
@@ -502,15 +1052,24 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
                       ),
                       const SizedBox(width: 4),
                       IconButton(
+                        key: Key('asset_doc_view_${doc['id']}'),
                         icon: const Icon(Icons.visibility, size: 20, color: Colors.teal),
                         tooltip: 'View Document',
                         onPressed: () => _viewDocument(doc),
                       ),
                       IconButton(
-                        icon: const Icon(Icons.delete_outline, size: 20, color: Colors.redAccent),
-                        tooltip: 'Delete Document',
-                        onPressed: () => _confirmDeleteDocument(doc),
+                        key: Key('asset_doc_download_${doc['id']}'),
+                        icon: const Icon(Icons.download, size: 20, color: Colors.indigo),
+                        tooltip: 'Download Document',
+                        onPressed: () => _downloadDocument(doc),
                       ),
+                      if (canDelete)
+                        IconButton(
+                          key: Key('asset_doc_delete_${doc['id']}'),
+                          icon: const Icon(Icons.delete_outline, size: 20, color: Colors.redAccent),
+                          tooltip: 'Delete Document',
+                          onPressed: () => _confirmDeleteDocument(doc),
+                        ),
                     ],
                   ),
                 );
