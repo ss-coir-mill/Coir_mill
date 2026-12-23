@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_service.dart';
 
@@ -28,6 +29,12 @@ class AppUpdateInfo {
   final String apkUrl;
   final String directApkUrl;
   final String repoReleasesUrl;
+  final String? backendVersion;
+  final String? webVersion;
+  final String? androidVersion;
+  final bool vpsUpdaterConfigured;
+  final String? lastUpdatedAt;
+  final List<String> affectedComponents;
 
   const AppUpdateInfo({
     required this.latestVersion,
@@ -38,6 +45,12 @@ class AppUpdateInfo {
     required this.apkUrl,
     required this.directApkUrl,
     required this.repoReleasesUrl,
+    this.backendVersion,
+    this.webVersion,
+    this.androidVersion,
+    this.vpsUpdaterConfigured = false,
+    this.lastUpdatedAt,
+    this.affectedComponents = const [],
   });
 
   factory AppUpdateInfo.fromJson(Map<String, dynamic> json) {
@@ -51,10 +64,137 @@ class AppUpdateInfo {
       apkUrl: (json['apk_url'] ?? '').toString().trim(),
       directApkUrl: (json['direct_apk_url'] ?? '').toString().trim(),
       repoReleasesUrl: (json['repo_releases_url'] ?? '').toString().trim(),
+      backendVersion: json['backend_version']?.toString().trim(),
+      webVersion: json['web_version']?.toString().trim(),
+      androidVersion: json['android_version']?.toString().trim(),
+      vpsUpdaterConfigured: json['vps_updater_configured'] == true,
+      lastUpdatedAt: json['last_updated_at']?.toString().trim(),
+      affectedComponents: (json['affected_components'] is List)
+          ? (json['affected_components'] as List).map((e) => e.toString()).toList()
+          : const [],
     );
   }
 
   String get preferredDownloadUrl => apkUrl.isNotEmpty ? apkUrl : directApkUrl;
+}
+
+class VpsUpdateStatus {
+  final String installedVersion;
+  final String latestVersion;
+  final String backendVersion;
+  final String webVersion;
+  final String androidVersion;
+  final String tag;
+  final String releaseNotes;
+  final String? currentCommit;
+  final String? latestCommitSha;
+  final String? latestCommitMessage;
+  final bool updateAvailable;
+  final bool vpsUpdaterConfigured;
+  final bool isDeploying;
+  final String deploymentStatus;
+  final String lastMessage;
+  final String? lastUpdatedAt;
+  final bool backupAvailable;
+  final bool rollbackAvailable;
+  final bool? rollbackVerified;
+  final String? latestSnapshotId;
+  final List<String> snapshots;
+  final List<String> affectedComponents;
+
+  const VpsUpdateStatus({
+    required this.installedVersion,
+    required this.latestVersion,
+    required this.backendVersion,
+    required this.webVersion,
+    required this.androidVersion,
+    required this.tag,
+    required this.releaseNotes,
+    this.currentCommit,
+    this.latestCommitSha,
+    this.latestCommitMessage,
+    required this.updateAvailable,
+    required this.vpsUpdaterConfigured,
+    required this.isDeploying,
+    required this.deploymentStatus,
+    required this.lastMessage,
+    this.lastUpdatedAt,
+    required this.backupAvailable,
+    required this.rollbackAvailable,
+    this.rollbackVerified,
+    this.latestSnapshotId,
+    this.snapshots = const [],
+    this.affectedComponents = const [],
+  });
+
+  factory VpsUpdateStatus.fromJson(Map<String, dynamic> json) {
+    return VpsUpdateStatus(
+      installedVersion: (json['installed_version'] ?? '').toString(),
+      latestVersion: (json['latest_version'] ?? '').toString(),
+      backendVersion: (json['backend_version'] ?? '').toString(),
+      webVersion: (json['web_version'] ?? '').toString(),
+      androidVersion: (json['android_version'] ?? '').toString(),
+      tag: (json['tag'] ?? '').toString(),
+      releaseNotes: (json['release_notes'] ?? '').toString(),
+      currentCommit: json['current_commit']?.toString(),
+      latestCommitSha: json['latest_commit_sha']?.toString(),
+      latestCommitMessage: json['latest_commit_message']?.toString(),
+      updateAvailable: json['update_available'] == true,
+      vpsUpdaterConfigured: json['vps_updater_configured'] == true,
+      isDeploying: json['is_deploying'] == true,
+      deploymentStatus: (json['deployment_status'] ?? 'idle').toString(),
+      lastMessage: (json['last_message'] ?? '').toString(),
+      lastUpdatedAt: json['last_updated_at']?.toString(),
+      backupAvailable: json['backup_available'] == true,
+      rollbackAvailable: json['rollback_available'] == true,
+      rollbackVerified: json['rollback_verified'] is bool ? json['rollback_verified'] as bool : null,
+      latestSnapshotId: json['latest_snapshot_id']?.toString(),
+      snapshots: (json['snapshots'] is List)
+          ? (json['snapshots'] as List).map((e) => e.toString()).toList()
+          : const [],
+      affectedComponents: (json['affected_components'] is List)
+          ? (json['affected_components'] as List).map((e) => e.toString()).toList()
+          : const [],
+    );
+  }
+}
+
+class VpsHistoryEntry {
+  final int id;
+  final String action;
+  final String entityId;
+  final String details;
+  final String? timestamp;
+
+  const VpsHistoryEntry({
+    required this.id,
+    required this.action,
+    required this.entityId,
+    required this.details,
+    this.timestamp,
+  });
+
+  factory VpsHistoryEntry.fromJson(Map<String, dynamic> json) {
+    return VpsHistoryEntry(
+      id: int.tryParse((json['id'] ?? '0').toString()) ?? 0,
+      action: (json['action'] ?? '').toString(),
+      entityId: (json['entity_id'] ?? '').toString(),
+      details: (json['details'] ?? '').toString(),
+      timestamp: json['timestamp']?.toString(),
+    );
+  }
+}
+
+class VpsActionResult {
+  final bool success;
+  final bool started;
+  final String message;
+
+  const VpsActionResult({
+    required this.success,
+    this.started = false,
+    required this.message,
+  });
 }
 
 class ApkInstallResult {
@@ -168,9 +308,9 @@ class AppUpdateService {
     final httpClient = client ?? http.Client();
     try {
       final api = ApiService();
-      if (api.baseUrl.isEmpty) {
+      try {
         await api.initBaseUrl();
-      }
+      } catch (_) {}
       final uri = Uri.parse('${api.baseUrl}/app/version');
       final response = await httpClient.get(uri).timeout(const Duration(seconds: 35));
       if (response.statusCode != 200) {
@@ -309,6 +449,148 @@ class AppUpdateService {
         httpClient.close();
       }
     }
+  }
+
+  static Future<Map<String, String>> _authHeaders() async {
+    final prefs = await SharedPreferences.getInstance();
+    final token = prefs.getString('jwt_token') ?? '';
+    return {
+      'Content-Type': 'application/json',
+      if (token.isNotEmpty) 'Authorization': 'Bearer $token',
+    };
+  }
+
+  static Future<VpsUpdateStatus?> fetchVpsStatus({http.Client? client}) async {
+    final httpClient = client ?? http.Client();
+    try {
+      final baseUrl = await ApiService.resolveBaseUrl();
+      final headers = await _authHeaders();
+      final res = await httpClient
+          .get(Uri.parse('$baseUrl/app/vps-status'), headers: headers)
+          .timeout(const Duration(seconds: 20));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map<String, dynamic>) {
+          return VpsUpdateStatus.fromJson(decoded);
+        }
+      }
+    } catch (e) {
+      debugPrint('[AppUpdateService] fetchVpsStatus notice: $e');
+    } finally {
+      if (client == null) {
+        httpClient.close();
+      }
+    }
+    return null;
+  }
+
+  static Future<List<VpsHistoryEntry>> fetchVpsHistory({http.Client? client}) async {
+    final httpClient = client ?? http.Client();
+    try {
+      final baseUrl = await ApiService.resolveBaseUrl();
+      final headers = await _authHeaders();
+      final res = await httpClient
+          .get(Uri.parse('$baseUrl/app/vps-history'), headers: headers)
+          .timeout(const Duration(seconds: 20));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List) {
+          return decoded
+              .whereType<Map>()
+              .map((e) => VpsHistoryEntry.fromJson(Map<String, dynamic>.from(e)))
+              .toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('[AppUpdateService] fetchVpsHistory notice: $e');
+    } finally {
+      if (client == null) {
+        httpClient.close();
+      }
+    }
+    return const [];
+  }
+
+  static Future<VpsActionResult> triggerVpsUpdate({
+    String targetRef = 'main',
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    try {
+      final baseUrl = await ApiService.resolveBaseUrl();
+      final headers = await _authHeaders();
+      final res = await httpClient
+          .post(
+            Uri.parse('$baseUrl/app/vps-update'),
+            headers: headers,
+            body: jsonEncode({'target_ref': targetRef}),
+          )
+          .timeout(const Duration(seconds: 30));
+      final body = _safeDecodeMap(res.body);
+      if (res.statusCode == 200 || res.statusCode == 202) {
+        return VpsActionResult(
+          success: true,
+          started: body['started'] == true,
+          message: (body['message'] ?? 'VPS update started.').toString(),
+        );
+      }
+      return VpsActionResult(
+        success: false,
+        message: (body['detail'] ?? body['message'] ?? 'HTTP ${res.statusCode}').toString(),
+      );
+    } catch (e) {
+      return VpsActionResult(success: false, message: 'Update request failed: $e');
+    } finally {
+      if (client == null) {
+        httpClient.close();
+      }
+    }
+  }
+
+  static Future<VpsActionResult> triggerVpsRollback({
+    String snapshotId = 'latest',
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    try {
+      final baseUrl = await ApiService.resolveBaseUrl();
+      final headers = await _authHeaders();
+      final res = await httpClient
+          .post(
+            Uri.parse('$baseUrl/app/vps-rollback'),
+            headers: headers,
+            body: jsonEncode({'snapshot_id': snapshotId}),
+          )
+          .timeout(const Duration(seconds: 30));
+      final body = _safeDecodeMap(res.body);
+      if (res.statusCode == 200 || res.statusCode == 202) {
+        return VpsActionResult(
+          success: true,
+          started: body['started'] == true,
+          message: (body['message'] ?? 'Rollback started.').toString(),
+        );
+      }
+      return VpsActionResult(
+        success: false,
+        message: (body['detail'] ?? body['message'] ?? 'HTTP ${res.statusCode}').toString(),
+      );
+    } catch (e) {
+      return VpsActionResult(success: false, message: 'Rollback request failed: $e');
+    } finally {
+      if (client == null) {
+        httpClient.close();
+      }
+    }
+  }
+
+  static Map<String, dynamic> _safeDecodeMap(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return Map<String, dynamic>.from(decoded);
+      }
+    } catch (_) {}
+    return const {};
   }
 
   /// Launches the Android package installer for an already-downloaded [filePath].

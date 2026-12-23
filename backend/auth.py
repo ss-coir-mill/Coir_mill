@@ -1,3 +1,4 @@
+import os
 from datetime import datetime, timedelta
 from typing import Optional
 from jose import JWTError, jwt
@@ -7,9 +8,21 @@ from fastapi import Depends, HTTPException, status, Header
 from fastapi.security import OAuth2PasswordBearer
 import models, database
 
-# to get a string like this run:
-# openssl rand -hex 32
-SECRET_KEY = "dummy_secret_key_for_local_development"
+_TEST_OR_DEV_ENV = (
+    "PYTEST_CURRENT_TEST" in os.environ
+    or os.getenv("TESTING") == "1"
+    or os.getenv("ENV") in ("testing", "development")
+    or os.getenv("ALLOW_SQLITE") == "1"
+)
+
+SECRET_KEY = (os.getenv("SECRET_KEY") or "").strip()
+if not SECRET_KEY:
+    if _TEST_OR_DEV_ENV:
+        SECRET_KEY = "test_secret_key_for_automated_testing_only"
+    else:
+        raise RuntimeError(
+            "SECRET_KEY environment variable must be configured in production."
+        )
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 365 # 1 year long-lived session for mobile apps
 

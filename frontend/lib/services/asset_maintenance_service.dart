@@ -2,27 +2,16 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'api_service.dart';
 import 'transaction_service.dart';
 import 'sync_service.dart';
 
 class AssetMaintenanceService {
-  String _baseUrl = 'https://coir-mill.onrender.com';
+  String _baseUrl = ApiService.defaultBaseUrl;
   final TransactionService _txnService = TransactionService();
 
   Future<void> _initBaseUrl() async {
-    const envApiUrl = String.fromEnvironment('API_URL');
-    final prefs = await SharedPreferences.getInstance();
-    final stored = prefs.getString('custom_base_url');
-    if (stored != null &&
-        stored.trim().isNotEmpty &&
-        !stored.contains('veininfotech.com') &&
-        !stored.contains('127.0.0.1') &&
-        !stored.contains('localhost')) {
-      _baseUrl = stored.trim();
-    } else {
-      _baseUrl = envApiUrl.isNotEmpty ? envApiUrl : 'https://coir-mill.onrender.com';
-      await prefs.setString('custom_base_url', _baseUrl);
-    }
+    _baseUrl = await ApiService.resolveBaseUrl();
   }
 
   Future<bool> _trySilentReauth() async {

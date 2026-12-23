@@ -2957,7 +2957,7 @@ class _CloudSyncTabState extends State<CloudSyncTab> {
               controller: urlCtrl,
               decoration: const InputDecoration(
                 labelText: "Server Base URL",
-                hintText: "https://coir-mill.onrender.com",
+                hintText: "https://api.am.veininfotech.com",
                 border: OutlineInputBorder(),
               ),
             ),
@@ -2966,7 +2966,11 @@ class _CloudSyncTabState extends State<CloudSyncTab> {
               spacing: 6,
               children: [
                 ActionChip(
-                  label: const Text("Cloud (Render + Hostinger)"),
+                  label: const Text("Production VPS (Hostinger)"),
+                  onPressed: () => urlCtrl.text = "https://api.am.veininfotech.com",
+                ),
+                ActionChip(
+                  label: const Text("Render Fallback"),
                   onPressed: () => urlCtrl.text = "https://coir-mill.onrender.com",
                 ),
               ],

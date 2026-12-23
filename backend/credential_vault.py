@@ -11,7 +11,9 @@ from cryptography.fernet import Fernet
 import auth
 
 def _get_fernet() -> Fernet:
-    secret = getattr(auth, "SECRET_KEY", "dummy_secret_key_for_local_development")
+    secret = (getattr(auth, "SECRET_KEY", "") or "").strip()
+    if not secret:
+        raise RuntimeError("auth.SECRET_KEY must be configured.")
     key = base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest())
     return Fernet(key)
 

@@ -1,0 +1,9 @@
+# Scoped sudoers policy for SSMS safe production updater.
+# Allows backend user `ssms` ONLY to run status/deploy/rollback through the root-owned script.
+Defaults:ssms !requiretty
+ssms ALL=(root) NOPASSWD: /usr/local/sbin/ssms-safe-update status
+ssms ALL=(root) NOPASSWD: /usr/local/sbin/ssms-safe-update deploy main
+ssms ALL=(root) NOPASSWD: /usr/local/sbin/ssms-safe-update deploy v[0-9]*
+ssms ALL=(root) NOPASSWD: /usr/local/sbin/ssms-safe-update deploy [0-9a-f]*
+ssms ALL=(root) NOPASSWD: /usr/local/sbin/ssms-safe-update rollback latest
+ssms ALL=(root) NOPASSWD: /usr/local/sbin/ssms-safe-update rollback [0-9A-Za-z._-]*

@@ -2,10 +2,22 @@ import os
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 
-SQLALCHEMY_DATABASE_URL = os.getenv(
-    "DATABASE_URL", 
-    "mysql+pymysql://u528000132_ssms_user:Saravaa100%25@srv1493.hstgr.io:3306/u528000132_ssms_db"
+_TEST_OR_DEV_ENV = (
+    "PYTEST_CURRENT_TEST" in os.environ
+    or os.getenv("TESTING") == "1"
+    or os.getenv("ENV") in ("testing", "development")
+    or os.getenv("ALLOW_SQLITE") == "1"
 )
+
+SQLALCHEMY_DATABASE_URL = (os.getenv("DATABASE_URL") or "").strip()
+if not SQLALCHEMY_DATABASE_URL:
+    if _TEST_OR_DEV_ENV:
+        SQLALCHEMY_DATABASE_URL = "sqlite:///:memory:"
+    else:
+        raise RuntimeError(
+            "DATABASE_URL environment variable must be configured. "
+            "Hardcoded production database credentials have been removed."
+        )
 
 if SQLALCHEMY_DATABASE_URL.startswith("sqlite"):
     # Enforce Hostinger Cloud MySQL for operational business database; allow development and test fallback

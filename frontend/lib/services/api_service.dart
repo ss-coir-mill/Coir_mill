@@ -29,7 +29,9 @@ import 'invoice_service.dart';
 
 class ApiService {
 
-  static const String defaultBaseUrl = 'https://coir-mill.onrender.com';
+  static const String defaultBaseUrl = 'https://api.am.veininfotech.com';
+
+  static const String renderFallbackUrl = 'https://coir-mill.onrender.com';
 
   static String _baseUrl = defaultBaseUrl;
 
@@ -39,36 +41,62 @@ class ApiService {
 
   String get baseUrl => _baseUrl;
 
-
-
-  Future<void> initBaseUrl() async {
-    const envApiUrl = String.fromEnvironment('API_URL');
-    final prefs = await SharedPreferences.getInstance();
-    String? stored = prefs.getString('custom_base_url');
-
-    final String defaultHost = envApiUrl.isNotEmpty ? envApiUrl : defaultBaseUrl;
-
-    if (stored == null ||
-        stored.isEmpty ||
-        stored.contains('veininfotech.com')) {
-      stored = defaultHost;
-      await prefs.setString('custom_base_url', defaultHost);
-    }
-    _baseUrl = stored;
+  static String normalizeBaseUrl(String raw) {
+    return raw.trim().replaceAll(RegExp(r'/+$'), '');
   }
 
+  static bool _isValidHttpUrl(String value) {
+    final uri = Uri.tryParse(value);
+    return uri != null && (uri.scheme == 'http' || uri.scheme == 'https') && uri.host.isNotEmpty;
+  }
 
-
-  Future<void> setBaseUrl(String url) async {
-
-    final cleanUrl = url.trim().replaceAll(RegExp(r'/+$'), '');
-
+  /// Resolves backend API URL in strict priority:
+  /// 1. Build-time `--dart-define=API_URL=...` when provided.
+  /// 2. Valid saved `custom_base_url` in SharedPreferences.
+  /// 3. Environment-appropriate default (`https://api.am.veininfotech.com`).
+  static Future<String> resolveBaseUrl() async {
+    const envApiUrl = String.fromEnvironment('API_URL');
     final prefs = await SharedPreferences.getInstance();
 
+    final normalizedEnv = normalizeBaseUrl(envApiUrl);
+    if (normalizedEnv.isNotEmpty && _isValidHttpUrl(normalizedEnv)) {
+      if (prefs.getString('custom_base_url') != normalizedEnv) {
+        await prefs.setString('custom_base_url', normalizedEnv);
+      }
+      _baseUrl = normalizedEnv;
+      return normalizedEnv;
+    }
+
+    final rawStored = prefs.getString('custom_base_url');
+    if (rawStored != null && rawStored.trim().isNotEmpty) {
+      final normalizedStored = normalizeBaseUrl(rawStored);
+      if (_isValidHttpUrl(normalizedStored)) {
+        if (normalizedStored != rawStored) {
+          await prefs.setString('custom_base_url', normalizedStored);
+        }
+        _baseUrl = normalizedStored;
+        return normalizedStored;
+      }
+    }
+
+    String fallback = defaultBaseUrl;
+    if (kIsWeb && Uri.base.host.contains('onrender.com')) {
+      fallback = renderFallbackUrl;
+    }
+    await prefs.setString('custom_base_url', fallback);
+    _baseUrl = fallback;
+    return fallback;
+  }
+
+  Future<void> initBaseUrl() async {
+    await resolveBaseUrl();
+  }
+
+  Future<void> setBaseUrl(String url) async {
+    final cleanUrl = normalizeBaseUrl(url);
+    final prefs = await SharedPreferences.getInstance();
     await prefs.setString('custom_base_url', cleanUrl);
-
     _baseUrl = cleanUrl;
-
   }
 
 

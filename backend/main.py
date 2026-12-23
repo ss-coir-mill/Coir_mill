@@ -21,6 +21,13 @@ from routers import (
     app_update_router, financial_period_router, party_router
 )
 
+def _is_env_enabled(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
 def init_db_safely():
     print("[main] Verifying database connectivity...")
     try:
@@ -30,9 +37,12 @@ def init_db_safely():
         print("[main] Database connection established successfully.")
     except Exception as conn_err:
         print(f"[main] WARNING: Could not connect to database: {conn_err}")
-        print("[main] NOTE: If hosted on Hostinger, ensure Remote MySQL allows '%' in Hostinger hPanel -> Databases -> Remote MySQL.")
         print("[main] Server will proceed starting to bind to $PORT for health checks.")
         return False
+
+    if _is_env_enabled("SSMS_SKIP_STARTUP_DB_MUTATIONS", default=False):
+        print("[main] SSMS_SKIP_STARTUP_DB_MUTATIONS=1: skipping startup schema/permission/admin mutations.")
+        return True
 
     # 1. Automated Schema Reconciliation: ensures all model tables & columns exist in DB
     try:
@@ -151,33 +161,41 @@ def health_check():
         "database": db_status
     }
 
+def _require_debug_access(
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    if not _is_env_enabled("SSMS_ENABLE_DEBUG_ENDPOINTS", default=False):
+        raise HTTPException(status_code=404, detail="Not found")
+    if not (
+        getattr(current_user, "is_global_admin", False) is True
+        and (getattr(current_user, "role", "") or "").strip() == "SuperAdmin"
+    ):
+        raise HTTPException(status_code=403, detail="Global SuperAdmin required.")
+    return current_user
+
+
 @app.get("/debug-ip")
-def get_render_ip():
+def get_render_ip(_: models.User = Depends(_require_debug_access)):
     import urllib.request
     try:
         with urllib.request.urlopen("https://api.ipify.org", timeout=5) as r:
             outbound_ip = r.read().decode().strip()
     except Exception as e:
         outbound_ip = f"Error: {e}"
-    return {"render_outbound_ip": outbound_ip}
+    return {"outbound_ip": outbound_ip}
 
 @app.get("/debug-db")
-def debug_db():
+def debug_db(_: models.User = Depends(_require_debug_access)):
     import socket
     import time
-    import traceback
-    
-    try:
-        url_obj = engine.url
-        safe_url = str(url_obj)
-        if url_obj.password:
-            safe_url = safe_url.replace(url_obj.password, "******")
-            
-        host = url_obj.host
-        port = url_obj.port or 3306
-        
-        # 1. Test raw TCP socket connection
-        sock_result = None
+
+    url_obj = engine.url
+    safe_url = url_obj.render_as_string(hide_password=True) if hasattr(url_obj, "render_as_string") else str(url_obj)
+    host = url_obj.host
+    port = url_obj.port or 3306
+
+    sock_result = "skipped"
+    if host:
         stopwatch = time.time()
         try:
             s = socket.create_connection((host, port), timeout=3)
@@ -188,65 +206,22 @@ def debug_db():
             sock_time_ms = round((time.time() - stopwatch) * 1000, 2)
             sock_result = f"TCP socket failed after {sock_time_ms}ms: {se}"
 
-        # Current outbound IP
-        import urllib.request
-        current_outbound_ip = None
-        try:
-            with urllib.request.urlopen("https://api.ipify.org", timeout=3) as r:
-                current_outbound_ip = r.read().decode().strip()
-        except Exception as e:
-            current_outbound_ip = f"Error: {e}"
-
-        # Test DNS resolution
-        dns_resolved = None
-        try:
-            dns_resolved = socket.gethostbyname("srv1493.hstgr.io")
-        except Exception as de:
-            dns_resolved = f"DNS error: {de}"
-
-        # Also test srv1493.hstgr.io direct TCP socket connection
-        hostname_socket_test = None
-        try:
-            s2 = socket.create_connection(("srv1493.hstgr.io", 3306), timeout=3)
-            s2.close()
-            hostname_socket_test = "TCP socket to srv1493.hstgr.io SUCCESS!"
-        except Exception as he:
-            hostname_socket_test = f"Failed: {he}"
-
-        # Test pymysql connection directly
-        pymysql_result = None
-        try:
-            import pymysql
-            conn = pymysql.connect(
-                host=host,
-                user=url_obj.username,
-                password=url_obj.password,
-                database=url_obj.database,
-                port=port,
-                connect_timeout=3
-            )
-            pymysql_result = f"MySQL connect OK! Version: {conn.server_version}"
-            conn.close()
-        except Exception as pe:
-            pymysql_result = f"MySQL connect failed: {pe}"
-
-        return {
-            "current_render_outbound_ip": current_outbound_ip,
-            "configured_url": safe_url,
-            "host": host,
-            "port": port,
-            "dns_resolved": dns_resolved,
-            "username": url_obj.username,
-            "database": url_obj.database,
-            "tcp_socket_test": sock_result,
-            "hostname_socket_test": hostname_socket_test,
-            "pymysql_test": pymysql_result
-        }
+    sql_result = "OK"
+    try:
+        from sqlalchemy import text
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
     except Exception as ex:
-        return {
-            "debug_error": str(ex),
-            "traceback": traceback.format_exc()
-        }
+        sql_result = f"Error: {ex}"
+
+    return {
+        "configured_url": safe_url,
+        "host": host,
+        "port": port,
+        "database": url_obj.database,
+        "tcp_socket_test": sock_result,
+        "sql_connectivity": sql_result,
+    }
 
 
 
@@ -273,7 +248,8 @@ async def background_notification_health_loop():
 
 @app.on_event("startup")
 async def start_notification_health_scheduler():
-    asyncio.create_task(background_notification_health_loop())
+    if _is_env_enabled("SSMS_ENABLE_NOTIFICATION_SCHEDULER", default=False):
+        asyncio.create_task(background_notification_health_loop())
 
 
 # --- Mount Frontend Web Build for Seamless Browser Viewing ---

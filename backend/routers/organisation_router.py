@@ -2278,13 +2278,13 @@ def create_and_provision_company(
 
         db_name=target_db_name,
 
-        db_host=comp_in.db_host or os.getenv("DB_HOST", "193.203.184.96"),
+        db_host=comp_in.db_host or os.getenv("DB_HOST"),
 
-        db_port=comp_in.db_port or int(os.getenv("DB_PORT", 3306)),
+        db_port=comp_in.db_port or (int(os.getenv("DB_PORT")) if os.getenv("DB_PORT") else None),
 
-        db_user=comp_in.db_user or os.getenv("DB_USER", "u528000132_ssms_user"),
+        db_user=comp_in.db_user or os.getenv("DB_USER"),
 
-        db_password_encrypted=comp_in.db_password or os.getenv("DB_PASSWORD", "Saravaa100%"),
+        db_password_encrypted=comp_in.db_password or os.getenv("DB_PASSWORD"),
 
         status="Provisioning",
 

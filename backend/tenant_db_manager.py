@@ -2,6 +2,7 @@ import os
 import threading
 from typing import Dict, Generator, Optional
 from sqlalchemy import create_engine, Engine
+from sqlalchemy.engine import URL, make_url
 from sqlalchemy.orm import sessionmaker, Session
 from fastapi import Header, Depends, HTTPException, status
 import models
@@ -16,33 +17,52 @@ class TenantDatabaseManager:
 
     @classmethod
     def get_company_url(cls, company: models.Company) -> str:
-        """Resolves target database connection URL from company descriptor."""
-        reg_url = os.getenv("DATABASE_URL", database.SQLALCHEMY_DATABASE_URL)
-        
+        """Resolves target database connection URL from company descriptor and environment config."""
+        reg_url = (os.getenv("DATABASE_URL") or getattr(database, "SQLALCHEMY_DATABASE_URL", "") or "").strip()
+        if not reg_url:
+            raise RuntimeError("DATABASE_URL environment variable must be configured for tenant database routing.")
+
         # SQLite / Test Bed Mode
         if reg_url.startswith("sqlite"):
             # For Legacy Company 1, reuse the primary SQLite database if existing
             if company.id == 1 and not company.db_name:
                 return reg_url
-            
+
             db_name = company.db_name or f"comp_{company.id}"
             db_dir = os.path.join(os.path.dirname(__file__), "tenant_dbs")
             os.makedirs(db_dir, exist_ok=True)
             sqlite_path = os.path.join(db_dir, f"{db_name}.db")
             return f"sqlite:///{sqlite_path}"
 
-        # MySQL Production Mode
-        host = company.db_host or os.getenv("DB_HOST", "193.203.184.96")
-        port = company.db_port or int(os.getenv("DB_PORT", 3306))
-        user = company.db_user or os.getenv("DB_USER", "u528000132_ssms_user")
-        password = company.db_password_encrypted or os.getenv("DB_PASSWORD", "Saravaa100%25")
-        
-        # Safe URL encoding for password if % is present
-        if "%" in password and not "%25" in password:
-            password = password.replace("%", "%25")
+        parsed_reg = make_url(reg_url)
+        central_db_name = (parsed_reg.database or "").strip()
+        comp_db_name = (getattr(company, "db_name", None) or "").strip()
 
-        db_name = company.db_name or os.getenv("DB_NAME", "u528000132_ssms_db")
-        return f"mysql+pymysql://{user}:{password}@{host}:{port}/{db_name}"
+        # Shared production database companies ALWAYS use the verified central DATABASE_URL
+        # instead of potentially stale registry credentials stored on Company rows.
+        if not comp_db_name or comp_db_name == central_db_name:
+            return reg_url
+
+        # Separate tenant database: requires explicit host/user/password configuration (no hardcoded defaults)
+        host = (getattr(company, "db_host", None) or os.getenv("DB_HOST") or "").strip()
+        port = int(getattr(company, "db_port", None) or os.getenv("DB_PORT") or 3306)
+        user = (getattr(company, "db_user", None) or os.getenv("DB_USER") or "").strip()
+        password = (getattr(company, "db_password_encrypted", None) or os.getenv("DB_PASSWORD") or "")
+
+        if not (host and user and password):
+            raise RuntimeError(
+                f"Separate tenant database '{comp_db_name}' for company {company.id} requires explicit "
+                "host, username, and password configuration."
+            )
+
+        return URL.create(
+            drivername=parsed_reg.drivername or "mysql+pymysql",
+            username=user,
+            password=password,
+            host=host,
+            port=port,
+            database=comp_db_name,
+        ).render_as_string(hide_password=False)
 
     @classmethod
     def get_company_engine(cls, company: models.Company) -> Engine:
@@ -63,7 +83,11 @@ class TenantDatabaseManager:
                         pool_size=5,
                         max_overflow=2
                     )
-                if target_url not in cls._reconciled_urls and os.getenv("TESTING") != "1":
+                enable_reconcile = (
+                    os.getenv("SSMS_ENABLE_TENANT_SCHEMA_RECONCILIATION", "").strip().lower()
+                    in ("1", "true", "yes", "on")
+                )
+                if enable_reconcile and target_url not in cls._reconciled_urls and os.getenv("TESTING") != "1":
                     try:
                         import schema_reconciler
                         schema_reconciler.reconcile_schema(engine)

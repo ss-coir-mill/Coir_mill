@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'api_service.dart';
 import 'sync_service.dart';
 
 /// Configuration for Hostinger Cloud MySQL Database
@@ -316,21 +317,7 @@ class CloudDatabaseExecutor {
   CloudDatabaseExecutor({this.companyId});
 
   Future<String> _getBaseUrl() async {
-    const envApiUrl = String.fromEnvironment('API_URL');
-    final prefs = await SharedPreferences.getInstance();
-    final url = prefs.getString('custom_base_url');
-    if (url != null &&
-        url.isNotEmpty &&
-        !url.contains('veininfotech.com') &&
-        !url.contains('127.0.0.1') &&
-        !url.contains('localhost')) {
-      return url.trim().replaceAll(RegExp(r'/+$'), '');
-    }
-    final defaultUrl = envApiUrl.isNotEmpty ? envApiUrl : 'https://coir-mill.onrender.com';
-    if (url != null && (url.contains('127.0.0.1') || url.contains('localhost') || url.contains('veininfotech.com'))) {
-      await prefs.setString('custom_base_url', defaultUrl);
-    }
-    return defaultUrl;
+    return await ApiService.resolveBaseUrl();
   }
 
   Future<bool> _trySilentReauth(String baseUrl) async {

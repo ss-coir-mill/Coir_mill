@@ -168,8 +168,9 @@ class DatabaseProvisioningService:
     @classmethod
     def _create_database_on_server(cls, company: models.Company) -> Tuple[Any, str]:
         """Creates the database catalog and returns a connected SQLAlchemy engine."""
+        from sqlalchemy.engine import URL, make_url
         admin_url = cls.get_admin_connection_url()
-        reg_url = os.getenv("DATABASE_URL") or "mysql+pymysql://u528000132_ssms_user:Saravaa100%25@193.203.184.96:3306/u528000132_ssms_db"
+        reg_url = (os.getenv("DATABASE_URL") or "").strip()
 
         # A. SQLite environment (e.g. testing or local dev)
         if (admin_url and admin_url.startswith("sqlite")) or (reg_url and reg_url.startswith("sqlite")):
@@ -180,36 +181,41 @@ class DatabaseProvisioningService:
             target_engine = create_engine(target_url, connect_args={"check_same_thread": False})
             return target_engine, target_url
 
-        # B. MySQL environment
-        from sqlalchemy.engine.url import make_url
-        try:
-            parsed_reg = make_url(reg_url)
-            def_host = parsed_reg.host or "193.203.184.96"
-            def_port = parsed_reg.port or 3306
-            def_user = parsed_reg.username or "u528000132_ssms_user"
-            def_pass = parsed_reg.password or "Saravaa100%"
-            def_db = parsed_reg.database or "u528000132_ssms_db"
-        except Exception:
-            def_host = os.getenv("DB_HOST", "193.203.184.96")
-            def_port = int(os.getenv("DB_PORT", 3306))
-            def_user = os.getenv("DB_USER", "u528000132_ssms_user")
-            def_pass = os.getenv("DB_PASSWORD", "Saravaa100%")
-            def_db = os.getenv("DB_NAME", "u528000132_ssms_db")
+        if not reg_url:
+            raise RuntimeError("DATABASE_URL environment variable must be configured for provisioning.")
 
-        host = company.db_host or def_host
+        # B. MySQL environment
+        parsed_reg = make_url(reg_url)
+        def_host = parsed_reg.host or (os.getenv("DB_HOST") or "").strip()
+        def_port = parsed_reg.port or int(os.getenv("DB_PORT") or 3306)
+        def_user = parsed_reg.username or (os.getenv("DB_USER") or "").strip()
+        def_pass = parsed_reg.password or (os.getenv("DB_PASSWORD") or "")
+        def_db = parsed_reg.database or (os.getenv("DB_NAME") or "").strip()
+
+        host = (company.db_host or def_host or "").strip()
         port = company.db_port or def_port
-        user = company.db_user or def_user
+        user = (company.db_user or def_user or "").strip()
         password = company.db_password_encrypted or def_pass
 
-        # If company has a specified dedicated db_name other than the fallback, test if reachable
+        if not (host and user and password and def_db):
+            raise RuntimeError("Incomplete database configuration for provisioning; check DATABASE_URL.")
+
+        # If company has a specified dedicated db_name other than the central DB, test if reachable
         if company.db_name and company.db_name != def_db:
+            dedicated_url = URL.create(
+                drivername=parsed_reg.drivername or "mysql+pymysql",
+                username=user,
+                password=password,
+                host=host,
+                port=port,
+                database=company.db_name,
+            ).render_as_string(hide_password=False)
             try:
-                target_url = f"mysql+pymysql://{user}:{password}@{host}:{port}/{company.db_name}"
-                direct_engine = create_engine(target_url, pool_pre_ping=True, pool_recycle=3600)
+                direct_engine = create_engine(dedicated_url, pool_pre_ping=True, pool_recycle=3600)
                 with direct_engine.connect() as conn:
                     conn.execute(text("SELECT 1"))
                 print(f"[ProvisioningService] Connected to dedicated database '{company.db_name}'.")
-                return direct_engine, target_url
+                return direct_engine, dedicated_url
             except Exception as conn_err:
                 print(f"[ProvisioningService] Dedicated database '{company.db_name}' not reachable ({conn_err}). Attempting fallback or creation...")
 
@@ -223,18 +229,15 @@ class DatabaseProvisioningService:
                         ))
                         conn.commit()
                     admin_engine.dispose()
-                    target_url = f"mysql+pymysql://{user}:{password}@{host}:{port}/{company.db_name}"
-                    target_engine = create_engine(target_url, pool_pre_ping=True, pool_recycle=3600)
-                    return target_engine, target_url
+                    target_engine = create_engine(dedicated_url, pool_pre_ping=True, pool_recycle=3600)
+                    return target_engine, dedicated_url
             except Exception as create_err:
                 print(f"[ProvisioningService] Dynamic CREATE DATABASE failed ({create_err}). Utilizing primary database with tenant isolation.")
 
-        # Shared multi-tenant database fallback (Hostinger shared MySQL)
-        fallback_db = def_db
-        company.db_name = fallback_db
-        target_url = f"mysql+pymysql://{def_user}:{def_pass}@{def_host}:{def_port}/{fallback_db}"
-        target_engine = create_engine(target_url, pool_pre_ping=True, pool_recycle=3600)
-        return target_engine, target_url
+        # Shared multi-tenant database fallback (central DATABASE_URL)
+        company.db_name = def_db
+        target_engine = create_engine(reg_url, pool_pre_ping=True, pool_recycle=3600)
+        return target_engine, reg_url
 
     @classmethod
     def _apply_company_schema(cls, target_engine):

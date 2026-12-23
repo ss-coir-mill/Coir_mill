@@ -171,7 +171,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   controller: urlController,
                   decoration: const InputDecoration(
                     labelText: "Server URL",
-                    hintText: "https://coir-mill.onrender.com",
+                    hintText: "https://api.am.veininfotech.com",
                     border: OutlineInputBorder(),
                     prefixIcon: Icon(Icons.link),
                   ),
@@ -183,7 +183,17 @@ class _LoginScreenState extends State<LoginScreen> {
                   children: [
                     ActionChip(
                       avatar: const Icon(Icons.cloud_done, size: 16, color: Colors.teal),
-                      label: const Text("Cloud (Render + Hostinger)"),
+                      label: const Text("Production VPS (Hostinger)"),
+                      onPressed: () {
+                        setDialogState(() {
+                          urlController.text = "https://api.am.veininfotech.com";
+                          testStatus = null;
+                        });
+                      },
+                    ),
+                    ActionChip(
+                      avatar: const Icon(Icons.cloud_queue, size: 16, color: Colors.indigo),
+                      label: const Text("Render Fallback"),
                       onPressed: () {
                         setDialogState(() {
                           urlController.text = "https://coir-mill.onrender.com";

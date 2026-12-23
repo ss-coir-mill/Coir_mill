@@ -1,11 +1,16 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../providers/company_provider.dart';
 import '../services/app_update_service.dart';
 
 /// Checks for updates silently once per session and shows [AppUpdateDialog] if a newer
-/// build is available. Safe to call inside `addPostFrameCallback`.
+/// build is available, or opens the Update Management view directly when [forceCheck] is true.
 Future<void> checkAndPromptForAppUpdate(
   BuildContext context, {
   bool forceCheck = false,
@@ -14,10 +19,29 @@ Future<void> checkAndPromptForAppUpdate(
   final info = await AppUpdateService.checkForUpdate(force: forceCheck);
   if (!context.mounted) return;
 
+  final company = _safeCompanyProvider(context);
+  final isSuperAdmin = company?.hasSuperAdminAuthority == true;
+
   if (info == null) {
     if (showUpToDateToast) {
       final installed = await AppUpdateService.getInstalledVersion();
       if (!context.mounted) return;
+      if (isSuperAdmin && (kIsWeb || defaultTargetPlatform != TargetPlatform.android)) {
+        await AppUpdateDialog.show(
+          context,
+          AppUpdateInfo(
+            latestVersion: installed.versionName,
+            buildNumber: installed.versionCode,
+            tag: 'v${installed.versionName}',
+            releaseNotes: '',
+            mandatory: false,
+            apkUrl: '',
+            directApkUrl: '',
+            repoReleasesUrl: '',
+          ),
+        );
+        return;
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -35,6 +59,14 @@ Future<void> checkAndPromptForAppUpdate(
   }
   AppUpdateService.markPromptedThisSession();
   await AppUpdateDialog.show(context, info);
+}
+
+CompanyProvider? _safeCompanyProvider(BuildContext context) {
+  try {
+    return Provider.of<CompanyProvider>(context, listen: false);
+  } catch (_) {
+    return null;
+  }
 }
 
 /// Top dashboard/screen notification card that remains visible whenever an update
@@ -131,14 +163,30 @@ class AppUpdateBanner extends StatelessWidget {
 
 class AppUpdateDialog extends StatefulWidget {
   final AppUpdateInfo update;
+  final http.Client? httpClient;
+  final bool? isGlobalSuperAdminOverride;
 
-  const AppUpdateDialog({super.key, required this.update});
+  const AppUpdateDialog({
+    super.key,
+    required this.update,
+    this.httpClient,
+    this.isGlobalSuperAdminOverride,
+  });
 
-  static Future<void> show(BuildContext context, AppUpdateInfo update) {
+  static Future<void> show(
+    BuildContext context,
+    AppUpdateInfo update, {
+    http.Client? httpClient,
+    bool? isGlobalSuperAdminOverride,
+  }) {
     return showDialog<void>(
       context: context,
       barrierDismissible: !update.mandatory,
-      builder: (_) => AppUpdateDialog(update: update),
+      builder: (_) => AppUpdateDialog(
+        update: update,
+        httpClient: httpClient,
+        isGlobalSuperAdminOverride: isGlobalSuperAdminOverride,
+      ),
     );
   }
 
@@ -148,20 +196,225 @@ class AppUpdateDialog extends StatefulWidget {
 
 class _AppUpdateDialogState extends State<AppUpdateDialog> {
   bool _isDownloading = false;
+  bool _isVpsLoading = false;
+  bool _isVpsRunning = false;
+  bool _showHistory = false;
   double? _progress;
   String _statusText = '';
   String? _errorText;
   String? _downloadedFilePath;
   AppVersionInfo? _installed;
+  late AppUpdateInfo _currentUpdate;
+  VpsUpdateStatus? _vpsStatus;
+  List<VpsHistoryEntry> _history = const [];
+  Timer? _pollTimer;
+
+  bool get _isGlobalSuperAdmin {
+    if (widget.isGlobalSuperAdminOverride != null) {
+      return widget.isGlobalSuperAdminOverride!;
+    }
+    return _safeCompanyProvider(context)?.hasSuperAdminAuthority == true;
+  }
 
   @override
   void initState() {
     super.initState();
+    _currentUpdate = widget.update;
     AppUpdateService.getInstalledVersion().then((v) {
       if (mounted) {
         setState(() => _installed = v);
       }
     });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _isGlobalSuperAdmin) {
+        _refreshVpsStatus();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _checkForUpdatesNow() async {
+    setState(() {
+      _isVpsLoading = true;
+      _errorText = null;
+    });
+    final latest = await AppUpdateService.checkForUpdate(
+      force: true,
+      client: widget.httpClient,
+    );
+    if (!mounted) return;
+    if (latest != null) {
+      _currentUpdate = latest;
+    }
+    if (_isGlobalSuperAdmin) {
+      await _refreshVpsStatus();
+    } else if (mounted) {
+      setState(() {
+        _isVpsLoading = false;
+        _statusText = latest == null ? 'Application is up to date.' : 'Update available: v${latest.latestVersion}';
+      });
+    }
+  }
+
+  Future<void> _refreshVpsStatus() async {
+    if (!_isGlobalSuperAdmin) return;
+    setState(() => _isVpsLoading = true);
+    final status = await AppUpdateService.fetchVpsStatus(client: widget.httpClient);
+    if (!mounted) return;
+    setState(() {
+      _isVpsLoading = false;
+      _vpsStatus = status;
+      if (status != null) {
+        _isVpsRunning = status.isDeploying;
+        if (!status.isDeploying) {
+          _pollTimer?.cancel();
+          _pollTimer = null;
+        }
+        if (status.lastMessage.isNotEmpty) {
+          _statusText = status.lastMessage;
+        }
+      }
+    });
+  }
+
+  Future<void> _toggleHistory() async {
+    if (!_isGlobalSuperAdmin) return;
+    if (_showHistory) {
+      setState(() => _showHistory = false);
+      return;
+    }
+    setState(() {
+      _showHistory = true;
+      _isVpsLoading = true;
+    });
+    final items = await AppUpdateService.fetchVpsHistory(client: widget.httpClient);
+    if (!mounted) return;
+    setState(() {
+      _history = items;
+      _isVpsLoading = false;
+    });
+  }
+
+  void _startStatusPolling() {
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      if (mounted && _isVpsRunning) {
+        _refreshVpsStatus();
+      } else {
+        _pollTimer?.cancel();
+      }
+    });
+  }
+
+  Future<void> _confirmAndRunVpsUpdate() async {
+    if (!_isGlobalSuperAdmin) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Confirm Production VPS Update'),
+        content: Text(
+          'Deploy trusted GitHub release (${_vpsStatus?.tag ?? _currentUpdate.tag}) to Hostinger VPS?\n\n'
+          '• Creates pre-deployment backup snapshot\n'
+          '• Preserves /etc/ssms/ssms.env, database records & uploads\n'
+          '• Rebuilds Flutter Web with https://api.am.veininfotech.com\n'
+          '• Automatically rolls back on any health-check failure',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.teal.shade700),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Confirm Update'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() {
+      _isVpsRunning = true;
+      _errorText = null;
+      _statusText = 'Starting safe VPS deployment...';
+    });
+
+    final res = await AppUpdateService.triggerVpsUpdate(
+      targetRef: 'main',
+      client: widget.httpClient,
+    );
+    if (!mounted) return;
+    if (res.success) {
+      setState(() {
+        _isVpsRunning = res.started;
+        _statusText = res.message;
+      });
+      if (res.started) {
+        _startStatusPolling();
+      } else {
+        await _refreshVpsStatus();
+      }
+    } else {
+      setState(() {
+        _isVpsRunning = false;
+        _errorText = res.message;
+      });
+    }
+  }
+
+  Future<void> _confirmAndRunVpsRollback() async {
+    if (!_isGlobalSuperAdmin) return;
+    final snapLabel = _vpsStatus?.latestSnapshotId ?? 'latest';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Roll Back to Previous Version?'),
+        content: Text(
+          'Restore the previous verified backend & Flutter Web snapshot ($snapLabel)?\n\n'
+          'Existing database records, /etc/ssms/ssms.env, and uploads remain preserved.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.deepOrange),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Confirm Rollback'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() {
+      _isVpsRunning = true;
+      _errorText = null;
+      _statusText = 'Starting rollback to $snapLabel...';
+    });
+
+    final res = await AppUpdateService.triggerVpsRollback(
+      snapshotId: snapLabel,
+      client: widget.httpClient,
+    );
+    if (!mounted) return;
+    if (res.success) {
+      setState(() {
+        _isVpsRunning = res.started;
+        _statusText = res.message;
+      });
+      if (res.started) {
+        _startStatusPolling();
+      } else {
+        await _refreshVpsStatus();
+      }
+    } else {
+      setState(() {
+        _isVpsRunning = false;
+        _errorText = res.message;
+      });
+    }
   }
 
   Future<void> _startInAppUpdate() async {
@@ -185,7 +438,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
     });
 
     final res = await AppUpdateService.downloadAndInstallApk(
-      widget.update,
+      _currentUpdate,
       onProgress: (progress, status) {
         if (!mounted) return;
         setState(() {
@@ -193,6 +446,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
           _statusText = status;
         });
       },
+      client: widget.httpClient,
     );
     if (!mounted) return;
     _handleInstallResult(res);
@@ -216,9 +470,9 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
   }
 
   Future<void> _openReleasesFallback() async {
-    final fallbackUrl = widget.update.repoReleasesUrl.isNotEmpty
-        ? widget.update.repoReleasesUrl
-        : widget.update.preferredDownloadUrl;
+    final fallbackUrl = _currentUpdate.repoReleasesUrl.isNotEmpty
+        ? _currentUpdate.repoReleasesUrl
+        : _currentUpdate.preferredDownloadUrl;
     if (fallbackUrl.isEmpty) return;
     final uri = Uri.tryParse(fallbackUrl);
     if (uri != null) {
@@ -226,13 +480,47 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
     }
   }
 
+  Widget _buildMetaRow(String label, String value, {Color? valueColor}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 126,
+            child: Text(
+              label,
+              style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700, fontWeight: FontWeight.w500),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: valueColor ?? Colors.black87,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
-    final update = widget.update;
+    final isSuperAdmin = _isGlobalSuperAdmin;
+    final update = _currentUpdate;
+    final vps = _vpsStatus;
+    final backendVer = vps?.backendVersion ?? update.backendVersion ?? update.latestVersion;
+    final webVer = vps?.webVersion ?? update.webVersion ?? update.latestVersion;
+    final androidVer = vps?.androidVersion ?? update.androidVersion ?? update.latestVersion;
+    final busy = _isDownloading || _isVpsRunning;
 
     return PopScope(
-      canPop: !update.mandatory && !_isDownloading,
+      canPop: !update.mandatory && !busy,
       child: AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Row(
@@ -251,9 +539,9 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Text(
-                    'App Update Available',
-                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                  Text(
+                    isSuperAdmin && !isAndroid ? 'System & App Update Manager' : 'App Update Available',
+                    style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.bold),
                   ),
                   Text(
                     _installed == null
@@ -266,120 +554,241 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
             ),
           ],
         ),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (update.releaseNotes.isNotEmpty) ...[
-                const Text(
-                  "What's New:",
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                ),
-                const SizedBox(height: 6),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 500),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: Colors.grey.shade100,
+                    color: Colors.blueGrey.shade50,
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.grey.shade300),
+                    border: Border.all(color: Colors.blueGrey.shade100),
                   ),
-                  child: Text(
-                    update.releaseNotes,
-                    style: const TextStyle(fontSize: 12.5, height: 1.4),
-                  ),
-                ),
-                const SizedBox(height: 12),
-              ] else
-                const Padding(
-                  padding: EdgeInsets.only(bottom: 10),
-                  child: Text(
-                    'A newer build of SSMS Account Manager is ready. Tap Update Now to download and install directly without leaving the app.',
-                    style: TextStyle(fontSize: 13),
-                  ),
-                ),
-              if (_isDownloading) ...[
-                LinearProgressIndicator(
-                  value: _progress,
-                  minHeight: 7,
-                  borderRadius: BorderRadius.circular(6),
-                  color: Colors.teal.shade600,
-                  backgroundColor: Colors.teal.shade100,
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  _statusText,
-                  style: TextStyle(fontSize: 12, color: Colors.teal.shade800, fontWeight: FontWeight.w500),
-                ),
-              ] else if (_statusText.isNotEmpty) ...[
-                Row(
-                  children: [
-                    Icon(Icons.check_circle_outline, size: 18, color: Colors.teal.shade700),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        _statusText,
-                        style: TextStyle(fontSize: 12.5, color: Colors.teal.shade800),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _buildMetaRow(
+                        'Installed App:',
+                        _installed != null ? 'v${_installed!.versionName}+${_installed!.versionCode}' : 'Checking...',
                       ),
-                    ),
-                  ],
+                      _buildMetaRow('Latest Version:', 'v${update.latestVersion} (${update.tag})'),
+                      _buildMetaRow('Backend Version:', 'v$backendVer'),
+                      _buildMetaRow('Flutter Web:', 'v$webVer'),
+                      _buildMetaRow('Android Version:', 'v$androidVer'),
+                      if (isSuperAdmin) ...[
+                        const Divider(height: 12),
+                        _buildMetaRow(
+                          'Deployment Status:',
+                          vps?.deploymentStatus ?? 'idle',
+                          valueColor: (vps?.deploymentStatus == 'failed')
+                              ? Colors.red.shade700
+                              : Colors.teal.shade800,
+                        ),
+                        _buildMetaRow(
+                          'Last Update:',
+                          vps?.lastUpdatedAt ?? update.lastUpdatedAt ?? 'Not recorded',
+                        ),
+                        _buildMetaRow(
+                          'Backup Status:',
+                          vps == null
+                              ? (_isVpsLoading ? 'Checking...' : 'Unavailable')
+                              : (vps.backupAvailable ? 'Available (${vps.latestSnapshotId ?? 'ready'})' : 'None'),
+                        ),
+                        _buildMetaRow(
+                          'Rollback:',
+                          vps == null
+                              ? '—'
+                              : (vps.rollbackAvailable ? 'Ready' : 'Not yet created'),
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
-              ],
-              if (_errorText != null) ...[
                 const SizedBox(height: 10),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Colors.orange.shade50,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.orange.shade300),
+                if (update.releaseNotes.isNotEmpty) ...[
+                  const Text(
+                    "What's New:",
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                   ),
-                  child: Text(
-                    _errorText!,
-                    style: TextStyle(fontSize: 12, color: Colors.orange.shade900),
+                  const SizedBox(height: 6),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.grey.shade100,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.grey.shade300),
+                    ),
+                    child: Text(
+                      update.releaseNotes,
+                      style: const TextStyle(fontSize: 12.5, height: 1.4),
+                    ),
                   ),
-                ),
+                  const SizedBox(height: 10),
+                ] else if (!isSuperAdmin) ...[
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 10),
+                    child: Text(
+                      'A newer build of SSMS Account Manager is available.',
+                      style: TextStyle(fontSize: 13),
+                    ),
+                  ),
+                ],
+                if (busy) ...[
+                  LinearProgressIndicator(
+                    value: _isDownloading ? _progress : null,
+                    minHeight: 7,
+                    borderRadius: BorderRadius.circular(6),
+                    color: Colors.teal.shade600,
+                    backgroundColor: Colors.teal.shade100,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    _statusText.isNotEmpty ? _statusText : 'Processing update...',
+                    style: TextStyle(fontSize: 12, color: Colors.teal.shade800, fontWeight: FontWeight.w500),
+                  ),
+                ] else if (_statusText.isNotEmpty) ...[
+                  Row(
+                    children: [
+                      Icon(Icons.info_outline, size: 18, color: Colors.teal.shade700),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          _statusText,
+                          style: TextStyle(fontSize: 12.5, color: Colors.teal.shade800),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+                if (_errorText != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.orange.shade50,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.orange.shade300),
+                    ),
+                    child: Text(
+                      _errorText!,
+                      style: TextStyle(fontSize: 12, color: Colors.orange.shade900),
+                    ),
+                  ),
+                ],
+                if (isSuperAdmin && _showHistory) ...[
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Update History:',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                  ),
+                  const SizedBox(height: 4),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: Colors.grey.shade50,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.grey.shade300),
+                    ),
+                    child: _history.isEmpty
+                        ? const Text('No deployment history recorded yet.', style: TextStyle(fontSize: 11.5))
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: _history
+                                .take(5)
+                                .map(
+                                  (h) => Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: 2),
+                                    child: Text(
+                                      '• ${h.action}: ${h.details}',
+                                      style: const TextStyle(fontSize: 11.5),
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                          ),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
         actions: [
-          if (!update.mandatory && !_isDownloading)
+          if (!update.mandatory && !busy)
             TextButton(
               onPressed: () => Navigator.pop(context),
               child: const Text('Later'),
             ),
-          if (_errorText != null && widget.update.repoReleasesUrl.isNotEmpty)
+          TextButton(
+            onPressed: busy ? null : _checkForUpdatesNow,
+            child: const Text('Check for Updates'),
+          ),
+          if (isSuperAdmin)
             TextButton(
-              onPressed: _isDownloading ? null : _openReleasesFallback,
+              onPressed: busy ? null : _toggleHistory,
+              child: Text(_showHistory ? 'Hide History' : 'View Update History'),
+            ),
+          if (isSuperAdmin && (vps?.rollbackAvailable ?? false))
+            OutlinedButton.icon(
+              key: const Key('vps_rollback_btn'),
+              style: OutlinedButton.styleFrom(foregroundColor: Colors.deepOrange),
+              onPressed: busy ? null : _confirmAndRunVpsRollback,
+              icon: const Icon(Icons.restore, size: 16),
+              label: const Text('Roll Back to Previous Version'),
+            ),
+          if (!isAndroid && !isSuperAdmin && update.repoReleasesUrl.isNotEmpty)
+            TextButton(
+              onPressed: busy ? null : _openReleasesFallback,
               child: const Text('Open Release Page'),
             ),
-          ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.teal.shade700,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          if (isAndroid)
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.teal.shade700,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              onPressed: busy ? null : _startInAppUpdate,
+              icon: busy
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
+                  : Icon(_downloadedFilePath != null ? Icons.install_mobile : Icons.download),
+              label: Text(
+                _isDownloading
+                    ? 'Downloading...'
+                    : _downloadedFilePath != null
+                        ? 'Install APK'
+                        : 'Update Now',
+              ),
+            )
+          else if (isSuperAdmin)
+            ElevatedButton.icon(
+              key: const Key('vps_update_now_btn'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.teal.shade700,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              onPressed: busy ? null : _confirmAndRunVpsUpdate,
+              icon: busy
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
+                  : const Icon(Icons.system_update_alt),
+              label: Text(_isVpsRunning ? 'Updating VPS...' : 'Update Now'),
             ),
-            onPressed: _isDownloading
-                ? null
-                : (isAndroid ? _startInAppUpdate : _openReleasesFallback),
-            icon: _isDownloading
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                  )
-                : Icon(_downloadedFilePath != null ? Icons.install_mobile : Icons.download),
-            label: Text(
-              _isDownloading
-                  ? 'Downloading...'
-                  : _downloadedFilePath != null
-                      ? 'Install APK'
-                      : (isAndroid ? 'Update Now' : 'Download Update'),
-            ),
-          ),
         ],
       ),
     );
