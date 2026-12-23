@@ -36,6 +36,9 @@ void main() {
 
       SharedPreferences.setMockInitialValues({});
       expect(await ApiService.resolveBaseUrl(), 'https://api.am.veininfotech.com');
+
+      SharedPreferences.setMockInitialValues({'custom_base_url': 'https://coir-mill.onrender.com'});
+      expect(await ApiService.resolveBaseUrl(), 'https://api.am.veininfotech.com');
     });
 
     test('all asset and notification services route against saved VPS URL instead of rejecting it', () async {

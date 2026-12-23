@@ -175,7 +175,7 @@ def _require_debug_access(
 
 
 @app.get("/debug-ip")
-def get_render_ip(_: models.User = Depends(_require_debug_access)):
+def get_outbound_ip(_: models.User = Depends(_require_debug_access)):
     import urllib.request
     try:
         with urllib.request.urlopen("https://api.ipify.org", timeout=5) as r:

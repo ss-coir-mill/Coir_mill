@@ -42,7 +42,7 @@ class _Mock404PurchaseApi extends ApiService {
     createAttemptCount++;
     if (idempotencyKey != null) seenIdemKeys.add(idempotencyKey);
     throw Exception(
-      'Endpoint Not Found (HTTP 404 at /inventory/purchase-invoices on https://coir-mill.onrender.com) — update/deploy the backend server with Purchase Invoice routes.',
+      'Endpoint Not Found (HTTP 404 at /inventory/purchase-invoices on https://api.am.veininfotech.com) — update/deploy the backend server with Purchase Invoice routes.',
     );
   }
 }

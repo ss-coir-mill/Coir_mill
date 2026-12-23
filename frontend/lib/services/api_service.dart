@@ -50,7 +50,7 @@ class ApiService {
 
   /// Resolves backend API URL in strict priority (standalone Hostinger VPS production):
   /// 1. Build-time `--dart-define=API_URL=...` when provided.
-  /// 2. Valid saved `custom_base_url` in SharedPreferences (ignoring/migrating stale Render URLs on release Web).
+  /// 2. Valid saved `custom_base_url` in SharedPreferences (ignoring/migrating stale `onrender.com` URLs across all platforms).
   /// 3. Hostinger production VPS default (`https://api.am.veininfotech.com`).
   static Future<String> resolveBaseUrl() async {
     const envApiUrl = String.fromEnvironment('API_URL');
@@ -68,9 +68,8 @@ class ApiService {
     final rawStored = prefs.getString('custom_base_url');
     if (rawStored != null && rawStored.trim().isNotEmpty) {
       final normalizedStored = normalizeBaseUrl(rawStored);
-      final isStaleRenderOnProdWeb =
-          kIsWeb && kReleaseMode && normalizedStored.contains('onrender.com');
-      if (_isValidHttpUrl(normalizedStored) && !isStaleRenderOnProdWeb) {
+      final isStaleRenderUrl = normalizedStored.toLowerCase().contains('onrender.com');
+      if (_isValidHttpUrl(normalizedStored) && !isStaleRenderUrl) {
         if (normalizedStored != rawStored) {
           await prefs.setString('custom_base_url', normalizedStored);
         }

@@ -400,7 +400,7 @@ class AppUpdateService {
                 serverMsg = parsed['detail'].toString();
               }
             } catch (_) {}
-            // Keep detailed server proxy message rather than letting a raw GitHub 404 overwrite it
+            // Keep detailed server proxy message rather than letting a raw HTTP 404 overwrite it
             if (lastError == null || lastError.startsWith('HTTP ')) {
               lastError = serverMsg;
             }
