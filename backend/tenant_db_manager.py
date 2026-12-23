@@ -83,11 +83,15 @@ class TenantDatabaseManager:
                         pool_size=5,
                         max_overflow=2
                     )
+                skip_mutations = (
+                    os.getenv("SSMS_SKIP_STARTUP_DB_MUTATIONS", "").strip().lower()
+                    in ("1", "true", "yes", "on")
+                )
                 enable_reconcile = (
                     os.getenv("SSMS_ENABLE_TENANT_SCHEMA_RECONCILIATION", "").strip().lower()
                     in ("1", "true", "yes", "on")
                 )
-                if enable_reconcile and target_url not in cls._reconciled_urls and os.getenv("TESTING") != "1":
+                if enable_reconcile and not skip_mutations and target_url not in cls._reconciled_urls and os.getenv("TESTING") != "1":
                     try:
                         import schema_reconciler
                         schema_reconciler.reconcile_schema(engine)

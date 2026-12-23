@@ -300,6 +300,21 @@ def test_03_shared_and_separate_tenant_database_routing_safety(monkeypatch):
     sep_url = TenantDatabaseManager.get_company_url(sep_comp)
     assert sep_url == "mysql+pymysql://tenant_u:P%40ss%25Word@10.0.0.50:3307/ssms_isolated_co"
 
+    # SSMS_SKIP_STARTUP_DB_MUTATIONS=1 blocks tenant schema reconciliation even if opt-in flag is set
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///:memory:")
+    monkeypatch.setenv("SSMS_ENABLE_TENANT_SCHEMA_RECONCILIATION", "1")
+    monkeypatch.setenv("SSMS_SKIP_STARTUP_DB_MUTATIONS", "1")
+    monkeypatch.setenv("TESTING", "0")
+    TenantDatabaseManager.reset_all_pools()
+    TenantDatabaseManager._reconciled_urls.clear()
+    try:
+        with patch.object(schema_reconciler, "reconcile_schema") as mock_tenant_rec:
+            TenantDatabaseManager.get_company_engine(models.Company(id=99001, name="SQLite Test Co"))
+            mock_tenant_rec.assert_not_called()
+    finally:
+        monkeypatch.setenv("TESTING", "1")
+        TenantDatabaseManager.reset_all_pools()
+
 
 def test_04_startup_safe_mode_debug_gate_and_missing_env_protection(vps_env, monkeypatch):
     c = vps_env["client"]
@@ -332,3 +347,16 @@ def test_04_startup_safe_mode_debug_gate_and_missing_env_protection(vps_env, mon
     )
     assert db_fail.returncode != 0
     assert "DATABASE_URL" in (db_fail.stderr + db_fail.stdout)
+
+    auth_env = dict(clean_env)
+    auth_env["DATABASE_URL"] = "mysql+pymysql://u:p@localhost:3306/db"
+    auth_fail = subprocess.run(
+        [sys.executable, "-c", "import auth"],
+        cwd=backend_dir,
+        env=auth_env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert auth_fail.returncode != 0
+    assert "SECRET_KEY" in (auth_fail.stderr + auth_fail.stdout)

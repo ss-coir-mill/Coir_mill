@@ -1129,15 +1129,15 @@ class ApiService {
 
         if (logoFilename != null && logoFilename.isNotEmpty) 'logo_filename': logoFilename,
 
-        'db_name': (dbName != null && dbName.isNotEmpty) ? dbName.trim() : 'u528000132_ssms_db',
+        if (dbName != null && dbName.trim().isNotEmpty) 'db_name': dbName.trim(),
 
-        'db_host': (dbHost != null && dbHost.isNotEmpty) ? dbHost.trim() : '193.203.184.96',
+        if (dbHost != null && dbHost.trim().isNotEmpty) 'db_host': dbHost.trim(),
 
-        'db_port': dbPort ?? 3306,
+        if (dbPort != null) 'db_port': dbPort,
 
-        'db_user': (dbUser != null && dbUser.isNotEmpty) ? dbUser.trim() : 'u528000132_ssms_user',
+        if (dbUser != null && dbUser.trim().isNotEmpty) 'db_user': dbUser.trim(),
 
-        'db_password': (dbPassword != null && dbPassword.isNotEmpty) ? dbPassword.trim() : 'Saravaa100%',
+        if (dbPassword != null && dbPassword.trim().isNotEmpty) 'db_password': dbPassword.trim(),
 
       };
 

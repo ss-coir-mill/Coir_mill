@@ -23,6 +23,11 @@ sys.path.append(os.path.dirname(os.path.dirname(__file__)))
 import models, database
 target_metadata = database.Base.metadata
 
+# Configure SQLAlchemy URL dynamically from environment / database module (never hardcode in alembic.ini)
+_resolved_alembic_url = (os.getenv("DATABASE_URL") or database.SQLALCHEMY_DATABASE_URL or "").strip()
+if _resolved_alembic_url:
+    config.set_main_option("sqlalchemy.url", _resolved_alembic_url.replace("%", "%%"))
+
 # other values from the config, defined by the needs of env.py,
 # can be acquired:
 # my_important_option = config.get_main_option("my_important_option")

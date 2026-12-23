@@ -8,8 +8,8 @@ services:
     container_name: ssms_prod_fastapi
     restart: always
     environment:
-      - DATABASE_URL=mysql+pymysql://u528000132_ssms_user:Saravaa100%@am.veininfotech.com:3306/u528000132_ssms_db
-      - SECRET_KEY=${JWT_SECRET}
+      - DATABASE_URL=${DATABASE_URL}
+      - SECRET_KEY=${SECRET_KEY}
     volumes:
       - ./backend/uploads:/app/uploads
     networks:

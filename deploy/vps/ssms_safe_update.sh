@@ -230,13 +230,17 @@ if [[ "$ORIGIN_URL" != *"github.com"*ss-coir-mill/Coir_mill* ]]; then
   exit 7
 fi
 
+if [[ -n "$(git -C "$REPO_DIR" diff --name-only)" ]]; then
+  echo "Refusing update: tracked files in $REPO_DIR have uncommitted local modifications (backup saved in $SNAP_DIR)." >&2
+  exit 9
+fi
+
 run_as_repo_owner git -C "$REPO_DIR" fetch --tags "$TRUSTED_REMOTE" main
 
 if [[ "$TARGET_REF" == "main" ]]; then
   RESOLVED_SHA="$(git -C "$REPO_DIR" rev-parse "${TRUSTED_REMOTE}/main")"
-  # If tag signature exists it can be verified; always require fast-forwardable or clean checkout onto origin/main
   run_as_repo_owner git -C "$REPO_DIR" checkout main
-  run_as_repo_owner git -C "$REPO_DIR" merge --ff-only "$RESOLVED_SHA" || run_as_repo_owner git -C "$REPO_DIR" reset --hard "$RESOLVED_SHA"
+  run_as_repo_owner git -C "$REPO_DIR" merge --ff-only "$RESOLVED_SHA"
 else
   RESOLVED_SHA="$(git -C "$REPO_DIR" rev-parse "${TARGET_REF}^{commit}")"
   # Verify tag signature if PGP/SSH signature is attached
