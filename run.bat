@@ -6,8 +6,8 @@ echo =====================================================================
 echo                    Coir Mill Management System
 echo =====================================================================
 echo.
-echo  Cloud Backend:  https://coir-mill.onrender.com
-echo  Cloud Database: Hostinger MySQL (srv1493.hstgr.io)
+echo  Backend API:    https://api.am.veininfotech.com (Hostinger VPS)
+echo  Cloud Database: Hostinger MariaDB (u528000132_ssms_db)
 echo.
 echo Please select how you want to run the application:
 echo.

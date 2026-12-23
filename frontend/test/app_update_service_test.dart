@@ -58,8 +58,8 @@ void main() {
             'tag': 'v9.9.9',
             'release_notes': 'Auto-updater improvements',
             'mandatory': false,
-            'apk_url': 'https://coir-mill.onrender.com/app/download-apk',
-            'repo_releases_url': 'https://github.com/ss-coir-mill/Coir_mill/releases',
+            'apk_url': 'https://api.am.veininfotech.com/app/download-apk',
+            'repo_releases_url': 'https://am.veininfotech.com',
           }),
           200,
         );
@@ -109,9 +109,9 @@ void main() {
         tag: 'v1.0.9',
         releaseNotes: 'Instant in-app updates ready.',
         mandatory: false,
-        apkUrl: 'https://coir-mill.onrender.com/app/download-apk',
+        apkUrl: 'https://api.am.veininfotech.com/app/download-apk',
         directApkUrl: '',
-        repoReleasesUrl: 'https://github.com/ss-coir-mill/Coir_mill/releases',
+        repoReleasesUrl: 'https://am.veininfotech.com',
       );
       await tester.pump();
 

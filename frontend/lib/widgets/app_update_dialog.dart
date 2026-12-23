@@ -313,16 +313,19 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
 
   Future<void> _confirmAndRunVpsUpdate() async {
     if (!_isGlobalSuperAdmin) return;
+    final targetRef = (_vpsStatus?.stagedReleases.isNotEmpty == true)
+        ? _vpsStatus!.stagedReleases.first
+        : 'local';
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Confirm Production VPS Update'),
+        title: const Text('Confirm Hostinger VPS Update'),
         content: Text(
-          'Deploy trusted GitHub release (${_vpsStatus?.tag ?? _currentUpdate.tag}) to Hostinger VPS?\n\n'
+          'Deploy Hostinger release ($targetRef / ${_vpsStatus?.tag ?? _currentUpdate.tag}) on this VPS?\n\n'
           '• Creates pre-deployment backup snapshot\n'
           '• Preserves /etc/ssms/ssms.env, database records & uploads\n'
           '• Rebuilds Flutter Web with https://api.am.veininfotech.com\n'
-          '• Automatically rolls back on any health-check failure',
+          '• Runs offline from GitHub/Render and automatically rolls back on failure',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -339,11 +342,11 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
     setState(() {
       _isVpsRunning = true;
       _errorText = null;
-      _statusText = 'Starting safe VPS deployment...';
+      _statusText = 'Starting Hostinger-local VPS deployment ($targetRef)...';
     });
 
     final res = await AppUpdateService.triggerVpsUpdate(
-      targetRef: 'main',
+      targetRef: targetRef,
       client: widget.httpClient,
     );
     if (!mounted) return;
@@ -582,6 +585,10 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                       _buildMetaRow('Android Version:', 'v$androidVer'),
                       if (isSuperAdmin) ...[
                         const Divider(height: 12),
+                        _buildMetaRow(
+                          'Update Source:',
+                          'Hostinger Local (${vps?.updateSource ?? 'hostinger_local'})',
+                        ),
                         _buildMetaRow(
                           'Deployment Status:',
                           vps?.deploymentStatus ?? 'idle',

@@ -138,7 +138,7 @@ void main() {
     SharedPreferences.setMockInitialValues({
       'jwt_token': 'test_token',
       'company_id': 1,
-      'custom_base_url': 'https://coir-mill.onrender.com',
+      'custom_base_url': 'https://api.am.veininfotech.com',
     });
   });
 

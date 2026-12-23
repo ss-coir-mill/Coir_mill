@@ -1,8 +1,8 @@
 Write-Host "=====================================================================" -ForegroundColor Cyan
 Write-Host "                    Starting Coir Mill System                        " -ForegroundColor Cyan
 Write-Host "=====================================================================" -ForegroundColor Cyan
-Write-Host " Cloud Backend:  https://coir-mill.onrender.com" -ForegroundColor Green
-Write-Host " Cloud Database: Hostinger MySQL (srv1493.hstgr.io)" -ForegroundColor Green
+Write-Host " Backend API:    https://api.am.veininfotech.com (Hostinger VPS)" -ForegroundColor Green
+Write-Host " Cloud Database: Hostinger MariaDB (u528000132_ssms_db)" -ForegroundColor Green
 Write-Host "=====================================================================" -ForegroundColor Cyan
 
 # 1. Resolve Java Home (JDK 17)
@@ -44,8 +44,8 @@ if ([string]::IsNullOrWhiteSpace($choice)) { $choice = "1" }
 
 if ($choice -eq "2") {
     Write-Host "Starting Frontend in Google Chrome..." -ForegroundColor Yellow
-    Start-Process cmd.exe -ArgumentList "/k", "cd /d `"$root\frontend`" && flutter run -d chrome --web-port 3000 --dart-define=API_URL=https://coir-mill.onrender.com"
-    Write-Host "Frontend opening in Chrome on port 3000 connected to Render!" -ForegroundColor Green
+    Start-Process cmd.exe -ArgumentList "/k", "cd /d `"$root\frontend`" && flutter run -d chrome --web-port 3000 --dart-define=API_URL=https://api.am.veininfotech.com"
+    Write-Host "Frontend opening in Chrome on port 3000 connected to Hostinger VPS!" -ForegroundColor Green
     exit
 }
 
@@ -117,4 +117,4 @@ Write-Host "[2/2] Starting Flutter App on Android Emulator ($matchedEmulator)...
 Start-Process cmd.exe -ArgumentList "/k", "cd /d `"$root\frontend`" && flutter run -d $matchedEmulator"
 
 Write-Host "Frontend running on Android Emulator!" -ForegroundColor Green
-Write-Host "Connected to Render Cloud Backend (https://coir-mill.onrender.com)!" -ForegroundColor Green
+Write-Host "Connected to Hostinger VPS Backend (https://api.am.veininfotech.com)!" -ForegroundColor Green

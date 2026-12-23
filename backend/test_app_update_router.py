@@ -77,8 +77,6 @@ def update_env():
         }
     finally:
         db.close()
-        app_update_router._GITHUB_CACHE["ts"] = 0.0
-        app_update_router._GITHUB_CACHE["data"] = None
         database.engine.dispose()
         if SCRATCH_DB.exists():
             SCRATCH_DB.unlink()
@@ -86,65 +84,75 @@ def update_env():
 
 def test_get_default_app_version(update_env):
     manifest = app_update_router._read_bundled_manifest()
-    with patch.object(app_update_router, "_fetch_github_latest_release", return_value=None):
-        resp = client.get("/app/version")
+    resp = client.get("/app/version")
     assert resp.status_code == 200
     data = resp.json()
     assert data["latest_version"] == str(manifest["latest_version"]).lstrip("vV")
     assert data["build_number"] == int(manifest["build_number"])
     assert data["tag"] == manifest["tag"]
+    assert data["update_source"] == "hostinger_local"
 
 
 def test_put_app_version_rbac_and_persistence(update_env):
-    with patch.object(app_update_router, "_fetch_github_latest_release", return_value=None):
-        forbidden = client.put(
-            "/app/version",
-            json={"latest_version": "1.0.9", "build_number": 10},
-            headers=update_env["staff_headers"],
-        )
-        assert forbidden.status_code == 403
+    forbidden = client.put(
+        "/app/version",
+        json={"latest_version": "1.0.9", "build_number": 10},
+        headers=update_env["staff_headers"],
+    )
+    assert forbidden.status_code == 403
 
-        updated = client.put(
-            "/app/version",
-            json={
-                "latest_version": "v1.0.9",
-                "build_number": 10,
-                "release_notes": "Bug fixes and faster ledger sync.",
-                "apk_url": "https://cdn.example.com/SSMS_Account_Manager_v1.0.9.apk",
-                "mandatory": True,
-            },
-            headers=update_env["admin_headers"],
-        )
-        assert updated.status_code == 200
-        assert updated.json()["latest_version"] == "1.0.9"
-        assert updated.json()["build_number"] == 10
+    updated = client.put(
+        "/app/version",
+        json={
+            "latest_version": "v1.0.9",
+            "build_number": 10,
+            "release_notes": "Bug fixes and faster ledger sync.",
+            "apk_url": "https://api.am.veininfotech.com/static/SSMS_Account_Manager_v1.0.9.apk",
+            "mandatory": True,
+        },
+        headers=update_env["admin_headers"],
+    )
+    assert updated.status_code == 200
+    assert updated.json()["latest_version"] == "1.0.9"
+    assert updated.json()["build_number"] == 10
 
-        fetched = client.get("/app/version").json()
-        assert fetched["latest_version"] == "1.0.9"
-        assert fetched["build_number"] == 10
-        assert fetched["tag"] == "v1.0.9"
-        assert fetched["mandatory"] is True
-        assert fetched["direct_apk_url"] == "https://cdn.example.com/SSMS_Account_Manager_v1.0.9.apk"
-        assert fetched["apk_url"].endswith("/app/download-apk")
+    fetched = client.get("/app/version").json()
+    assert fetched["latest_version"] == "1.0.9"
+    assert fetched["build_number"] == 10
+    assert fetched["tag"] == "v1.0.9"
+    assert fetched["mandatory"] is True
+    assert fetched["direct_apk_url"] == "https://api.am.veininfotech.com/static/SSMS_Account_Manager_v1.0.9.apk"
+    assert fetched["apk_url"].endswith("/app/download-apk")
 
 
-def test_download_apk_streams_binary_and_blocks_html(update_env):
+def test_download_apk_serves_hostinger_local_file_and_blocks_html(update_env, tmp_path, monkeypatch):
     fake_apk = b"PK\x03\x04FAKE_APK_PAYLOAD"
-    with patch.object(app_update_router, "_fetch_github_latest_release", return_value=None):
-        with patch.object(
-            app_update_router.urllib.request,
-            "urlopen",
-            return_value=_DummyUpstreamResponse(fake_apk),
-        ):
-            dl = client.get("/app/download-apk")
-        assert dl.status_code == 200
-        assert dl.content == fake_apk
-        assert "application/vnd.android.package-archive" in dl.headers["content-type"]
+    local_apk = tmp_path / "SSMS_Account_Manager.apk"
+    local_apk.write_bytes(fake_apk)
 
-        with patch.object(
-            app_update_router.urllib.request,
-            "urlopen",
-            return_value=_DummyUpstreamResponse(b"<html>Login</html>", content_type="text/html; charset=utf-8"),
-        ):
-            bad = client.get("/app/download-apk")
-        assert bad.status_code == 502
+    # 1. Serves directly from Hostinger local storage with zero external network calls
+    monkeypatch.setenv("SSMS_LOCAL_APK_PATH", str(local_apk))
+    local_dl = client.get("/app/download-apk")
+    assert local_dl.status_code == 200
+    assert local_dl.content == fake_apk
+    assert "application/vnd.android.package-archive" in local_dl.headers["content-type"]
+
+    # 2. If no local APK file exists, streams direct URL and blocks HTML responses
+    monkeypatch.setenv("SSMS_LOCAL_APK_PATH", str(tmp_path / "missing.apk"))
+    monkeypatch.setattr(app_update_router, "_resolve_local_apk_path", lambda _meta: None)
+    with patch.object(
+        app_update_router.urllib.request,
+        "urlopen",
+        return_value=_DummyUpstreamResponse(fake_apk),
+    ):
+        dl = client.get("/app/download-apk")
+    assert dl.status_code == 200
+    assert dl.content == fake_apk
+
+    with patch.object(
+        app_update_router.urllib.request,
+        "urlopen",
+        return_value=_DummyUpstreamResponse(b"<html>Login</html>", content_type="text/html; charset=utf-8"),
+    ):
+        bad = client.get("/app/download-apk")
+    assert bad.status_code == 502

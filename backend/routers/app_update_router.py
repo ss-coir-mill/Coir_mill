@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session
 
 import auth
@@ -21,15 +21,11 @@ import models
 router = APIRouter(prefix="/app", tags=["app-updates"])
 
 MANIFEST_PATH = Path(__file__).resolve().parent.parent / "app_release_manifest.json"
-DEFAULT_REPO = os.getenv("GITHUB_REPO", "ss-coir-mill/Coir_mill")
-DEFAULT_RELEASES_URL = f"https://github.com/{DEFAULT_REPO}/releases"
+DEFAULT_RELEASES_URL = "https://am.veininfotech.com"
+DEFAULT_LOCAL_RELEASES_DIR = "/opt/ssms/releases"
 DEFAULT_VPS_SCRIPT = "/usr/local/sbin/ssms-safe-update"
 DEFAULT_VPS_STATUS_FILE = "/var/lib/ssms/updater_status.json"
 DEFAULT_WEB_DEPLOY_DIR = "/var/www/ssms-frontend-20261223"
-
-_GITHUB_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
-_GITHUB_MAIN_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
-_GITHUB_CACHE_TTL_SEC = 300.0
 
 _DEPLOY_LOCK = threading.Lock()
 _LAST_DEPLOY_REQUEST_TS = 0.0
@@ -42,16 +38,8 @@ _VPS_STATE_MEM: dict[str, Any] = {
     "updated_at": None,
 }
 
-_VALID_REF_RE = re.compile(r"^(main|v\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?|[0-9a-f]{7,40})$")
-_VALID_SNAPSHOT_RE = re.compile(r"^(latest|[A-Za-z0-9._-]{3,64})$")
-_VALID_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-
-
-def _get_trusted_repo() -> str:
-    repo = (os.getenv("GITHUB_REPO", DEFAULT_REPO) or DEFAULT_REPO).strip()
-    if not _VALID_REPO_RE.match(repo):
-        return "ss-coir-mill/Coir_mill"
-    return repo
+_VALID_REF_RE = re.compile(r"^(local|current|[A-Za-z0-9][A-Za-z0-9._-]{1,63})$")
+_VALID_SNAPSHOT_RE = re.compile(r"^(latest|[A-Za-z0-9][A-Za-z0-9._-]{1,63})$")
 
 
 def _require_global_superadmin(
@@ -161,61 +149,67 @@ def _read_db_release_config(db: Session) -> Optional[dict[str, Any]]:
     return None
 
 
-def _fetch_github_latest_release(target_tag: Optional[str] = None) -> Optional[dict[str, Any]]:
-    token = (os.getenv("GITHUB_TOKEN") or "").strip()
-    now = time.time()
-    cache_tag = _GITHUB_CACHE.get("tag")
-    if (
-        _GITHUB_CACHE["data"] is not None
-        and (now - _GITHUB_CACHE["ts"]) < _GITHUB_CACHE_TTL_SEC
-        and (not target_tag or cache_tag == target_tag)
-    ):
-        return _GITHUB_CACHE["data"]
+def _get_local_releases_dir() -> str:
+    return (os.getenv("SSMS_LOCAL_RELEASES_DIR") or DEFAULT_LOCAL_RELEASES_DIR).strip()
 
-    repo = os.getenv("GITHUB_REPO", DEFAULT_REPO).strip()
-    endpoints = []
-    if target_tag:
-        endpoints.append(f"https://api.github.com/repos/{repo}/releases/tags/{target_tag}")
-    endpoints.append(f"https://api.github.com/repos/{repo}/releases/latest")
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "SSMS-Account-Manager-Updater/1.0",
-    }
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
 
-    for api_url in endpoints:
-        req = urllib.request.Request(api_url, headers=headers)
-        try:
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                if resp.status == 200:
-                    data = json.loads(resp.read().decode("utf-8"))
-                    assets = data.get("assets") or []
-                    apk_asset = next(
-                        (a for a in assets if str(a.get("name", "")).lower().endswith(".apk")),
-                        None,
-                    )
-                    tag = str(data.get("tag_name") or "").strip()
-                    ver = tag.lstrip("vV") or "1.0.8"
-                    resolved = {
-                        "latest_version": ver,
-                        "tag": tag or f"v{ver}",
-                        "release_notes": str(data.get("body") or "").strip(),
-                        "github_asset_api_url": apk_asset.get("url") if apk_asset else None,
-                        "browser_download_url": apk_asset.get("browser_download_url") if apk_asset else None,
-                        "html_url": data.get("html_url") or DEFAULT_RELEASES_URL,
-                    }
-                    _GITHUB_CACHE["ts"] = now
-                    _GITHUB_CACHE["tag"] = target_tag or resolved["tag"]
-                    _GITHUB_CACHE["data"] = resolved
-                    return resolved
-        except Exception:
-            continue
+def _list_staged_releases() -> list[str]:
+    staged_dir = Path(_get_local_releases_dir()) / "staged"
+    if not staged_dir.is_dir():
+        return []
+    items: list[str] = []
+    try:
+        for entry in staged_dir.iterdir():
+            name = entry.name
+            if name.startswith(".") or ".." in name:
+                continue
+            if entry.is_dir() or name.endswith((".tar.gz", ".tgz")):
+                items.append(name)
+        return sorted(items, reverse=True)[:20]
+    except Exception:
+        return []
+
+
+def _read_active_staged_manifest() -> Optional[dict[str, Any]]:
+    staged_dir = Path(_get_local_releases_dir()) / "staged"
+    for item in _list_staged_releases():
+        cand = staged_dir / item
+        if cand.is_dir():
+            mf = cand / "manifest.json"
+            if mf.is_file():
+                try:
+                    data = json.loads(mf.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        return data
+                except Exception:
+                    pass
+    return None
+
+
+def _resolve_local_apk_path(meta: dict[str, Any]) -> Optional[Path]:
+    env_apk = (os.getenv("SSMS_LOCAL_APK_PATH") or "").strip()
+    releases_root = Path(_get_local_releases_dir())
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    candidates = [
+        Path(env_apk) if env_apk else None,
+        Path(str(meta.get("local_apk_path")).strip()) if meta.get("local_apk_path") else None,
+        releases_root / "apk" / "SSMS_Account_Manager.apk",
+        repo_root / "frontend" / "build" / "app" / "outputs" / "flutter-apk" / "app-release.apk",
+    ]
+    for cand in candidates:
+        if cand and cand.is_file() and cand.stat().st_size > 0:
+            return cand
     return None
 
 
 def _resolve_release_metadata(db: Session) -> dict[str, Any]:
     meta = dict(_read_bundled_manifest())
+    staged_meta = _read_active_staged_manifest()
+    if staged_meta:
+        for k, v in staged_meta.items():
+            if v is not None and v != "":
+                meta[k] = v
+
     db_meta = _read_db_release_config(db)
     if db_meta:
         for k, v in db_meta.items():
@@ -236,22 +230,9 @@ def _resolve_release_metadata(db: Session) -> dict[str, Any]:
     if os.getenv("APP_UPDATE_MANDATORY"):
         meta["mandatory"] = os.getenv("APP_UPDATE_MANDATORY", "").strip().lower() in ("1", "true", "yes")
 
-    gh_meta = _fetch_github_latest_release(meta.get("tag"))
-    if gh_meta:
-        if not db_meta and not os.getenv("APP_LATEST_VERSION"):
-            meta["latest_version"] = gh_meta["latest_version"]
-            meta["tag"] = gh_meta["tag"]
-        if gh_meta.get("release_notes") and not meta.get("release_notes"):
-            meta["release_notes"] = gh_meta["release_notes"]
-        if gh_meta.get("github_asset_api_url"):
-            meta["github_asset_api_url"] = gh_meta["github_asset_api_url"]
-        if gh_meta.get("browser_download_url"):
-            meta["apk_url"] = gh_meta["browser_download_url"]
-        if gh_meta.get("html_url"):
-            meta["repo_releases_url"] = gh_meta["html_url"]
-
     meta.setdefault("tag", f"v{meta.get('latest_version', '1.0.8')}")
     meta.setdefault("repo_releases_url", DEFAULT_RELEASES_URL)
+    meta.setdefault("update_source", "hostinger_local")
     meta.setdefault("mandatory", False)
     return meta
 
@@ -262,51 +243,18 @@ def _external_base_url(request: Request) -> str:
     return f"{proto}://{host}".rstrip("/")
 
 
-def _fetch_github_main_info() -> Optional[dict[str, Any]]:
-    now = time.time()
-    if _GITHUB_MAIN_CACHE["data"] is not None and (now - _GITHUB_MAIN_CACHE["ts"]) < _GITHUB_CACHE_TTL_SEC:
-        return _GITHUB_MAIN_CACHE["data"]
-
-    repo = _get_trusted_repo()
-    token = (os.getenv("GITHUB_TOKEN") or "").strip()
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "SSMS-Account-Manager-Updater/1.0",
-    }
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-
-    req = urllib.request.Request(f"https://api.github.com/repos/{repo}/commits/main", headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            if resp.status == 200:
-                payload = json.loads(resp.read().decode("utf-8"))
-                commit_obj = payload.get("commit") or {}
-                author_obj = commit_obj.get("author") or {}
-                info = {
-                    "sha": str(payload.get("sha") or "")[:40],
-                    "short_sha": str(payload.get("sha") or "")[:7],
-                    "message": str(commit_obj.get("message") or "").splitlines()[0] if commit_obj.get("message") else "",
-                    "committed_at": author_obj.get("date"),
-                }
-                _GITHUB_MAIN_CACHE["ts"] = now
-                _GITHUB_MAIN_CACHE["data"] = info
-                return info
-    except Exception:
-        pass
-    return None
-
-
 @router.get("/version")
 def get_latest_app_version(request: Request, db: Session = Depends(database.get_db)):
-    """Returns latest published release metadata for Android and VPS Web/Backend status checks."""
+    """Returns latest Hostinger-hosted release metadata for Android, Web, and Backend status checks."""
     manifest = _read_bundled_manifest()
     meta = _resolve_release_metadata(db)
     direct_url = (meta.get("apk_url") or "").strip()
-    gh_asset_url = (meta.get("github_asset_api_url") or "").strip()
-    proxy_url = f"{_external_base_url(request)}/app/download-apk" if (direct_url or gh_asset_url) else ""
+    local_apk = _resolve_local_apk_path(meta)
+    has_apk = bool(local_apk or direct_url)
+    proxy_url = f"{_external_base_url(request)}/app/download-apk" if has_apk else ""
     script_path = _get_vps_updater_script_path()
     vps_state = _read_vps_state_snapshot(db)
+    staged = _list_staged_releases()
 
     return {
         "latest_version": str(meta.get("latest_version") or "1.0.8").lstrip("vV"),
@@ -317,12 +265,15 @@ def get_latest_app_version(request: Request, db: Session = Depends(database.get_
         "apk_url": proxy_url or direct_url,
         "direct_apk_url": direct_url,
         "repo_releases_url": str(meta.get("repo_releases_url") or DEFAULT_RELEASES_URL),
+        "update_source": "hostinger_local",
+        "local_apk_available": local_apk is not None,
+        "staged_releases": staged,
         "backend_version": str(manifest.get("latest_version") or "1.0.8").lstrip("vV"),
         "web_version": _read_deployed_web_version() or str(manifest.get("latest_version") or "1.0.8").lstrip("vV"),
         "android_version": str(meta.get("latest_version") or "1.0.8").lstrip("vV"),
         "vps_updater_configured": bool(script_path and Path(script_path).exists()),
         "last_updated_at": vps_state.get("updated_at"),
-        "affected_components": ["FastAPI Backend", "Flutter Web", "Android APK Metadata"],
+        "affected_components": ["FastAPI Backend", "Flutter Web (Hostinger)", "Android APK (Hostinger)"],
     }
 
 
@@ -332,7 +283,7 @@ def update_published_app_version(
     current_user: models.User = Depends(_require_global_superadmin),
     db: Session = Depends(database.get_db),
 ):
-    """Allows Global SuperAdmin to update app release version / direct APK URL in DB."""
+    """Allows Global SuperAdmin to update app release version / APK URL in DB."""
 
     existing = (
         db.query(models.AppConfiguration)
@@ -368,41 +319,42 @@ def update_published_app_version(
             )
         )
     db.commit()
-    _GITHUB_CACHE["ts"] = 0.0
     return {"status": "updated", **new_meta}
 
 
 @router.get("/download-apk")
 def download_latest_apk(db: Session = Depends(database.get_db)):
     """
-    Streams the configured APK release asset to the Android app so private GitHub assets
-    (when GITHUB_TOKEN is set on server) or direct APK links install seamlessly in-app.
+    Serves the Hostinger-staged Android APK directly from local VPS storage,
+    or streams an explicitly configured direct APK URL without depending on GitHub or Render.
     """
     meta = _resolve_release_metadata(db)
-    token = (os.getenv("GITHUB_TOKEN") or "").strip()
-    gh_asset_url = (meta.get("github_asset_api_url") or "").strip()
+    tag = str(meta.get("tag") or "latest")
+    filename = f'SSMS_Account_Manager_{tag}.apk'
+
+    local_apk = _resolve_local_apk_path(meta)
+    if local_apk:
+        return FileResponse(
+            path=str(local_apk),
+            media_type="application/vnd.android.package-archive",
+            filename=filename,
+        )
+
     direct_url = (meta.get("apk_url") or "").strip()
+    if not direct_url:
+        raise HTTPException(
+            status_code=404,
+            detail="No APK package is staged on Hostinger VPS yet.",
+        )
 
-    target_url = gh_asset_url if (token and gh_asset_url) else direct_url
-    if not target_url:
-        raise HTTPException(status_code=404, detail="No APK download URL is configured on the server.")
-
-    headers = {"User-Agent": "SSMS-Account-Manager-Updater/1.0"}
-    if token and "github.com" in target_url:
-        headers["Authorization"] = f"Bearer {token}"
-        if "api.github.com" in target_url:
-            headers["Accept"] = "application/octet-stream"
-
-    req = urllib.request.Request(target_url, headers=headers)
+    req = urllib.request.Request(direct_url, headers={"User-Agent": "SSMS-Account-Manager-Updater/1.0"})
     try:
         upstream = urllib.request.urlopen(req, timeout=30)
     except urllib.error.HTTPError as he:
-        if he.code in (401, 403, 404) and "github.com" in target_url and not token:
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="GitHub repository is private and GITHUB_TOKEN is not configured on Render. Use the release page or set GITHUB_TOKEN / a direct APK link.",
-            )
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Upstream APK download failed (HTTP {he.code}).")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Upstream APK download failed (HTTP {he.code}).",
+        )
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Failed to fetch APK: {exc}")
 
@@ -415,10 +367,7 @@ def download_latest_apk(db: Session = Depends(database.get_db)):
         )
 
     content_len = upstream.headers.get("Content-Length")
-    tag = str(meta.get("tag") or "latest")
-    resp_headers = {
-        "Content-Disposition": f'attachment; filename="SSMS_Account_Manager_{tag}.apk"',
-    }
+    resp_headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
     if content_len:
         resp_headers["Content-Length"] = content_len
 
@@ -698,8 +647,6 @@ def _run_vps_job_worker(
                 deployed_commit=res.get("deployed_commit"),
                 rollback_verified=res.get("rollback_verified"),
             )
-            _GITHUB_CACHE["ts"] = 0.0
-            _GITHUB_MAIN_CACHE["ts"] = 0.0
         else:
             audit_action = (
                 "VPS_ROLLBACK_FAILED"
@@ -742,29 +689,24 @@ def get_vps_update_status(
     current_user: models.User = Depends(_require_global_superadmin),
     db: Session = Depends(database.get_db),
 ):
-    """Returns full VPS backend/web/android version and rollback state for verified Global SuperAdmin."""
+    """Returns Hostinger-local backend/web/android version and rollback state for verified Global SuperAdmin."""
     manifest = _read_bundled_manifest()
     meta = _resolve_release_metadata(db)
-    main_info = _fetch_github_main_info() or {}
     local_commit = _read_local_git_commit()
     snapshots = _list_vps_snapshots()
+    staged_releases = _list_staged_releases()
     vps_state = _read_vps_state_snapshot(db)
     script_path = _get_vps_updater_script_path()
     script_ready = bool(script_path and Path(script_path).exists())
+    local_apk = _resolve_local_apk_path(meta)
 
     latest_ver = str(meta.get("latest_version") or "1.0.8").lstrip("vV")
     backend_ver = str(manifest.get("latest_version") or latest_ver).lstrip("vV")
     web_ver = _read_deployed_web_version() or backend_ver
-    commit_behind = bool(
-        main_info.get("short_sha")
-        and local_commit
-        and main_info.get("short_sha") != local_commit
-    )
 
     return {
         "authorized": True,
-        "repository": _get_trusted_repo(),
-        "branch": "main",
+        "update_source": "hostinger_local",
         "installed_version": backend_ver,
         "latest_version": latest_ver,
         "backend_version": backend_ver,
@@ -774,9 +716,9 @@ def get_vps_update_status(
         "tag": str(meta.get("tag") or f"v{latest_ver}"),
         "release_notes": str(meta.get("release_notes") or ""),
         "current_commit": local_commit,
-        "latest_commit_sha": main_info.get("short_sha"),
-        "latest_commit_message": main_info.get("message"),
-        "update_available": commit_behind or (latest_ver != backend_ver),
+        "local_apk_available": local_apk is not None,
+        "staged_releases": staged_releases,
+        "update_available": bool(staged_releases) or (latest_ver != backend_ver),
         "affected_components": ["FastAPI Backend", "Flutter Web (am.veininfotech.com)", "Dependencies"],
         "vps_updater_configured": script_ready,
         "is_deploying": _DEPLOY_LOCK.locked() or bool(vps_state.get("in_progress")),
@@ -826,16 +768,16 @@ def trigger_vps_update(
     db: Session = Depends(database.get_db),
 ):
     """
-    Triggers an authenticated, locked, root-scripted deployment to Hostinger VPS
-    from trusted GitHub `ss-coir-mill/Coir_mill` (`main` or validated tag/commit).
+    Triggers an authenticated, locked, root-scripted Hostinger-local deployment
+    ('local'/'current' rebuild or validated staged release bundle under /opt/ssms/releases/staged).
     """
     global _LAST_DEPLOY_REQUEST_TS
 
-    target_ref = str(payload.get("target_ref") or "main").strip()
-    if not _VALID_REF_RE.match(target_ref):
+    target_ref = str(payload.get("target_ref") or "local").strip()
+    if not _VALID_REF_RE.match(target_ref) or ".." in target_ref:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid release identifier. Allowed: 'main', semantic tag 'vX.Y.Z', or commit SHA.",
+            detail="Invalid release identifier. Allowed: 'local', 'current', or staged release bundle ID.",
         )
 
     if any(k in payload for k in ("repo_url", "command", "script", "shell")):
@@ -843,6 +785,15 @@ def trigger_vps_update(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Arbitrary repository URLs or custom shell commands are strictly forbidden.",
         )
+
+    if target_ref not in ("local", "current"):
+        staged_base = Path(_get_local_releases_dir()) / "staged"
+        staged_item = staged_base / target_ref
+        if not staged_item.exists():
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Staged Hostinger release '{target_ref}' was not found under {staged_base}.",
+            )
 
     now = time.time()
     cooldown = _get_rate_limit_seconds()
@@ -874,7 +825,7 @@ def trigger_vps_update(
             user_id=getattr(current_user, "id", None),
             action="VPS_UPDATE_STARTED",
             status_label="in_progress",
-            message=f"Queued safe VPS deployment for {target_ref} from trusted GitHub origin.",
+            message=f"Queued Hostinger-local VPS deployment for '{target_ref}'.",
             target_ref=target_ref,
         )
     except Exception:

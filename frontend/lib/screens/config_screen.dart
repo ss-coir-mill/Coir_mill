@@ -2970,8 +2970,8 @@ class _CloudSyncTabState extends State<CloudSyncTab> {
                   onPressed: () => urlCtrl.text = "https://api.am.veininfotech.com",
                 ),
                 ActionChip(
-                  label: const Text("Render Fallback"),
-                  onPressed: () => urlCtrl.text = "https://coir-mill.onrender.com",
+                  label: const Text("Local Dev (127.0.0.1:8000)"),
+                  onPressed: () => urlCtrl.text = "http://127.0.0.1:8000",
                 ),
               ],
             ),

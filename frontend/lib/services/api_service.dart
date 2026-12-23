@@ -31,8 +31,6 @@ class ApiService {
 
   static const String defaultBaseUrl = 'https://api.am.veininfotech.com';
 
-  static const String renderFallbackUrl = 'https://coir-mill.onrender.com';
-
   static String _baseUrl = defaultBaseUrl;
 
   List<Map<String, dynamic>>? _cachedSubTypes;
@@ -50,10 +48,10 @@ class ApiService {
     return uri != null && (uri.scheme == 'http' || uri.scheme == 'https') && uri.host.isNotEmpty;
   }
 
-  /// Resolves backend API URL in strict priority:
+  /// Resolves backend API URL in strict priority (standalone Hostinger VPS production):
   /// 1. Build-time `--dart-define=API_URL=...` when provided.
-  /// 2. Valid saved `custom_base_url` in SharedPreferences.
-  /// 3. Environment-appropriate default (`https://api.am.veininfotech.com`).
+  /// 2. Valid saved `custom_base_url` in SharedPreferences (ignoring/migrating stale Render URLs on release Web).
+  /// 3. Hostinger production VPS default (`https://api.am.veininfotech.com`).
   static Future<String> resolveBaseUrl() async {
     const envApiUrl = String.fromEnvironment('API_URL');
     final prefs = await SharedPreferences.getInstance();
@@ -70,7 +68,9 @@ class ApiService {
     final rawStored = prefs.getString('custom_base_url');
     if (rawStored != null && rawStored.trim().isNotEmpty) {
       final normalizedStored = normalizeBaseUrl(rawStored);
-      if (_isValidHttpUrl(normalizedStored)) {
+      final isStaleRenderOnProdWeb =
+          kIsWeb && kReleaseMode && normalizedStored.contains('onrender.com');
+      if (_isValidHttpUrl(normalizedStored) && !isStaleRenderOnProdWeb) {
         if (normalizedStored != rawStored) {
           await prefs.setString('custom_base_url', normalizedStored);
         }
@@ -79,13 +79,9 @@ class ApiService {
       }
     }
 
-    String fallback = defaultBaseUrl;
-    if (kIsWeb && Uri.base.host.contains('onrender.com')) {
-      fallback = renderFallbackUrl;
-    }
-    await prefs.setString('custom_base_url', fallback);
-    _baseUrl = fallback;
-    return fallback;
+    await prefs.setString('custom_base_url', defaultBaseUrl);
+    _baseUrl = defaultBaseUrl;
+    return defaultBaseUrl;
   }
 
   Future<void> initBaseUrl() async {

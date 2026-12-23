@@ -5,8 +5,8 @@ title Coir Mill - Web Launcher (Chrome)
 echo =====================================================================
 echo                Coir Mill System - Google Chrome
 echo =====================================================================
-echo  Backend:  https://coir-mill.onrender.com (Render Cloud)
-echo  Database: Hostinger Cloud MySQL (srv1493.hstgr.io)
+echo  Backend:  https://api.am.veininfotech.com (Hostinger VPS)
+echo  Database: Hostinger MariaDB (u528000132_ssms_db)
 echo =====================================================================
 
 REM 1. Configure Java Home (JDK 17)
@@ -24,11 +24,11 @@ set "PATH=%JAVA_HOME%\bin;C:\src\flutter\bin;%USERPROFILE%\scoop\shims;%PATH%"
 REM 3. Start Flutter Web in Google Chrome
 echo Launching Flutter App in Google Chrome...
 cd /d "%~dp0frontend"
-start "Coir Mill - Frontend (Chrome)" cmd /k "flutter run -d chrome --web-port 3000 --dart-define=API_URL=https://coir-mill.onrender.com"
+start "Coir Mill - Frontend (Chrome)" cmd /k "flutter run -d chrome --web-port 3000 --dart-define=API_URL=https://api.am.veininfotech.com"
 
 echo =====================================================================
 echo System starting!
 echo Flutter Web will automatically open in Google Chrome on port 3000.
-echo Connected to Render Cloud Backend (https://coir-mill.onrender.com)
+echo Connected to Hostinger VPS Backend (https://api.am.veininfotech.com)
 echo =====================================================================
 

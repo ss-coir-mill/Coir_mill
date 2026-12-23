@@ -24,15 +24,15 @@ void main() {
   });
 
   group('API URL Resolution Consistency', () {
-    test('preserves veininfotech.com VPS URL, Render fallback, and explicit localhost without resetting', () async {
+    test('defaults to Hostinger VPS, preserves explicit localhost, and allows custom URLs', () async {
       SharedPreferences.setMockInitialValues({'custom_base_url': 'https://api.am.veininfotech.com/'});
       expect(await ApiService.resolveBaseUrl(), 'https://api.am.veininfotech.com');
 
-      await ApiService().setBaseUrl('https://coir-mill.onrender.com/');
-      expect(await ApiService.resolveBaseUrl(), 'https://coir-mill.onrender.com');
-
       await ApiService().setBaseUrl('http://127.0.0.1:8000/');
       expect(await ApiService.resolveBaseUrl(), 'http://127.0.0.1:8000');
+
+      await ApiService().setBaseUrl('https://custom.veininfotech.com/');
+      expect(await ApiService.resolveBaseUrl(), 'https://custom.veininfotech.com');
 
       SharedPreferences.setMockInitialValues({});
       expect(await ApiService.resolveBaseUrl(), 'https://api.am.veininfotech.com');
@@ -81,7 +81,7 @@ void main() {
       mandatory: false,
       apkUrl: 'https://api.am.veininfotech.com/app/download-apk',
       directApkUrl: '',
-      repoReleasesUrl: 'https://github.com/ss-coir-mill/Coir_mill/releases',
+      repoReleasesUrl: 'https://am.veininfotech.com',
       backendVersion: '1.0.14',
       webVersion: '1.0.14',
       androidVersion: '1.0.15',
@@ -212,7 +212,7 @@ void main() {
       // Trigger Update Now with confirmation modal
       await tester.tap(find.byKey(const Key('vps_update_now_btn')));
       await tester.pumpAndSettle();
-      expect(find.text('Confirm Production VPS Update'), findsOneWidget);
+      expect(find.text('Confirm Hostinger VPS Update'), findsOneWidget);
       await tester.tap(find.text('Confirm Update'));
       await tester.pumpAndSettle();
 

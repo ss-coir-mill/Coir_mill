@@ -89,6 +89,9 @@ class VpsUpdateStatus {
   final String? currentCommit;
   final String? latestCommitSha;
   final String? latestCommitMessage;
+  final String updateSource;
+  final List<String> stagedReleases;
+  final bool localApkAvailable;
   final bool updateAvailable;
   final bool vpsUpdaterConfigured;
   final bool isDeploying;
@@ -113,6 +116,9 @@ class VpsUpdateStatus {
     this.currentCommit,
     this.latestCommitSha,
     this.latestCommitMessage,
+    this.updateSource = 'hostinger_local',
+    this.stagedReleases = const [],
+    this.localApkAvailable = false,
     required this.updateAvailable,
     required this.vpsUpdaterConfigured,
     required this.isDeploying,
@@ -139,6 +145,11 @@ class VpsUpdateStatus {
       currentCommit: json['current_commit']?.toString(),
       latestCommitSha: json['latest_commit_sha']?.toString(),
       latestCommitMessage: json['latest_commit_message']?.toString(),
+      updateSource: (json['update_source'] ?? 'hostinger_local').toString(),
+      stagedReleases: (json['staged_releases'] is List)
+          ? (json['staged_releases'] as List).map((e) => e.toString()).toList()
+          : const [],
+      localApkAvailable: json['local_apk_available'] == true,
       updateAvailable: json['update_available'] == true,
       vpsUpdaterConfigured: json['vps_updater_configured'] == true,
       isDeploying: json['is_deploying'] == true,
@@ -512,7 +523,7 @@ class AppUpdateService {
   }
 
   static Future<VpsActionResult> triggerVpsUpdate({
-    String targetRef = 'main',
+    String targetRef = 'local',
     http.Client? client,
   }) async {
     final httpClient = client ?? http.Client();

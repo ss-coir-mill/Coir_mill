@@ -310,11 +310,11 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
                       },
                     ),
                     ActionChip(
-                      avatar: const Icon(Icons.cloud_queue, size: 16, color: Colors.indigo),
-                      label: const Text("Render Fallback"),
+                      avatar: const Icon(Icons.computer, size: 16, color: Colors.blueGrey),
+                      label: const Text("Local Dev (127.0.0.1:8000)"),
                       onPressed: () {
                         setDialogState(() {
-                          urlController.text = "https://coir-mill.onrender.com";
+                          urlController.text = "http://127.0.0.1:8000";
                           testStatus = null;
                         });
                       },

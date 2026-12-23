@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Fixed, root-owned Hostinger VPS safe updater & automatic rollback script for SSMS.
+# Fixed, root-owned Hostinger-local standalone updater & automatic rollback script for SSMS.
 # Installed at /usr/local/sbin/ssms-safe-update (root:root 0750).
+# Zero dependency on GitHub or Render at runtime or during deployment.
 # Preserves /etc/ssms/ssms.env, MariaDB production database, and uploaded files.
 
 set -Eeuo pipefail
@@ -10,11 +11,13 @@ BACKEND_DIR="${REPO_DIR}/backend"
 FRONTEND_DIR="${REPO_DIR}/frontend"
 WEB_DEPLOY_DIR="${SSMS_WEB_DEPLOY_DIR:-/var/www/ssms-frontend-20261223}"
 BACKUP_ROOT="${SSMS_BACKUP_ROOT:-/opt/ssms/backups/releases}"
+RELEASES_ROOT="${SSMS_LOCAL_RELEASES_DIR:-/opt/ssms/releases}"
+STAGED_DIR="${RELEASES_ROOT}/staged"
+APK_DIR="${RELEASES_ROOT}/apk"
 STATUS_FILE="${SSMS_STATUS_FILE:-/var/lib/ssms/updater_status.json}"
 LOCK_FILE="${SSMS_LOCK_FILE:-/run/lock/ssms-updater.lock}"
 SYSTEMD_SERVICE="${SSMS_SYSTEMD_SERVICE:-ssms}"
 API_URL="https://api.am.veininfotech.com"
-TRUSTED_REMOTE="origin"
 HEALTH_URL="${SSMS_HEALTH_URL:-http://127.0.0.1:8000/health}"
 FRONTEND_LOCAL_CHECK_URL="${SSMS_FRONTEND_CHECK_URL:-http://127.0.0.1/}"
 FRONTEND_HOST_HEADER="${SSMS_FRONTEND_HOST:-am.veininfotech.com}"
@@ -28,7 +31,7 @@ if [[ ! "$ACTION" =~ ^(status|deploy|rollback)$ ]]; then
   exit 2
 fi
 
-mkdir -p "$(dirname "$STATUS_FILE")" "$(dirname "$LOCK_FILE")" "$BACKUP_ROOT"
+mkdir -p "$(dirname "$STATUS_FILE")" "$(dirname "$LOCK_FILE")" "$BACKUP_ROOT" "$STAGED_DIR" "$APK_DIR"
 
 write_status() {
   local state="$1"
@@ -65,8 +68,8 @@ if [[ "$ACTION" == "status" ]]; then
   if [[ -f "$STATUS_FILE" ]]; then
     cat "$STATUS_FILE"
   else
-    CUR_SHA="$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null || echo '')"
-    write_status "idle" "Updater ready." "$CUR_SHA" "" "null"
+    CUR_SHA="$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null || echo 'local')"
+    write_status "idle" "Hostinger standalone updater ready." "$CUR_SHA" "" "null"
   fi
   exit 0
 fi
@@ -109,7 +112,6 @@ check_health() {
   if [[ "$ok_api" -ne 1 ]]; then
     return 1
   fi
-  # Check frontend HTTP 200 via Nginx host header (non-fatal if no Nginx locally in custom test override)
   if command -v nginx >/dev/null 2>&1; then
     local code
     code="$(curl -ksS -o /dev/null -w "%{http_code}" --max-time 5 -H "Host: ${FRONTEND_HOST_HEADER}" "$FRONTEND_LOCAL_CHECK_URL" || echo "000")"
@@ -122,16 +124,13 @@ check_health() {
 
 restore_snapshot() {
   local snap_dir="$1"
-  local target_sha
-  target_sha="$(cat "${snap_dir}/prev_commit.txt" 2>/dev/null || true)"
-
-  if [[ -n "$target_sha" && -d "${REPO_DIR}/.git" ]]; then
-    # Restore tracked code cleanly without touching uploads/ or /etc/ssms/ssms.env
-    run_as_repo_owner git -C "$REPO_DIR" checkout -f "$target_sha" >/dev/null 2>&1 || true
-  fi
   if [[ -f "${snap_dir}/backend_code.tar.gz" ]]; then
     tar -xzf "${snap_dir}/backend_code.tar.gz" -C "$REPO_DIR"
     chown -R "${SERVICE_USER}:${SERVICE_USER}" "${BACKEND_DIR}" || true
+  fi
+  if [[ -f "${snap_dir}/frontend_src.tar.gz" ]]; then
+    tar -xzf "${snap_dir}/frontend_src.tar.gz" -C "$REPO_DIR"
+    chown -R "${SERVICE_USER}:${SERVICE_USER}" "${FRONTEND_DIR}" || true
   fi
   if [[ -f "${snap_dir}/frontend_web.tar.gz" ]]; then
     local rb_stage="/var/www/.ssms-frontend-rollback.$$"
@@ -152,7 +151,7 @@ restore_snapshot() {
 
 if [[ "$ACTION" == "rollback" ]]; then
   SNAP_REF="${ARG:-latest}"
-  if [[ ! "$SNAP_REF" =~ ^(latest|[A-Za-z0-9._-]{3,64})$ ]]; then
+  if [[ ! "$SNAP_REF" =~ ^(latest|[A-Za-z0-9][A-Za-z0-9._-]{1,63})$ || "$SNAP_REF" == *".."* ]]; then
     echo '{"ok":false,"error":"Invalid snapshot identifier."}' >&2
     exit 2
   fi
@@ -166,9 +165,9 @@ if [[ "$ACTION" == "rollback" ]]; then
     exit 3
   fi
 
-  PREV_SHA="$(cat "${SNAP_DIR}/prev_commit.txt" 2>/dev/null || echo '')"
+  PREV_SHA="$(cat "${SNAP_DIR}/prev_commit.txt" 2>/dev/null || echo 'local')"
   if restore_snapshot "$SNAP_DIR"; then
-    write_status "rolled_back" "Manually rolled back to snapshot $(basename "$SNAP_DIR") and verified health." "$PREV_SHA" "$(basename "$SNAP_DIR")" "true"
+    write_status "rolled_back" "Rolled back to snapshot $(basename "$SNAP_DIR") and verified Hostinger health." "$PREV_SHA" "$(basename "$SNAP_DIR")" "true"
     exit 0
   else
     write_status "failed" "Rollback attempted for $(basename "$SNAP_DIR"), but post-rollback health check failed." "$PREV_SHA" "$(basename "$SNAP_DIR")" "false"
@@ -176,10 +175,10 @@ if [[ "$ACTION" == "rollback" ]]; then
   fi
 fi
 
-# ── DEPLOY ACTION ────────────────────────────────────────────────────────────
-TARGET_REF="${ARG:-main}"
-if [[ ! "$TARGET_REF" =~ ^(main|v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?|[0-9a-f]{7,40})$ ]]; then
-  echo '{"ok":false,"error":"Invalid release reference. Allowed: main, vX.Y.Z, or git commit SHA."}' >&2
+# ── HOSTINGER-LOCAL DEPLOY ACTION ────────────────────────────────────────────
+TARGET_REF="${ARG:-local}"
+if [[ ! "$TARGET_REF" =~ ^(local|current|[A-Za-z0-9][A-Za-z0-9._-]{1,63})$ || "$TARGET_REF" == *".."* ]]; then
+  echo '{"ok":false,"error":"Invalid release identifier. Allowed: local, current, or staged bundle ID."}' >&2
   exit 2
 fi
 
@@ -188,77 +187,75 @@ if [[ ! -f "/etc/ssms/ssms.env" ]]; then
   exit 6
 fi
 
-PREV_SHA="$(git -C "$REPO_DIR" rev-parse HEAD)"
-PREV_SHORT="$(git -C "$REPO_DIR" rev-parse --short HEAD)"
-SNAPSHOT_ID="$(date -u +%Y%m%d_%H%M%S)_${PREV_SHORT}"
+PREV_SHA="$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null || echo 'local')"
+SNAPSHOT_ID="$(date -u +%Y%m%d_%H%M%S)_${PREV_SHA}"
 SNAP_DIR="${BACKUP_ROOT}/${SNAPSHOT_ID}"
 mkdir -p "$SNAP_DIR"
 
 echo "$PREV_SHA" > "${SNAP_DIR}/prev_commit.txt"
-# Back up tracked + modified backend code (excluding venv, __pycache__, backups, uploads)
 tar --exclude='venv' --exclude='.venv' --exclude='__pycache__' --exclude='*.pyc' \
     --exclude='backups' --exclude='uploads' --exclude='.pytest*' \
     -czf "${SNAP_DIR}/backend_code.tar.gz" -C "$REPO_DIR" backend
 
-# Preserve uncommitted backend migration fixes separately before updating git
-mkdir -p "${SNAP_DIR}/preserved_git_diff"
-git -C "$REPO_DIR" diff > "${SNAP_DIR}/preserved_git_diff/pre_update.patch" || true
+tar --exclude='build' --exclude='.dart_tool' \
+    -czf "${SNAP_DIR}/frontend_src.tar.gz" -C "$REPO_DIR" frontend
 
 if [[ -d "$WEB_DEPLOY_DIR" ]]; then
   tar -czf "${SNAP_DIR}/frontend_web.tar.gz" -C "$WEB_DEPLOY_DIR" .
 fi
 ln -sfn "$SNAP_DIR" "${BACKUP_ROOT}/latest"
 
-write_status "in_progress" "Created backup ${SNAPSHOT_ID}; fetching trusted GitHub ref ${TARGET_REF}..." "$PREV_SHORT" "$SNAPSHOT_ID" "null"
+write_status "in_progress" "Created backup ${SNAPSHOT_ID}; applying Hostinger release '${TARGET_REF}'..." "$PREV_SHA" "$SNAPSHOT_ID" "null"
 
 on_deploy_failure() {
   local exit_code=$?
   set +e
   if restore_snapshot "$SNAP_DIR"; then
-    write_status "rolled_back" "Deployment failed (exit ${exit_code}); automatically restored ${SNAPSHOT_ID} and verified service health." "$PREV_SHORT" "$SNAPSHOT_ID" "true"
+    write_status "rolled_back" "Deployment failed (exit ${exit_code}); automatically restored ${SNAPSHOT_ID} and verified service health." "$PREV_SHA" "$SNAPSHOT_ID" "true"
   else
-    write_status "failed" "Deployment failed (exit ${exit_code}) and automatic rollback health check failed for ${SNAPSHOT_ID}." "$PREV_SHORT" "$SNAPSHOT_ID" "false"
+    write_status "failed" "Deployment failed (exit ${exit_code}) and automatic rollback health check failed for ${SNAPSHOT_ID}." "$PREV_SHA" "$SNAPSHOT_ID" "false"
   fi
   exit "$exit_code"
 }
 trap on_deploy_failure ERR
 
-# Verify trusted GitHub origin URL (reject unexpected remotes)
-ORIGIN_URL="$(git -C "$REPO_DIR" remote get-url "$TRUSTED_REMOTE")"
-if [[ "$ORIGIN_URL" != *"github.com"*ss-coir-mill/Coir_mill* ]]; then
-  echo "Untrusted git origin remote configured: $ORIGIN_URL" >&2
-  exit 7
-fi
-
-if [[ -n "$(git -C "$REPO_DIR" diff --name-only)" ]]; then
-  echo "Refusing update: tracked files in $REPO_DIR have uncommitted local modifications (backup saved in $SNAP_DIR)." >&2
-  exit 9
-fi
-
-run_as_repo_owner git -C "$REPO_DIR" fetch --tags "$TRUSTED_REMOTE" main
-
-if [[ "$TARGET_REF" == "main" ]]; then
-  RESOLVED_SHA="$(git -C "$REPO_DIR" rev-parse "${TRUSTED_REMOTE}/main")"
-  run_as_repo_owner git -C "$REPO_DIR" checkout main
-  run_as_repo_owner git -C "$REPO_DIR" merge --ff-only "$RESOLVED_SHA"
-else
-  RESOLVED_SHA="$(git -C "$REPO_DIR" rev-parse "${TARGET_REF}^{commit}")"
-  # Verify tag signature if PGP/SSH signature is attached
-  if git -C "$REPO_DIR" tag -l "$TARGET_REF" | grep -qx "$TARGET_REF"; then
-    if git -C "$REPO_DIR" cat-file -p "$TARGET_REF" 2>/dev/null | grep -q "BEGIN PGP SIGNATURE"; then
-      git -C "$REPO_DIR" tag -v "$TARGET_REF"
-    fi
+if [[ "$TARGET_REF" != "local" && "$TARGET_REF" != "current" ]]; then
+  STAGED_PATH="${STAGED_DIR}/${TARGET_REF}"
+  if [[ ! -e "$STAGED_PATH" ]]; then
+    echo "Staged release not found: $STAGED_PATH" >&2
+    exit 7
   fi
-  run_as_repo_owner git -C "$REPO_DIR" checkout "$RESOLVED_SHA"
+  if [[ -f "${STAGED_PATH}.sha256" ]]; then
+    (cd "$STAGED_DIR" && sha256sum -c "$(basename "${STAGED_PATH}.sha256")")
+  fi
+  STAGE_TMP="/opt/ssms/.stage_extract.$$"
+  rm -rf "$STAGE_TMP"
+  mkdir -p "$STAGE_TMP"
+  if [[ -f "$STAGED_PATH" ]]; then
+    tar -xzf "$STAGED_PATH" -C "$STAGE_TMP"
+  else
+    cp -a "${STAGED_PATH}/." "$STAGE_TMP/"
+  fi
+  if [[ -d "${STAGE_TMP}/backend" ]]; then
+    rsync -a --exclude='venv/' --exclude='.venv/' --exclude='uploads/' --exclude='backups/' --exclude='*.env' \
+      "${STAGE_TMP}/backend/" "${BACKEND_DIR}/"
+  fi
+  if [[ -d "${STAGE_TMP}/frontend" ]]; then
+    rsync -a --exclude='build/' --exclude='.dart_tool/' \
+      "${STAGE_TMP}/frontend/" "${FRONTEND_DIR}/"
+  fi
+  if [[ -f "${STAGE_TMP}/SSMS_Account_Manager.apk" ]]; then
+    cp -f "${STAGE_TMP}/SSMS_Account_Manager.apk" "${APK_DIR}/SSMS_Account_Manager.apk"
+  fi
+  chown -R "${SERVICE_USER}:${SERVICE_USER}" "${BACKEND_DIR}" "${FRONTEND_DIR}" "$APK_DIR" || true
+  rm -rf "$STAGE_TMP"
 fi
 
-NEW_SHORT="$(git -C "$REPO_DIR" rev-parse --short HEAD)"
-
-# Install backend dependencies safely without running any DB migrations or reset scripts
+# Install backend dependencies safely without executing any DB migrations or reset scripts
 PIP_BIN="$(find_pip)"
 run_as_repo_owner "$PIP_BIN" install --no-input -r "${BACKEND_DIR}/requirements.txt" >/dev/null
 
-# Build Flutter Web strictly against configured VPS API URL
+# Build Flutter Web strictly against Hostinger VPS API URL
 (
   cd "$FRONTEND_DIR"
   run_as_repo_owner flutter pub get >/dev/null
@@ -283,10 +280,9 @@ fi
 mv "$WEB_STAGE" "$WEB_DEPLOY_DIR"
 rm -rf "$WEB_OLD"
 
-# Restart backend systemd service only if backend files or service manifest changed (or force restart for clean release state)
 systemctl restart "$SYSTEMD_SERVICE"
 check_health
 
 trap - ERR
-write_status "succeeded" "Deployed commit ${NEW_SHORT} (${TARGET_REF}), verified backend DB health & frontend HTTP 200." "$NEW_SHORT" "$SNAPSHOT_ID" "null"
+write_status "succeeded" "Hostinger-local deployment '${TARGET_REF}' succeeded; backend DB health & frontend HTTP 200 verified." "$PREV_SHA" "$SNAPSHOT_ID" "null"
 exit 0

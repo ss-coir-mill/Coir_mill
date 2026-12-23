@@ -110,6 +110,9 @@ def vps_env(tmp_path_factory):
         backup_dir = script_dir / "backups"
         backup_dir.mkdir()
         (backup_dir / "20261223_120000_8ff787c").mkdir()
+        releases_dir = script_dir / "releases"
+        (releases_dir / "staged" / "v1.0.15_bundle").mkdir(parents=True)
+        (releases_dir / "apk").mkdir(parents=True)
 
         def headers_for(uname: str) -> dict[str, str]:
             tok = auth.create_access_token(data={"sub": uname})
@@ -120,6 +123,7 @@ def vps_env(tmp_path_factory):
             "script_path": str(fake_script),
             "status_file": str(status_file),
             "backup_root": str(backup_dir),
+            "releases_dir": str(releases_dir),
             "super": headers_for("vps_superadmin"),
             "org_admin": headers_for("vps_orgadmin"),
             "comp_admin": headers_for("vps_compadmin"),
@@ -138,29 +142,32 @@ def vps_env(tmp_path_factory):
             app_update_router._DEPLOY_LOCK.release()
 
 
-def test_01_strict_global_superadmin_authorization_for_vps_endpoints(vps_env):
+def test_01_strict_global_superadmin_authorization_for_vps_endpoints(vps_env, monkeypatch):
     c = vps_env["client"]
-    with patch.object(app_update_router, "_fetch_github_main_info", return_value={"short_sha": "8ff787c", "message": "sync"}):
-        with patch.object(app_update_router, "_fetch_github_latest_release", return_value=None):
-            # Unauthenticated -> 401
-            assert c.get("/app/vps-status").status_code == 401
-            assert c.post("/app/vps-update", json={"target_ref": "main"}).status_code == 401
-            assert c.post("/app/vps-rollback", json={}).status_code == 401
+    monkeypatch.setenv("SSMS_LOCAL_RELEASES_DIR", vps_env["releases_dir"])
 
-            # OrgAdmin, CompanyAdmin, spoofed role='SuperAdmin' with is_global_admin=False, and staff -> 403
-            for hdr_key in ("org_admin", "comp_admin", "spoof", "staff"):
-                hdr = vps_env[hdr_key]
-                assert c.get("/app/vps-status", headers=hdr).status_code == 403, hdr_key
-                assert c.get("/app/vps-history", headers=hdr).status_code == 403, hdr_key
-                assert c.post("/app/vps-update", json={"target_ref": "main"}, headers=hdr).status_code == 403, hdr_key
-                assert c.post("/app/vps-rollback", json={}, headers=hdr).status_code == 403, hdr_key
+    # Simulate zero GitHub/external internet connectivity: status endpoints must still succeed offline
+    with patch("urllib.request.urlopen", side_effect=RuntimeError("External network disabled")):
+        # Unauthenticated -> 401
+        assert c.get("/app/vps-status").status_code == 401
+        assert c.post("/app/vps-update", json={"target_ref": "local"}).status_code == 401
+        assert c.post("/app/vps-rollback", json={}).status_code == 401
 
-            # True Global SuperAdmin -> 200
-            ok = c.get("/app/vps-status", headers=vps_env["super"])
-            assert ok.status_code == 200, ok.text
-            data = ok.json()
-            assert data["authorized"] is True
-            assert data["latest_commit_sha"] == "8ff787c"
+        # OrgAdmin, CompanyAdmin, spoofed role='SuperAdmin' with is_global_admin=False, and staff -> 403
+        for hdr_key in ("org_admin", "comp_admin", "spoof", "staff"):
+            hdr = vps_env[hdr_key]
+            assert c.get("/app/vps-status", headers=hdr).status_code == 403, hdr_key
+            assert c.get("/app/vps-history", headers=hdr).status_code == 403, hdr_key
+            assert c.post("/app/vps-update", json={"target_ref": "local"}, headers=hdr).status_code == 403, hdr_key
+            assert c.post("/app/vps-rollback", json={}, headers=hdr).status_code == 403, hdr_key
+
+        # True Global SuperAdmin -> 200 (Hostinger-local standalone)
+        ok = c.get("/app/vps-status", headers=vps_env["super"])
+        assert ok.status_code == 200, ok.text
+        data = ok.json()
+        assert data["authorized"] is True
+        assert data["update_source"] == "hostinger_local"
+        assert "v1.0.15_bundle" in data["staged_releases"]
 
 
 def test_02_vps_update_validation_concurrency_ratelimit_success_and_rollback(vps_env, monkeypatch):
@@ -168,20 +175,22 @@ def test_02_vps_update_validation_concurrency_ratelimit_success_and_rollback(vps
     monkeypatch.setenv("SSMS_VPS_UPDATER_SCRIPT", vps_env["script_path"])
     monkeypatch.setenv("SSMS_VPS_STATUS_FILE", vps_env["status_file"])
     monkeypatch.setenv("SSMS_BACKUP_ROOT", vps_env["backup_root"])
+    monkeypatch.setenv("SSMS_LOCAL_RELEASES_DIR", vps_env["releases_dir"])
     monkeypatch.setenv("SSMS_VPS_UPDATER_NO_SUDO", "1")
     monkeypatch.setenv("SSMS_VPS_UPDATE_COOLDOWN_SEC", "60")
 
     app_update_router._LAST_DEPLOY_REQUEST_TS = 0.0
 
-    # Rejects arbitrary shell chars, repo_url, or invalid refs
-    assert c.post("/app/vps-update", json={"target_ref": "main; cat /etc/ssms/ssms.env"}, headers=vps_env["super"]).status_code == 400
-    assert c.post("/app/vps-update", json={"target_ref": "main", "repo_url": "https://evil.test/repo.git"}, headers=vps_env["super"]).status_code == 400
+    # Rejects arbitrary shell chars, repo_url, path traversal, or missing staged bundle
+    assert c.post("/app/vps-update", json={"target_ref": "local; cat /etc/ssms/ssms.env"}, headers=vps_env["super"]).status_code == 400
+    assert c.post("/app/vps-update", json={"target_ref": "local", "repo_url": "https://evil.test/repo.git"}, headers=vps_env["super"]).status_code == 400
+    assert c.post("/app/vps-update", json={"target_ref": "nonexistent_bundle"}, headers=vps_env["super"]).status_code == 404
     assert c.post("/app/vps-rollback", json={"snapshot_id": "../etc/passwd"}, headers=vps_env["super"]).status_code == 400
 
     # Concurrent lock held -> 409
     assert app_update_router._DEPLOY_LOCK.acquire(blocking=False)
     try:
-        conflict = c.post("/app/vps-update", json={"target_ref": "main"}, headers=vps_env["super"])
+        conflict = c.post("/app/vps-update", json={"target_ref": "local"}, headers=vps_env["super"])
         assert conflict.status_code == 409
     finally:
         app_update_router._DEPLOY_LOCK.release()
@@ -193,22 +202,22 @@ def test_02_vps_update_validation_concurrency_ratelimit_success_and_rollback(vps
         return_value={
             "returncode": 0,
             "parsed": {"state": "succeeded"},
-            "message": "Deployed commit abc1234 and verified health.",
+            "message": "Hostinger-local deployment 'local' succeeded.",
             "state": "succeeded",
             "snapshot_id": "20261223_120000_8ff787c",
-            "deployed_commit": "abc1234",
+            "deployed_commit": "19fd6d9",
             "rollback_verified": None,
         },
     ):
-        dep_ok = c.post("/app/vps-update", json={"target_ref": "main", "synchronous": True}, headers=vps_env["super"])
+        dep_ok = c.post("/app/vps-update", json={"target_ref": "local", "synchronous": True}, headers=vps_env["super"])
         assert dep_ok.status_code == 200, dep_ok.text
         assert dep_ok.json()["status"] == "succeeded"
 
     # Rate limit triggers 429 on immediate repeat
-    rate_limited = c.post("/app/vps-update", json={"target_ref": "main"}, headers=vps_env["super"])
+    rate_limited = c.post("/app/vps-update", json={"target_ref": "local"}, headers=vps_env["super"])
     assert rate_limited.status_code == 429
 
-    # Failed deployment with automatic rollback reports 500 + rolled_back audit record
+    # Failed deployment of staged bundle with automatic rollback reports 500 + rolled_back audit record
     app_update_router._LAST_DEPLOY_REQUEST_TS = 0.0
     with patch.object(
         app_update_router,
@@ -223,7 +232,7 @@ def test_02_vps_update_validation_concurrency_ratelimit_success_and_rollback(vps
             "rollback_verified": True,
         },
     ):
-        dep_fail = c.post("/app/vps-update", json={"target_ref": "v1.0.15", "synchronous": True}, headers=vps_env["super"])
+        dep_fail = c.post("/app/vps-update", json={"target_ref": "v1.0.15_bundle", "synchronous": True}, headers=vps_env["super"])
         assert dep_fail.status_code == 500
         assert "restored snapshot" in dep_fail.json()["detail"]
 

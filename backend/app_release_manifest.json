@@ -2,8 +2,11 @@
   "latest_version": "1.0.14",
   "build_number": 15,
   "tag": "v1.0.14",
-  "release_notes": "Multiple payment methods/accounts in a single transaction across Employee Advance, Payroll, Purchases, Sales, Daily Ledger, and Inter-Company Transfers; fixed Payroll balance carry-forward with separated previous due and current salary; and combined Opening Balance settlement support.",
-  "apk_url": "https://github.com/ss-coir-mill/Coir_mill/releases/download/v1.0.14/SSMS_Account_Manager.apk",
-  "repo_releases_url": "https://github.com/ss-coir-mill/Coir_mill/releases",
+  "release_notes": "Standalone Hostinger VPS production deployment with unified API URL resolution, authenticated local updates, backup snapshots, and automatic rollback.",
+  "update_source": "hostinger_local",
+  "local_apk_path": "/opt/ssms/releases/apk/SSMS_Account_Manager.apk",
+  "apk_url": "",
+  "repo_releases_url": "https://am.veininfotech.com",
+  "api_base_url": "https://api.am.veininfotech.com",
   "mandatory": false
 }

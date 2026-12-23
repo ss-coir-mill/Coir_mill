@@ -1,12 +1,12 @@
 @echo off
 setlocal enabledelayedexpansion
-title Coir Mill - Android Emulator (Render Cloud)
+title Coir Mill - Android Emulator (Hostinger VPS)
 
 echo =====================================================================
 echo          Coir Mill - Android Emulator (Google Phone)
 echo =====================================================================
-echo  Backend:  https://coir-mill.onrender.com (Render Cloud)
-echo  Database: Hostinger Cloud MySQL (srv1493.hstgr.io)
+echo  Backend:  https://api.am.veininfotech.com (Hostinger VPS)
+echo  Database: Hostinger MariaDB (u528000132_ssms_db)
 echo =====================================================================
 echo.
 
@@ -108,5 +108,5 @@ start "Coir Mill - Frontend (Android)" cmd /k "flutter run -d !EMULATOR_ID!"
 echo =====================================================================
 echo System started successfully!
 echo Frontend is launching on Android Emulator (!EMULATOR_ID!).
-echo Connected to Render Cloud Backend (https://coir-mill.onrender.com)
+echo Connected to Hostinger VPS Backend (https://api.am.veininfotech.com)
 echo =====================================================================
