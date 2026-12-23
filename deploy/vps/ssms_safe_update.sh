@@ -119,7 +119,7 @@ check_health() {
   local attempts=15
   local ok_api=0
   for _ in $(seq 1 "$attempts"); do
-    if curl -fsS --max-time 4 "$HEALTH_URL" | grep -q '"database"[[:space:]]*:[[:space:]]*"connected"'; then
+    if curl -fsS --max-time 4 "$HEALTH_URL" 2>/dev/null | grep -q '"database"[[:space:]]*:[[:space:]]*"connected"'; then
       ok_api=1
       break
     fi
@@ -130,7 +130,10 @@ check_health() {
   fi
   if command -v nginx >/dev/null 2>&1; then
     local code
-    code="$(curl -ksS -o /dev/null -w "%{http_code}" --max-time 5 -H "Host: ${FRONTEND_HOST_HEADER}" "$FRONTEND_LOCAL_CHECK_URL" || echo "000")"
+    code="$(curl -ksS -o /dev/null -w "%{http_code}" --max-time 5 --resolve "${FRONTEND_HOST_HEADER}:443:127.0.0.1" "https://${FRONTEND_HOST_HEADER}/" 2>/dev/null || echo "000")"
+    if [[ "$code" != "200" ]]; then
+      code="$(curl -ksS -L -o /dev/null -w "%{http_code}" --max-time 5 -H "Host: ${FRONTEND_HOST_HEADER}" "$FRONTEND_LOCAL_CHECK_URL" 2>/dev/null || echo "000")"
+    fi
     if [[ "$code" != "200" ]]; then
       return 2
     fi
