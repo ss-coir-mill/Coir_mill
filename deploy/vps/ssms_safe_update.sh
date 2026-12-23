@@ -82,11 +82,27 @@ if ! flock -n 9; then
 fi
 
 run_as_repo_owner() {
+  mkdir -p /var/lib/ssms/.config /var/lib/ssms/.pub-cache /var/lib/ssms/.cache
+  chown -R "${SERVICE_USER}:${SERVICE_USER}" /var/lib/ssms 2>/dev/null || true
   if [[ "$(id -u)" == "0" ]] && id "$SERVICE_USER" >/dev/null 2>&1; then
-    sudo -u "$SERVICE_USER" "$@"
+    sudo -u "$SERVICE_USER" env \
+      HOME=/var/lib/ssms \
+      XDG_CONFIG_HOME=/var/lib/ssms/.config \
+      PUB_CACHE=/var/lib/ssms/.pub-cache \
+      "$@"
   else
     "$@"
   fi
+}
+
+find_flutter() {
+  for cand in "${SSMS_FLUTTER_BIN:-}" "/opt/flutter/bin/flutter" "/usr/local/bin/flutter" "$(command -v flutter || true)"; do
+    if [[ -n "$cand" && -x "$cand" ]]; then
+      echo "$cand"
+      return 0
+    fi
+  done
+  return 1
 }
 
 find_pip() {
@@ -256,10 +272,11 @@ PIP_BIN="$(find_pip)"
 run_as_repo_owner "$PIP_BIN" install --no-input -r "${BACKEND_DIR}/requirements.txt" >/dev/null
 
 # Build Flutter Web strictly against Hostinger VPS API URL
+FLUTTER_BIN="$(find_flutter)"
 (
   cd "$FRONTEND_DIR"
-  run_as_repo_owner flutter pub get >/dev/null
-  run_as_repo_owner flutter build web --release --dart-define="API_URL=${API_URL}"
+  run_as_repo_owner "$FLUTTER_BIN" pub get >/dev/null
+  run_as_repo_owner "$FLUTTER_BIN" build web --release --dart-define="API_URL=${API_URL}"
 )
 
 if [[ ! -f "${FRONTEND_DIR}/build/web/index.html" ]]; then

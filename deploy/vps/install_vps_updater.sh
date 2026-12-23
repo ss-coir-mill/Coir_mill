@@ -16,7 +16,7 @@ if [[ ! -f "$SRC_SCRIPT" ]]; then
 fi
 
 install -o root -g root -m 0750 "$SRC_SCRIPT" "$DST_SCRIPT"
-mkdir -p /var/lib/ssms /opt/ssms/backups/releases /opt/ssms/releases/apk /opt/ssms/releases/staged /etc/systemd/system/ssms.service.d
+mkdir -p /var/lib/ssms/.config /var/lib/ssms/.pub-cache /var/lib/ssms/.cache /opt/ssms/backups/releases /opt/ssms/releases/apk /opt/ssms/releases/staged /etc/systemd/system/ssms.service.d
 chown -R ssms:ssms /var/lib/ssms /opt/ssms/releases
 chown -R root:ssms /opt/ssms/backups/releases
 chmod 0750 /opt/ssms/backups/releases
