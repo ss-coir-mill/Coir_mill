@@ -31,16 +31,28 @@ def _require_customer_permission(reg_db: Session, user: models.User, company_id:
             return
     raise HTTPException(status_code=403, detail=f"Access Denied: Requires customer {action} permission.")
 
+
+def require_customer_permission(action: str):
+    """FastAPI dependency enforcing customer RBAC before request body validation."""
+    def _dep(
+        company_id: int = Depends(auth.get_current_company_id),
+        current_user: models.User = Depends(auth.get_current_user),
+        reg_db: Session = Depends(get_registry_db),
+    ):
+        _require_customer_permission(reg_db, current_user, company_id, action)
+        return current_user
+
+    return _dep
+
+
 # --- Clients ---
 @router.post("/clients", response_model=schemas.Client)
 def create_client(
     client: schemas.ClientCreate,
     company_id: int = Depends(auth.get_current_company_id),
-    current_user: models.User = Depends(auth.get_current_user),
-    reg_db: Session = Depends(get_registry_db),
+    current_user: models.User = Depends(require_customer_permission("create")),
     db: Session = Depends(get_tenant_db)
 ):
-    _require_customer_permission(reg_db, current_user, company_id, "create")
     db_client = models.Client(company_id=company_id, **client.dict())
     db.add(db_client)
     db.commit()
@@ -50,11 +62,9 @@ def create_client(
 @router.get("/clients", response_model=list[schemas.Client])
 def get_clients(
     company_id: int = Depends(auth.get_current_company_id),
-    current_user: models.User = Depends(auth.get_current_user),
-    reg_db: Session = Depends(get_registry_db),
+    current_user: models.User = Depends(require_customer_permission("read")),
     db: Session = Depends(get_tenant_db)
 ):
-    _require_customer_permission(reg_db, current_user, company_id, "read")
     return db.query(models.Client).filter(
         (models.Client.company_id == company_id) | (models.Client.company_id.is_(None))
     ).all()
@@ -64,11 +74,9 @@ def update_client(
     client_id: int,
     client: schemas.ClientCreate,
     company_id: int = Depends(auth.get_current_company_id),
-    current_user: models.User = Depends(auth.get_current_user),
-    reg_db: Session = Depends(get_registry_db),
+    current_user: models.User = Depends(require_customer_permission("update")),
     db: Session = Depends(get_tenant_db)
 ):
-    _require_customer_permission(reg_db, current_user, company_id, "update")
     db_client = db.query(models.Client).filter(
         (models.Client.company_id == company_id) | (models.Client.company_id.is_(None)),
         models.Client.id == client_id
@@ -85,11 +93,9 @@ def update_client(
 def delete_client(
     client_id: int,
     company_id: int = Depends(auth.get_current_company_id),
-    current_user: models.User = Depends(auth.get_current_user),
-    reg_db: Session = Depends(get_registry_db),
+    current_user: models.User = Depends(require_customer_permission("delete")),
     db: Session = Depends(get_tenant_db)
 ):
-    _require_customer_permission(reg_db, current_user, company_id, "delete")
     db_client = db.query(models.Client).filter(
         (models.Client.company_id == company_id) | (models.Client.company_id.is_(None)),
         models.Client.id == client_id

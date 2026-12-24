@@ -209,6 +209,7 @@ def pur_inv_env():
             primary_unit="KG",
             secondary_unit="Load",
             conversion_factor=1000.0,
+            opening_stock_primary=500.0,
             stock_primary=500.0,
             gst_rate=5.0,
         )

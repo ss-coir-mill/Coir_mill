@@ -261,7 +261,7 @@ def test_scenario_b_sales_view_only_user(setup_rbac_matrix):
     res_get = client.get("/sales/clients", headers=headers)
     assert res_get.status_code == 200
 
-    # 2. POST /sales/clients is rejected with 403 Forbidden
+    # 2. POST /sales/clients is rejected with 403 Forbidden (both partial & valid payloads)
     payload = {
         "name": "Test Client Corp",
         "contact_person": "Jane Doe",
@@ -270,6 +270,16 @@ def test_scenario_b_sales_view_only_user(setup_rbac_matrix):
     res_post = client.post("/sales/clients", json=payload, headers=headers)
     assert res_post.status_code == 403
     assert "Access Denied" in res_post.json().get("detail", "")
+
+    valid_payload = {
+        "company_name": "Test Client Corp",
+        "contact_person": "Jane Doe",
+        "phone": "9876543210",
+        "address": "Pollachi",
+    }
+    res_post_valid = client.post("/sales/clients", json=valid_payload, headers=headers)
+    assert res_post_valid.status_code == 403
+    assert "Access Denied" in res_post_valid.json().get("detail", "")
 
     # 3. Access to another module (e.g. /hr/employees) is rejected with 403 Forbidden
     res_hr = client.get("/hr/employees", headers=headers)
