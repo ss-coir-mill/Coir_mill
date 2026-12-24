@@ -643,11 +643,13 @@ def get_current_user_profile(
 
         ).all()
 
+        super_perms = list(RBACService.get_user_effective_permissions(reg_db, current_user.id, 0)) if all_comps else []
+
         for c in all_comps:
 
             seen_comp_ids.add(c.id)
 
-            perms = list(RBACService.get_user_effective_permissions(reg_db, current_user.id, c.id))
+            perms = super_perms
 
             company_details.append(schemas.CompanyDetailOut(
 

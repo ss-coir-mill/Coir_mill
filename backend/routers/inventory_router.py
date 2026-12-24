@@ -2638,21 +2638,26 @@ def list_purchase_invoices(
         .order_by(models.PurchaseInvoice.id.desc())
         .all()
     )
+    if not invs:
+        return []
     vendor_ids = {inv.vendor_id for inv in invs if inv.vendor_id is not None}
     vendors_by_id = {}
     if vendor_ids:
         for v in db.query(models.Vendor).filter(models.Vendor.id.in_(vendor_ids)).all():
             vendors_by_id[v.id] = v
-    out = []
-    for inv in invs:
-        items = (
-            db.query(models.PurchaseInvoiceItem)
-            .filter(models.PurchaseInvoiceItem.purchase_invoice_id == inv.id)
-            .order_by(models.PurchaseInvoiceItem.s_no.asc())
-            .all()
-        )
-        out.append(_serialize_purchase_invoice(inv, items, vendors_by_id.get(inv.vendor_id)))
-    return out
+    inv_ids = [inv.id for inv in invs]
+    items_by_inv: dict[int, list] = {}
+    for it in (
+        db.query(models.PurchaseInvoiceItem)
+        .filter(models.PurchaseInvoiceItem.purchase_invoice_id.in_(inv_ids))
+        .order_by(models.PurchaseInvoiceItem.s_no.asc())
+        .all()
+    ):
+        items_by_inv.setdefault(it.purchase_invoice_id, []).append(it)
+    return [
+        _serialize_purchase_invoice(inv, items_by_inv.get(inv.id, []), vendors_by_id.get(inv.vendor_id))
+        for inv in invs
+    ]
 
 
 @router.get("/purchase-invoices/bulk-payments")

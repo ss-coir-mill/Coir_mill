@@ -7031,6 +7031,7 @@ class ApiService {
 
     final records = await db.rawQuery('''
       SELECT payrolls.*, employees.name as employee_name, employees.designation,
+             employees.employee_type as employee_type,
              employees.wage_type as emp_wage_type, employees.wage_rate as emp_wage_rate,
              (SELECT t.txn_date FROM transactions t
               WHERE t.source_module = 'HR_PAYROLL'

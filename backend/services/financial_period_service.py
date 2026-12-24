@@ -22,6 +22,13 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from fastapi import HTTPException
 from sqlalchemy import func, inspect, or_
 from sqlalchemy.orm import Session
+from services.schema_cache import (
+    get_columns_cached,
+    has_table_cached,
+    invalidate_schema_cache,
+    is_guard_done,
+    mark_guard_done,
+)
 
 import models
 from audit_service import AuditService
@@ -148,6 +155,8 @@ def ensure_financial_period_tables(db: Session) -> None:
     bind = db.get_bind()
     if bind is None:
         return
+    if is_guard_done(db, "financial_period_tables"):
+        return
     needed = (
         "financial_periods",
         "period_opening_balances",
@@ -163,6 +172,8 @@ def ensure_financial_period_tables(db: Session) -> None:
             bind=bind,
             tables=[models.Base.metadata.tables[t] for t in missing],
         )
+        invalidate_schema_cache(bind)
+    mark_guard_done(db, "financial_period_tables")
 
 
 def _get_company(db: Session, company_id: int) -> models.Company:
@@ -657,8 +668,7 @@ def _get_rejected_records(db: Session, target_table: str, ids: Iterable[int]) ->
         return set()
     rejected: Set[int] = set()
     try:
-        bind = db.get_bind()
-        if bind is None or not inspect(bind).has_table("record_verifications"):
+        if not has_table_cached(db, "record_verifications"):
             return rejected
         if hasattr(models.RecordVerification, "target_table"):
             rows = (
@@ -693,10 +703,9 @@ def _collect_general_party_movements(
     Multi-account split rows share (source_module, source_record_id) so each grouped entry
     posts once for its combined total onto the party statement without double counting.
     """
-    insp = inspect(db.get_bind())
-    if not insp.has_table("transactions"):
+    if not has_table_cached(db, "transactions"):
         return []
-    cols = {c["name"] for c in insp.get_columns("transactions")}
+    cols = get_columns_cached(db, "transactions")
     if "party_type" not in cols or "party_id" not in cols:
         return []
 
@@ -858,9 +867,9 @@ def _collect_client_movements(
     gst_with_payment_rows: Set[int] = set()
     sales_order_with_payment_rows: Set[int] = set()
 
-    has_gst = inspect(db.get_bind()).has_table("gst_invoices")
-    has_ip = inspect(db.get_bind()).has_table("invoice_payments")
-    has_gc = inspect(db.get_bind()).has_table("gst_customers")
+    has_gst = has_table_cached(db, "gst_invoices")
+    has_ip = has_table_cached(db, "invoice_payments")
+    has_gc = has_table_cached(db, "gst_customers")
 
     client_obj = (
         db.query(models.Client)
@@ -1109,8 +1118,8 @@ def _collect_vendor_movements(
     pinv_with_payment_rows: Set[int] = set()
     rm_with_payment_rows: Set[int] = set()
 
-    has_pinv = inspect(db.get_bind()).has_table("purchase_invoices")
-    has_ip = inspect(db.get_bind()).has_table("invoice_payments")
+    has_pinv = has_table_cached(db, "purchase_invoices")
+    has_ip = has_table_cached(db, "invoice_payments")
 
     active_pinvs: List[models.PurchaseInvoice] = []
     active_pinv_ids: Set[int] = set()
@@ -2545,7 +2554,7 @@ def get_invoice_party_period_summary(
     target_ip_type = "purchase_invoice" if entity_type == "vendor" else "gst_invoice"
 
     linked_ip_ids: Set[int] = set()
-    if invoice_id is not None and inspect(db.get_bind()).has_table("invoice_payments"):
+    if invoice_id is not None and has_table_cached(db, "invoice_payments"):
         ip_q = db.query(models.InvoicePayment.id).filter(
             or_(models.InvoicePayment.company_id == company_id, models.InvoicePayment.company_id.is_(None)),
             models.InvoicePayment.invoice_type == target_ip_type,

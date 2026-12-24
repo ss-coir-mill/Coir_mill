@@ -9,6 +9,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_service.dart';
+import '../utils/web_reload_stub.dart'
+    if (dart.library.js_interop) '../utils/web_reload_web.dart';
 
 class AppVersionInfo {
   final String versionName;
@@ -222,11 +224,28 @@ class ApkInstallResult {
 
 class AppUpdateService {
   static const MethodChannel _channel = MethodChannel('com.ssms.accountmanager/app_updater');
-  static const String fallbackVersionName = '1.0.14';
-  static const int fallbackBuildNumber = 15;
+  static const String fallbackVersionName = '1.0.15';
+  static const int fallbackBuildNumber = 16;
 
   /// Holds the latest available update (or `null` when up to date / not checked).
   static final ValueNotifier<AppUpdateInfo?> availableUpdate = ValueNotifier<AppUpdateInfo?>(null);
+
+  /// Holds the most recent server metadata fetched by [checkForUpdate] (even when up to date).
+  static AppUpdateInfo? lastServerVersion;
+
+  static final Set<String> _unsavedWorkScopes = <String>{};
+
+  static bool get hasUnsavedWork => _unsavedWorkScopes.isNotEmpty;
+  static List<String> get activeUnsavedScopes => List<String>.unmodifiable(_unsavedWorkScopes);
+
+  static void registerUnsavedWork(String scope) {
+    final clean = scope.trim();
+    if (clean.isNotEmpty) _unsavedWorkScopes.add(clean);
+  }
+
+  static void unregisterUnsavedWork(String scope) {
+    _unsavedWorkScopes.remove(scope.trim());
+  }
 
   static bool _checkedThisSession = false;
   static bool _promptedThisSession = false;
@@ -243,6 +262,13 @@ class AppUpdateService {
     _checkedThisSession = false;
     _promptedThisSession = false;
     availableUpdate.value = null;
+    lastServerVersion = null;
+    _unsavedWorkScopes.clear();
+  }
+
+  /// Reloads Flutter Web cleanly after clearing stale service worker caches.
+  static Future<bool> applyWebReloadUpdate() async {
+    return await reloadWebClientNow();
   }
 
   /// Parses dotted semantic version numbers (e.g. `1.0.8` -> `[1, 0, 8]`).
@@ -332,8 +358,49 @@ class AppUpdateService {
       if (decoded is! Map<String, dynamic>) {
         return null;
       }
-      final remote = AppUpdateInfo.fromJson(decoded);
+      var remote = AppUpdateInfo.fromJson(decoded);
       final installed = await getInstalledVersion();
+
+      // On Flutter Web, also inspect the live Nginx-served /version.json so hotfix web rebuilds are detected immediately.
+      if (kIsWeb && client == null) {
+        try {
+          final webUri = Uri.base.resolve('version.json?cb=${DateTime.now().millisecondsSinceEpoch}');
+          final webResp = await httpClient.get(webUri).timeout(const Duration(seconds: 10));
+          if (webResp.statusCode == 200) {
+            final webJson = jsonDecode(webResp.body);
+            if (webJson is Map<String, dynamic>) {
+              final wVer = (webJson['version'] ?? '').toString().trim().replaceFirst(RegExp(r'^[vV]'), '');
+              final wBuild = int.tryParse('${webJson['build_number'] ?? ''}') ?? 0;
+              if (wVer.isNotEmpty &&
+                  isNewerVersion(
+                    latestVersion: wVer,
+                    currentVersion: remote.latestVersion,
+                    latestBuild: wBuild > 0 ? wBuild : null,
+                    currentBuild: remote.buildNumber,
+                  )) {
+                remote = AppUpdateInfo(
+                  latestVersion: wVer,
+                  buildNumber: wBuild > 0 ? wBuild : remote.buildNumber,
+                  tag: 'v$wVer',
+                  releaseNotes: remote.releaseNotes,
+                  mandatory: remote.mandatory,
+                  apkUrl: remote.apkUrl,
+                  directApkUrl: remote.directApkUrl,
+                  repoReleasesUrl: remote.repoReleasesUrl,
+                  backendVersion: remote.backendVersion,
+                  webVersion: wBuild > 0 ? '$wVer+$wBuild' : wVer,
+                  androidVersion: remote.androidVersion,
+                  vpsUpdaterConfigured: remote.vpsUpdaterConfigured,
+                  lastUpdatedAt: remote.lastUpdatedAt,
+                  affectedComponents: remote.affectedComponents,
+                );
+              }
+            }
+          }
+        } catch (_) {}
+      }
+
+      lastServerVersion = remote;
       final hasUpdate = isNewerVersion(
         latestVersion: remote.latestVersion,
         currentVersion: installed.versionName,

@@ -65,6 +65,7 @@ class EmployeeBase(BaseModel):
     blood_group: Optional[str] = None
     emergency_contact: Optional[str] = None
     aadhaar_number: Optional[str] = None
+    employee_type: Optional[str] = "Company Employee"
     is_active: Optional[bool] = True
 
 class Employee(EmployeeBase):
@@ -91,6 +92,7 @@ class EmployeeUpdate(BaseModel):
     blood_group: Optional[str] = None
     emergency_contact: Optional[str] = None
     aadhaar_number: Optional[str] = None
+    employee_type: Optional[str] = None
     is_active: Optional[bool] = None
 
 

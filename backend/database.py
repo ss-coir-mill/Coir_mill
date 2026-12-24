@@ -33,9 +33,9 @@ else:
     engine = create_engine(
         SQLALCHEMY_DATABASE_URL, 
         pool_pre_ping=True, 
-        pool_recycle=300,
-        pool_size=5,
-        max_overflow=2,
+        pool_recycle=1800,
+        pool_size=10,
+        max_overflow=10,
         connect_args={
             "connect_timeout": 45,
             "read_timeout": 60,

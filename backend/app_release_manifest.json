@@ -1,8 +1,8 @@
 {
-  "latest_version": "1.0.14",
-  "build_number": 15,
-  "tag": "v1.0.14",
-  "release_notes": "Standalone Hostinger VPS production deployment with unified API URL resolution, authenticated local updates, backup snapshots, and automatic rollback.",
+  "latest_version": "1.0.15",
+  "build_number": 16,
+  "tag": "v1.0.15",
+  "release_notes": "Added Employee Type classification & filters, Employees/Attendance search & category filtering, Party Management integration across Job Work/Payroll/Daily Ledger, performance optimizations, and safer Update Now flow.",
   "update_source": "hostinger_local",
   "local_apk_path": "/opt/ssms/releases/apk/SSMS_Account_Manager.apk",
   "apk_url": "",

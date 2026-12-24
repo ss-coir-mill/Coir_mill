@@ -18,6 +18,7 @@ import '../services/governance_service.dart';
 import '../widgets/request_edit_delete_dialog.dart';
 import '../widgets/remark_display.dart';
 import '../widgets/payment_splits_editor.dart';
+import '../utils/employee_type_helper.dart';
 
 class HrEmployeesScreen extends StatelessWidget {
   final int initialTabIndex;
@@ -79,6 +80,10 @@ class _AttendanceTabState extends State<AttendanceTab> {
   String _paidHolidayPolicy = 'Paid';
   String _holidayAddPayMode = 'None';
   double _holidayAddPayValue = 0.0;
+  String _selectedCategory = 'ALL';
+  String _selectedEmployeeType = 'ALL';
+  String _searchQuery = '';
+  final TextEditingController _searchCtrl = TextEditingController();
 
   final Map<int, Map<String, dynamic>> _attendanceData = {};
   final Map<int, TextEditingController> _hoursControllers = {};
@@ -113,6 +118,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
   @override
   void dispose() {
     SyncService.dataChangeNotifier.removeListener(_onDataChange);
+    _searchCtrl.dispose();
     _disposeRowControllers();
     super.dispose();
   }
@@ -136,19 +142,88 @@ class _AttendanceTabState extends State<AttendanceTab> {
     return s != 'false' && s != '0' && s != 'inactive';
   }
 
+  String _normalizeWageType(dynamic raw) {
+    final s = raw?.toString().trim() ?? '';
+    return s.isEmpty ? 'Daily' : s;
+  }
+
+  List<String> _getAttendanceCategoryOptions(ApiService api) {
+    const base = ['ALL', 'Monthly', 'Weekly', 'Daily', 'Hourly'];
+    final seen = base.map((e) => e.toLowerCase()).toSet();
+    final result = List<String>.from(base);
+    for (final wt in api.getConfigList('Wage Type', const ['Monthly', 'Weekly', 'Daily', 'Hourly'])) {
+      final t = wt.trim();
+      if (t.isNotEmpty && !seen.contains(t.toLowerCase())) {
+        seen.add(t.toLowerCase());
+        result.add(t);
+      }
+    }
+    for (final emp in _employees) {
+      final t = _normalizeWageType(emp['wage_type']);
+      if (!seen.contains(t.toLowerCase())) {
+        seen.add(t.toLowerCase());
+        result.add(t);
+      }
+    }
+    return result;
+  }
+
+  List<String> _getAttendanceEmpTypeOptions() {
+    const base = ['ALL', ...EmployeeTypeHelper.options];
+    final seen = base.map((e) => e.toLowerCase()).toSet();
+    final result = List<String>.from(base);
+    for (final emp in _employees) {
+      final t = EmployeeTypeHelper.normalize(emp['employee_type']);
+      if (!seen.contains(t.toLowerCase())) {
+        seen.add(t.toLowerCase());
+        result.add(t);
+      }
+    }
+    return result;
+  }
+
+  bool _matchesAttendanceFilters(dynamic emp, {required String activeCategory, required String activeEmpType}) {
+    if (emp is! Map) return false;
+    final wt = _normalizeWageType(emp['wage_type']);
+    if (activeCategory != 'ALL' && wt.toLowerCase() != activeCategory.toLowerCase()) {
+      return false;
+    }
+    final et = EmployeeTypeHelper.normalize(emp['employee_type']);
+    if (activeEmpType != 'ALL' && et.toLowerCase() != activeEmpType.toLowerCase()) {
+      return false;
+    }
+    final q = _searchQuery.trim().toLowerCase();
+    if (q.isNotEmpty) {
+      final name = (emp['name'] ?? '').toString().toLowerCase();
+      final desig = (emp['designation'] ?? '').toString().toLowerCase();
+      final phone = (emp['phone'] ?? '').toString().toLowerCase();
+      if (!name.contains(q) &&
+          !desig.contains(q) &&
+          !phone.contains(q) &&
+          !et.toLowerCase().contains(q) &&
+          !wt.toLowerCase().contains(q)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   Future<void> _loadData() async {
     if (!mounted) return;
     setState(() => _isLoading = true);
     final api = Provider.of<ApiService>(context, listen: false);
-    final settings = await api.getHrScheduleSettings();
-    if (!mounted) return;
-    final allEmps = await api.getEmployees();
-    if (!mounted) return;
     final dateStr = _selectedDate.toIso8601String().split('T').first;
-    final existingAtt = await api.getAttendance(dateStr);
+    final results = await Future.wait<dynamic>([
+      api.getHrScheduleSettings(),
+      api.getEmployees(),
+      api.getAttendance(dateStr),
+      api.getHolidays(holidayDate: dateStr, forAttendance: true),
+    ]);
     if (!mounted) return;
-    final hols = await api.getHolidays(holidayDate: dateStr, forAttendance: true);
-    if (!mounted) return;
+    final settings = results[0] as Map<String, dynamic>;
+    final allEmps = results[1] as List<dynamic>;
+    final existingAtt = results[2] as List<dynamic>;
+    final hols = results[3] as List<dynamic>;
 
     final Map<int, dynamic> attMap = {};
     for (var att in existingAtt) {
@@ -384,6 +459,19 @@ class _AttendanceTabState extends State<AttendanceTab> {
             cp.hasPermission('hr', 'manage') ||
             cp.hasPermission('hr.attendance', 'permission_entry'));
 
+    final api = Provider.of<ApiService>(context, listen: false);
+    final categories = _getAttendanceCategoryOptions(api);
+    final activeCategory = categories.any((c) => c.toLowerCase() == _selectedCategory.toLowerCase())
+        ? categories.firstWhere((c) => c.toLowerCase() == _selectedCategory.toLowerCase())
+        : 'ALL';
+    final empTypes = _getAttendanceEmpTypeOptions();
+    final activeEmpType = empTypes.any((t) => t.toLowerCase() == _selectedEmployeeType.toLowerCase())
+        ? empTypes.firstWhere((t) => t.toLowerCase() == _selectedEmployeeType.toLowerCase())
+        : 'ALL';
+    final filteredEmployees = _employees
+        .where((e) => _matchesAttendanceFilters(e, activeCategory: activeCategory, activeEmpType: activeEmpType))
+        .toList();
+
     return Column(
       children: [
         Container(
@@ -469,14 +557,157 @@ class _AttendanceTabState extends State<AttendanceTab> {
           ),
         ),
         const Divider(height: 1),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+          child: TextField(
+            key: const Key('att_search_field'),
+            controller: _searchCtrl,
+            decoration: InputDecoration(
+              hintText: 'Search attendance by name, designation, phone, type...',
+              prefixIcon: const Icon(Icons.search, size: 19),
+              suffixIcon: _searchQuery.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.clear, size: 18),
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        setState(() => _searchQuery = '');
+                      },
+                    )
+                  : null,
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            onChanged: (v) => setState(() => _searchQuery = v),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 2, 12, 4),
+          child: Row(
+            children: [
+              const Text('Category:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: categories.map((cat) {
+                      final isSel = cat == activeCategory;
+                      final cnt = _employees
+                          .where((e) => _matchesAttendanceFilters(e, activeCategory: cat, activeEmpType: activeEmpType))
+                          .length;
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ChoiceChip(
+                          label: Text('$cat ($cnt)'),
+                          selected: isSel,
+                          visualDensity: VisualDensity.compact,
+                          labelStyle: TextStyle(fontSize: 11.5, fontWeight: isSel ? FontWeight.bold : FontWeight.w500),
+                          onSelected: (_) => setState(() => _selectedCategory = cat),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+          child: Card(
+            margin: EdgeInsets.zero,
+            elevation: 0,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+              side: BorderSide(color: Theme.of(context).dividerColor.withValues(alpha: 0.45)),
+            ),
+            child: ExpansionTile(
+              key: const Key('att_emp_type_filter_section'),
+              initiallyExpanded: activeEmpType != 'ALL',
+              dense: true,
+              tilePadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
+              childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+              leading: Icon(Icons.badge_outlined, size: 18, color: Theme.of(context).primaryColor),
+              title: Row(
+                children: [
+                  const Text('Employee Type', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5)),
+                  if (activeEmpType != 'ALL') ...[
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).primaryColor.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        activeEmpType,
+                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Theme.of(context).primaryColor),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              children: [
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: empTypes.map((et) {
+                      final isSel = et == activeEmpType;
+                      final cnt = _employees
+                          .where((e) => _matchesAttendanceFilters(e, activeCategory: activeCategory, activeEmpType: et))
+                          .length;
+                      return ChoiceChip(
+                        label: Text('$et ($cnt)'),
+                        selected: isSel,
+                        visualDensity: VisualDensity.compact,
+                        labelStyle: TextStyle(fontSize: 11.5, fontWeight: isSel ? FontWeight.bold : FontWeight.w500),
+                        onSelected: (_) => setState(() => _selectedEmployeeType = et),
+                      );
+                    }).toList(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
         Expanded(
-          child: _employees.isEmpty
-             ? const Center(child: Text('No employees found. Add employees first.'))
+          child: filteredEmployees.isEmpty
+             ? Center(
+                 child: Column(
+                   mainAxisSize: MainAxisSize.min,
+                   children: [
+                     Text(
+                       _employees.isEmpty
+                           ? 'No employees found. Add employees first.'
+                           : 'No matching employees for current filters.',
+                     ),
+                     if (_employees.isNotEmpty) ...[
+                       const SizedBox(height: 6),
+                       TextButton(
+                         onPressed: () {
+                           _searchCtrl.clear();
+                           setState(() {
+                             _selectedCategory = 'ALL';
+                             _selectedEmployeeType = 'ALL';
+                             _searchQuery = '';
+                           });
+                         },
+                         child: const Text('Reset Filters'),
+                       ),
+                     ],
+                   ],
+                 ),
+               )
               : ListView.builder(
                   padding: const EdgeInsets.all(8),
-                  itemCount: _employees.length,
+                  itemCount: filteredEmployees.length,
                   itemBuilder: (context, idx) {
-                    final emp = _employees[idx] as Map<String, dynamic>;
+                    final emp = filteredEmployees[idx] as Map<String, dynamic>;
+                    final String empType = EmployeeTypeHelper.normalize(emp['employee_type']);
+                    final bool isDark = Theme.of(context).brightness == Brightness.dark;
                     final int empId = emp['id'];
                     final String wageType = emp['wage_type']?.toString() ?? 'Daily';
                     final double wageRate = (emp['wage_rate'] as num?)?.toDouble() ?? 0.0;
@@ -537,6 +768,22 @@ class _AttendanceTabState extends State<AttendanceTab> {
                                       Row(
                                         children: [
                                           Flexible(child: Text(emp['name'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16))),
+                                          const SizedBox(width: 6),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                            decoration: BoxDecoration(
+                                              color: EmployeeTypeHelper.badgeColor(empType, isDark: isDark),
+                                              borderRadius: BorderRadius.circular(6),
+                                            ),
+                                            child: Text(
+                                              EmployeeTypeHelper.shortLabel(empType),
+                                              style: TextStyle(
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.w600,
+                                                color: EmployeeTypeHelper.textColor(empType, isDark: isDark),
+                                              ),
+                                            ),
+                                          ),
                                           if (isClosed) ...[
                                             const SizedBox(width: 8),
                                             Container(
@@ -4130,6 +4377,9 @@ class PayrollBatchScreen extends StatefulWidget {
 class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
   List<Map<String, dynamic>> _employees = [];
   bool _isLoading = true;
+  String _selectedEmployeeType = 'ALL';
+  String _searchQuery = '';
+  final TextEditingController _searchCtrl = TextEditingController();
 
   VoidCallback? _syncListener;
 
@@ -4147,6 +4397,7 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
 
   @override
   void dispose() {
+    _searchCtrl.dispose();
     if (_syncListener != null) {
       SyncService.dataChangeNotifier.removeListener(_syncListener!);
     }
@@ -4313,11 +4564,77 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
           ? const Center(child: CircularProgressIndicator())
           : _employees.isEmpty
               ? const Center(child: Text('No employee records found.'))
-              : ListView.builder(
-                  itemCount: _employees.length,
-                  itemBuilder: (context, idx) {
-                    final emp = _employees[idx];
-                    final effStatus = _effectivePayrollStatus(emp);
+              : Builder(builder: (context) {
+                  final filteredBatch = _employees.where((emp) {
+                    final et = EmployeeTypeHelper.normalize(emp['employee_type']);
+                    if (_selectedEmployeeType != 'ALL' &&
+                        et.toLowerCase() != _selectedEmployeeType.toLowerCase()) {
+                      return false;
+                    }
+                    final q = _searchQuery.trim().toLowerCase();
+                    if (q.isNotEmpty) {
+                      final n = (emp['employee_name'] ?? '').toString().toLowerCase();
+                      final d = (emp['designation'] ?? '').toString().toLowerCase();
+                      if (!n.contains(q) && !d.contains(q) && !et.toLowerCase().contains(q)) {
+                        return false;
+                      }
+                    }
+                    return true;
+                  }).toList();
+                  final isDark = Theme.of(context).brightness == Brightness.dark;
+                  return Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                        child: TextField(
+                          controller: _searchCtrl,
+                          decoration: InputDecoration(
+                            hintText: 'Search employee or employee type...',
+                            prefixIcon: const Icon(Icons.search, size: 18),
+                            suffixIcon: _searchQuery.isNotEmpty
+                                ? IconButton(
+                                    icon: const Icon(Icons.clear, size: 18),
+                                    onPressed: () {
+                                      _searchCtrl.clear();
+                                      setState(() => _searchQuery = '');
+                                    },
+                                  )
+                                : null,
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          onChanged: (v) => setState(() => _searchQuery = v),
+                        ),
+                      ),
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
+                        child: Row(
+                          children: ['ALL', ...EmployeeTypeHelper.options].map((et) {
+                            final isSel = et == _selectedEmployeeType;
+                            return Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: ChoiceChip(
+                                label: Text(et == 'ALL' ? 'All (${_employees.length})' : et),
+                                selected: isSel,
+                                visualDensity: VisualDensity.compact,
+                                labelStyle: TextStyle(fontSize: 11.5, fontWeight: isSel ? FontWeight.bold : FontWeight.w500),
+                                onSelected: (_) => setState(() => _selectedEmployeeType = et),
+                              ),
+                            );
+                          }).toList(),
+                        ),
+                      ),
+                      Expanded(
+                        child: filteredBatch.isEmpty
+                            ? const Center(child: Text('No matching payroll records.'))
+                            : ListView.builder(
+                                itemCount: filteredBatch.length,
+                                itemBuilder: (context, idx) {
+                                  final emp = filteredBatch[idx];
+                                  final empTypeLabel = EmployeeTypeHelper.normalize(emp['employee_type']);
+                                  final effStatus = _effectivePayrollStatus(emp);
                     final bal = (emp['balance'] as num?)?.toDouble() ?? 0.0;
                     final payrollId = (emp['id'] as num?)?.toInt();
                     final isLocked = (_flagIsTrue(emp['is_verified']) || _flagIsTrue(emp['is_locked'])) &&
@@ -4336,7 +4653,33 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Text(emp['employee_name'] ?? '', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16)),
+                                    Row(
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            emp['employee_name'] ?? '',
+                                            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                          decoration: BoxDecoration(
+                                            color: EmployeeTypeHelper.badgeColor(empTypeLabel, isDark: isDark),
+                                            borderRadius: BorderRadius.circular(6),
+                                          ),
+                                          child: Text(
+                                            EmployeeTypeHelper.shortLabel(empTypeLabel),
+                                            style: TextStyle(
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w600,
+                                              color: EmployeeTypeHelper.textColor(empTypeLabel, isDark: isDark),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                     const SizedBox(height: 4),
                                     Text(emp['designation'] ?? '', style: TextStyle(fontSize: 13, color: Colors.grey[600])),
                                     Builder(builder: (_) {
@@ -4422,15 +4765,19 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
                                   onPressed: () => _deletePayrollRow(emp),
                                 ),
                               ],
-                              const SizedBox(width: 4),
-                              const Icon(Icons.chevron_right, color: Colors.grey),
-                            ],
-                          ),
-                        ),
-                      ),
-                    );
-                  },
+                      const SizedBox(width: 4),
+                      const Icon(Icons.chevron_right, color: Colors.grey),
+                    ],
+                  ),
                 ),
+              ),
+            );
+          },
+        ),
+      ),
+    ],
+  );
+}),
     );
   }
 }
@@ -5843,6 +6190,7 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
   final TextEditingController _empSearchCtrl = TextEditingController();
   final ScrollController _empScrollCtrl = ScrollController();
   final List<Map<String, dynamic>> _selectedEmployees = [];
+  String _empTypeFilter = 'ALL';
 
   void _syncRemarksFromSelectedJobType({bool force = false}) {
     if (!force && _remarksManuallyEdited) return;
@@ -5951,10 +6299,14 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
     final query = _empSearchCtrl.text.trim().toLowerCase();
     final filteredEmployees = widget.employees.where((e) {
       if (e is! Map) return false;
+      final et = EmployeeTypeHelper.normalize(e['employee_type']);
+      if (_empTypeFilter != 'ALL' && et.toLowerCase() != _empTypeFilter.toLowerCase()) {
+        return false;
+      }
       if (query.isEmpty) return true;
       final name = (e['name'] ?? '').toString().toLowerCase();
       final desig = (e['designation'] ?? '').toString().toLowerCase();
-      return name.contains(query) || desig.contains(query);
+      return name.contains(query) || desig.contains(query) || et.toLowerCase().contains(query);
     }).toList();
 
     final mq = MediaQuery.of(context);
@@ -6241,6 +6593,25 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
                   ],
                 ),
                 const SizedBox(height: 6),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: ['ALL', ...EmployeeTypeHelper.options].map((et) {
+                      final isSel = et == _empTypeFilter;
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ChoiceChip(
+                          label: Text(et == 'ALL' ? 'All' : EmployeeTypeHelper.shortLabel(et)),
+                          selected: isSel,
+                          visualDensity: VisualDensity.compact,
+                          labelStyle: TextStyle(fontSize: 11, fontWeight: isSel ? FontWeight.bold : FontWeight.w500),
+                          onSelected: (_) => setState(() => _empTypeFilter = et),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
+                const SizedBox(height: 6),
                 TextField(
                   key: const Key('jw_emp_search_field'),
                   controller: _empSearchCtrl,
@@ -6349,16 +6720,44 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
                                                   CrossAxisAlignment.start,
                                               mainAxisSize: MainAxisSize.min,
                                               children: [
-                                                Text(
-                                                  name,
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  textAlign: TextAlign.left,
-                                                  style: const TextStyle(
-                                                    fontWeight: FontWeight.w600,
-                                                    fontSize: 13.5,
-                                                  ),
+                                                Row(
+                                                  children: [
+                                                    Expanded(
+                                                      child: Text(
+                                                        name,
+                                                        maxLines: 1,
+                                                        overflow:
+                                                            TextOverflow.ellipsis,
+                                                        textAlign: TextAlign.left,
+                                                        style: const TextStyle(
+                                                          fontWeight: FontWeight.w600,
+                                                          fontSize: 13.5,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                    const SizedBox(width: 6),
+                                                    Container(
+                                                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                                      decoration: BoxDecoration(
+                                                        color: EmployeeTypeHelper.badgeColor(
+                                                          EmployeeTypeHelper.normalize(emp['employee_type']),
+                                                          isDark: isDark,
+                                                        ),
+                                                        borderRadius: BorderRadius.circular(5),
+                                                      ),
+                                                      child: Text(
+                                                        EmployeeTypeHelper.shortLabel(emp['employee_type']),
+                                                        style: TextStyle(
+                                                          fontSize: 10,
+                                                          fontWeight: FontWeight.w600,
+                                                          color: EmployeeTypeHelper.textColor(
+                                                            EmployeeTypeHelper.normalize(emp['employee_type']),
+                                                            isDark: isDark,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ],
                                                 ),
                                                 if (designation.isNotEmpty)
                                                   Text(

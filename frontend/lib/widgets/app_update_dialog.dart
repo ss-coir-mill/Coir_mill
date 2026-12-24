@@ -16,45 +16,36 @@ Future<void> checkAndPromptForAppUpdate(
   bool forceCheck = false,
   bool showUpToDateToast = false,
 }) async {
+  if (!forceCheck && AppUpdateService.hasUnsavedWork) {
+    return;
+  }
   final info = await AppUpdateService.checkForUpdate(force: forceCheck);
   if (!context.mounted) return;
-
-  final company = _safeCompanyProvider(context);
-  final isSuperAdmin = company?.hasSuperAdminAuthority == true;
 
   if (info == null) {
     if (showUpToDateToast) {
       final installed = await AppUpdateService.getInstalledVersion();
       if (!context.mounted) return;
-      if (isSuperAdmin && (kIsWeb || defaultTargetPlatform != TargetPlatform.android)) {
-        await AppUpdateDialog.show(
-          context,
-          AppUpdateInfo(
-            latestVersion: installed.versionName,
-            buildNumber: installed.versionCode,
-            tag: 'v${installed.versionName}',
-            releaseNotes: '',
-            mandatory: false,
-            apkUrl: '',
-            directApkUrl: '',
-            repoReleasesUrl: '',
-          ),
-        );
-        return;
-      }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'You are already on the latest version (v${installed.versionName}+${installed.versionCode}).',
-          ),
-          backgroundColor: Colors.teal.shade700,
-        ),
+      final remote = AppUpdateService.lastServerVersion;
+      await AppUpdateDialog.show(
+        context,
+        remote ??
+            AppUpdateInfo(
+              latestVersion: installed.versionName,
+              buildNumber: installed.versionCode,
+              tag: 'v${installed.versionName}',
+              releaseNotes: '',
+              mandatory: false,
+              apkUrl: '',
+              directApkUrl: '',
+              repoReleasesUrl: '',
+            ),
       );
     }
     return;
   }
 
-  if (!forceCheck && AppUpdateService.hasPromptedThisSession) {
+  if (!forceCheck && (AppUpdateService.hasPromptedThisSession || AppUpdateService.hasUnsavedWork)) {
     return;
   }
   AppUpdateService.markPromptedThisSession();
@@ -420,7 +411,53 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
     }
   }
 
+  Future<bool> _guardUnsavedWorkBeforeClientUpdate() async {
+    if (!AppUpdateService.hasUnsavedWork) return true;
+    final scopes = AppUpdateService.activeUnsavedScopes.join(', ');
+    final proceed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Unsaved Work Detected'),
+        content: Text(
+          'You currently have unsaved changes ($scopes).\n\n'
+          'Save or submit your open form before updating so no entered data is lost or duplicated.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Stay & Save Work'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.orange.shade800),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Discard & Update'),
+          ),
+        ],
+      ),
+    );
+    return proceed == true;
+  }
+
+  Future<void> _startWebReloadUpdate() async {
+    final canProceed = await _guardUnsavedWorkBeforeClientUpdate();
+    if (!canProceed || !mounted) return;
+    setState(() {
+      _isDownloading = true;
+      _errorText = null;
+      _statusText = 'Reloading to activate the latest Hostinger Web build...';
+    });
+    final ok = await AppUpdateService.applyWebReloadUpdate();
+    if (!ok && mounted) {
+      setState(() {
+        _isDownloading = false;
+        _statusText = 'Please refresh this browser tab (Ctrl+F5) to load the latest build.';
+      });
+    }
+  }
+
   Future<void> _startInAppUpdate() async {
+    final canProceed = await _guardUnsavedWorkBeforeClientUpdate();
+    if (!canProceed || !mounted) return;
     if (_downloadedFilePath != null) {
       setState(() {
         _isDownloading = true;
@@ -514,6 +551,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
   @override
   Widget build(BuildContext context) {
     final isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    final isWeb = kIsWeb;
     final isSuperAdmin = _isGlobalSuperAdmin;
     final update = _currentUpdate;
     final vps = _vpsStatus;
@@ -521,6 +559,18 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
     final webVer = vps?.webVersion ?? update.webVersion ?? update.latestVersion;
     final androidVer = vps?.androidVersion ?? update.androidVersion ?? update.latestVersion;
     final busy = _isDownloading || _isVpsRunning;
+    final bool hasNewerClientVersion = _installed != null &&
+        AppUpdateService.isNewerVersion(
+          latestVersion: update.latestVersion,
+          currentVersion: _installed!.versionName,
+          latestBuild: update.buildNumber,
+          currentBuild: _installed!.versionCode,
+        );
+    final String clientStatusLabel = AppUpdateService.hasUnsavedWork
+        ? 'Paused (unsaved work open)'
+        : (hasNewerClientVersion
+            ? 'Update available (v${update.latestVersion}+${update.buildNumber})'
+            : (_installed != null ? 'Up to date (v${_installed!.versionName}+${_installed!.versionCode})' : 'Checking...'));
 
     return PopScope(
       canPop: !update.mandatory && !busy,
@@ -580,6 +630,13 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                         _installed != null ? 'v${_installed!.versionName}+${_installed!.versionCode}' : 'Checking...',
                       ),
                       _buildMetaRow('Latest Version:', 'v${update.latestVersion} (${update.tag})'),
+                      _buildMetaRow(
+                        'Update Status:',
+                        clientStatusLabel,
+                        valueColor: hasNewerClientVersion
+                            ? Colors.indigo.shade700
+                            : (AppUpdateService.hasUnsavedWork ? Colors.orange.shade800 : Colors.teal.shade800),
+                      ),
                       _buildMetaRow('Backend Version:', 'v$backendVer'),
                       _buildMetaRow('Flutter Web:', 'v$webVer'),
                       _buildMetaRow('Android Version:', 'v$androidVer'),
@@ -750,10 +807,38 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
               icon: const Icon(Icons.restore, size: 16),
               label: const Text('Roll Back to Previous Version'),
             ),
-          if (!isAndroid && !isSuperAdmin && update.repoReleasesUrl.isNotEmpty)
+          if (!isAndroid && !isWeb && !isSuperAdmin && update.repoReleasesUrl.isNotEmpty)
             TextButton(
               onPressed: busy ? null : _openReleasesFallback,
               child: const Text('Open Release Page'),
+            ),
+          if (isWeb && (hasNewerClientVersion || !isSuperAdmin))
+            ElevatedButton.icon(
+              key: const Key('web_client_update_now_btn'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.indigo.shade700,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              onPressed: busy ? null : _startWebReloadUpdate,
+              icon: const Icon(Icons.refresh, size: 18),
+              label: Text(hasNewerClientVersion ? 'Update Now (Reload)' : 'Reload Latest Web App'),
+            ),
+          if (!isWeb && !isAndroid && !isSuperAdmin && update.preferredDownloadUrl.isNotEmpty)
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.teal.shade700,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              onPressed: busy
+                  ? null
+                  : () async {
+                      final ok = await _guardUnsavedWorkBeforeClientUpdate();
+                      if (ok) await _openReleasesFallback();
+                    },
+              icon: const Icon(Icons.download, size: 18),
+              label: const Text('Update Now'),
             ),
           if (isAndroid)
             ElevatedButton.icon(

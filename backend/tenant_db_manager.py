@@ -80,8 +80,8 @@ class TenantDatabaseManager:
                         target_url,
                         pool_pre_ping=True,
                         pool_recycle=1800,
-                        pool_size=5,
-                        max_overflow=2
+                        pool_size=10,
+                        max_overflow=10
                     )
                 skip_mutations = (
                     os.getenv("SSMS_SKIP_STARTUP_DB_MUTATIONS", "").strip().lower()

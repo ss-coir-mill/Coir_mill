@@ -206,6 +206,9 @@ def format_display_date(raw: Optional[str]) -> str:
 
 def ensure_payment_management_schema(db: Session) -> None:
     """Non-destructively creates invoice_payments and adds new payment-mode / sale_order_date columns."""
+    from services.schema_cache import is_guard_done, mark_guard_done, invalidate_schema_cache
+    if is_guard_done(db, "payment_management_schema"):
+        return
     try:
         bind = db.get_bind()
         insp = inspect(bind)
@@ -276,6 +279,8 @@ def ensure_payment_management_schema(db: Session) -> None:
                     db.flush()
             except Exception:
                 pass
+        invalidate_schema_cache(bind)
+        mark_guard_done(db, "payment_management_schema")
     except Exception:
         # Never block a caller if dialect / permissions disallow DDL after already migrated
         pass

@@ -5,9 +5,11 @@ import '../providers/company_provider.dart';
 import '../services/api_service.dart';
 import '../services/format_service.dart';
 import '../services/transaction_service.dart';
+import '../services/app_update_service.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
 import '../widgets/custom_scaffold.dart';
 import '../widgets/payment_splits_editor.dart';
+import '../utils/employee_type_helper.dart';
 import 'access_denied_screen.dart';
 import 'payment_account_screen.dart';
 
@@ -79,14 +81,27 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
   final List<String> _expenseCategories = List<String>.from(_defaultExpenseCategories);
   final List<String> _incomeCategories = List<String>.from(_defaultIncomeCategories);
 
+  void _syncUnsavedFlag() {
+    if (_particularsCtrl.text.trim().isNotEmpty || _amountCtrl.text.trim().isNotEmpty) {
+      AppUpdateService.registerUnsavedWork('General Transaction');
+    } else {
+      AppUpdateService.unregisterUnsavedWork('General Transaction');
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    _particularsCtrl.addListener(_syncUnsavedFlag);
+    _amountCtrl.addListener(_syncUnsavedFlag);
     _loadInitialData();
   }
 
   @override
   void dispose() {
+    AppUpdateService.unregisterUnsavedWork('General Transaction');
+    _particularsCtrl.removeListener(_syncUnsavedFlag);
+    _amountCtrl.removeListener(_syncUnsavedFlag);
     for (final s in _splitEntries) {
       s.dispose();
     }
@@ -358,7 +373,20 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
       case 'employee':
         return _partyEmployees
             .whereType<Map>()
-            .map((e) => {'id': int.tryParse(e['id']?.toString() ?? ''), 'label': (e['name'] ?? 'Employee #${e['id']}').toString()})
+            .where((e) {
+              final id = int.tryParse(e['id']?.toString() ?? '');
+              if (id != null && id == _selectedPartyId) return true;
+              final rawAct = e['is_active'];
+              return rawAct == null || rawAct == true || rawAct == 1 || rawAct.toString().toLowerCase() == 'true';
+            })
+            .map((e) {
+              final et = EmployeeTypeHelper.normalize(e['employee_type']);
+              final name = (e['name'] ?? 'Employee #${e['id']}').toString();
+              return {
+                'id': int.tryParse(e['id']?.toString() ?? ''),
+                'label': '$name ($et)',
+              };
+            })
             .where((e) => e['id'] != null)
             .toList();
       case 'vendor':
@@ -375,6 +403,12 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
             .toList();
       case 'other_party':
         return _partyOthers
+            .where((o) {
+              final id = int.tryParse(o['id']?.toString() ?? '');
+              if (id != null && id == _selectedPartyId) return true;
+              final rawAct = o['is_active'];
+              return rawAct == null || rawAct == true || rawAct == 1 || rawAct.toString().toLowerCase() == 'true';
+            })
             .map((o) => {'id': int.tryParse(o['id']?.toString() ?? ''), 'label': (o['name'] ?? 'Other Party #${o['id']}').toString()})
             .where((o) => o['id'] != null)
             .toList();

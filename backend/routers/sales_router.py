@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Body, Depends, HTTPException, Header
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 from typing import Optional
 import json
 import models, schemas, crud, auth
@@ -142,9 +142,12 @@ def get_invoices(
     current_user: models.User = Depends(require_permission("sales", "read")),
     db: Session = Depends(get_tenant_db)
 ):
-    return db.query(models.Invoice).filter(
-        (models.Invoice.company_id == company_id) | (models.Invoice.company_id.is_(None))
-    ).all()
+    return (
+        db.query(models.Invoice)
+        .options(selectinload(models.Invoice.items))
+        .filter((models.Invoice.company_id == company_id) | (models.Invoice.company_id.is_(None)))
+        .all()
+    )
 
 @router.put("/invoices/{invoice_id}", response_model=schemas.Invoice)
 def update_invoice(

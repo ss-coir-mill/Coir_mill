@@ -1,7 +1,14 @@
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, status
 from sqlalchemy import and_, inspect, or_, text
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
+from services.schema_cache import (
+    get_columns_cached,
+    has_table_cached,
+    invalidate_schema_cache,
+    is_guard_done,
+    mark_guard_done,
+)
 from datetime import datetime, timedelta, date
 from typing import Optional
 import json
@@ -37,7 +44,45 @@ from services.rounding_service import apply_round_off, get_company_round_off_set
 
 router = APIRouter(prefix="/hr", tags=["hr"])
 
+EMPLOYEE_TYPES = (
+    "Company Employee",
+    "External Employee",
+    "Intern / Trainee",
+    "Temporary / Seasonal",
+    "Consultant",
+)
+
+
+def normalize_employee_type(raw: Optional[str]) -> str:
+    val = (raw or "").strip()
+    if not val:
+        return "Company Employee"
+    low = val.lower()
+    mapping = {
+        "company employee": "Company Employee",
+        "company": "Company Employee",
+        "internal": "Company Employee",
+        "internal payroll staff": "Company Employee",
+        "external employee": "External Employee",
+        "external": "External Employee",
+        "contractor": "External Employee",
+        "freelancer": "External Employee",
+        "agency": "External Employee",
+        "vendor worker": "External Employee",
+        "intern / trainee": "Intern / Trainee",
+        "intern": "Intern / Trainee",
+        "trainee": "Intern / Trainee",
+        "temporary / seasonal": "Temporary / Seasonal",
+        "temporary": "Temporary / Seasonal",
+        "seasonal": "Temporary / Seasonal",
+        "consultant": "Consultant",
+    }
+    return mapping.get(low, val)
+
+
 def _ensure_default_wage_types(db: Session, company_id: int):
+    if is_guard_done(db, f"default_wage_types:{company_id}"):
+        return
     existing = db.query(models.AppConfiguration).filter(models.AppConfiguration.company_id == company_id, models.AppConfiguration.category == "Wage Type").all()
     existing_names = { (row.name or "").strip().lower() for row in existing }
     defaults = ["Hourly", "Daily", "Weekly", "Monthly"]
@@ -48,6 +93,7 @@ def _ensure_default_wage_types(db: Session, company_id: int):
             added = True
     if added:
         db.commit()
+    mark_guard_done(db, f"default_wage_types:{company_id}")
 
 def _ensure_default_working_hours(db: Session, company_id: int):
     defaults = [
@@ -248,19 +294,38 @@ def _resolve_employee_conversion_rate_input(
 
 
 def _ensure_employee_active_column(db: Session):
-    """Safely ensures `employees.is_active` exists without disturbing existing employee records."""
+    """Safely ensures `employees.is_active` and `employees.employee_type` exist without disturbing existing records."""
+    if is_guard_done(db, "employee_columns_v2"):
+        return
     try:
-        from sqlalchemy import inspect, text
         bind = db.get_bind()
         if bind is None:
             return
-        cols = {c["name"] for c in inspect(bind).get_columns("employees")}
+        cols = get_columns_cached(db, "employees")
+        changed = False
         if "is_active" not in cols:
             if bind.dialect.name == "sqlite":
                 db.execute(text("ALTER TABLE employees ADD COLUMN is_active BOOLEAN DEFAULT 1"))
             else:
                 db.execute(text("ALTER TABLE employees ADD COLUMN is_active TINYINT(1) DEFAULT 1"))
             db.commit()
+            changed = True
+        if "employee_type" not in cols:
+            db.execute(text("ALTER TABLE employees ADD COLUMN employee_type VARCHAR(100) DEFAULT 'Company Employee'"))
+            db.commit()
+            changed = True
+        # Safely default missing/empty values once when initializing schema guard
+        null_count = db.execute(
+            text("SELECT COUNT(*) FROM employees WHERE employee_type IS NULL OR TRIM(employee_type) = ''")
+        ).scalar() or 0
+        if null_count > 0:
+            db.execute(
+                text("UPDATE employees SET employee_type = 'Company Employee' WHERE employee_type IS NULL OR TRIM(employee_type) = ''")
+            )
+            db.commit()
+        if changed:
+            invalidate_schema_cache(bind, "employees")
+        mark_guard_done(db, "employee_columns_v2")
     except Exception:
         try:
             db.rollback()
@@ -304,6 +369,7 @@ def create_employee(
 
     payload = emp.model_dump()
     payload["wage_type"] = normalize_wage_type(emp.wage_type)
+    payload["employee_type"] = normalize_employee_type(getattr(emp, "employee_type", None))
     payload["daily_working_hours"] = float(raw_dh)
     payload["calculated_permission_rate"] = auto_rate
 
@@ -337,6 +403,7 @@ def create_employee(
         organisation_id=getattr(current_user, "organization_id", None),
         after_state={
             "name": db_emp.name,
+            "employee_type": db_emp.employee_type,
             "wage_type": db_emp.wage_type,
             "wage_rate": db_emp.wage_rate,
             "daily_working_hours": db_emp.daily_working_hours,
@@ -361,6 +428,8 @@ def _apply_live_conversion_rate(db: Session, reg_db: Session, company_id: int, r
     for e in rows:
         if e.is_active is None:
             e.is_active = True
+        if getattr(e, "employee_type", None) is None or str(getattr(e, "employee_type", "")).strip() == "":
+            e.employee_type = "Company Employee"
         db.expunge(e)
         eff_dh = resolve_employee_daily_hours(e, settings)
         auto_rate, _ = compute_auto_conversion_rate(
@@ -381,6 +450,9 @@ def _apply_live_conversion_rate(db: Session, reg_db: Session, company_id: int, r
 @router.get("/employees", response_model=list[schemas.Employee])
 def get_employees(
     active_only: Optional[bool] = Query(None),
+    employee_type: Optional[str] = Query(None),
+    wage_type: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(require_permission("hr.employees", "view")),
     db: Session = Depends(get_tenant_db),
@@ -392,6 +464,29 @@ def get_employees(
         q = q.filter(or_(models.Employee.is_active == True, models.Employee.is_active.is_(None)))
     elif active_only is False:
         q = q.filter(models.Employee.is_active == False)
+    if employee_type and employee_type.strip().lower() not in ("all", ""):
+        norm_et = normalize_employee_type(employee_type)
+        if norm_et == "Company Employee":
+            q = q.filter(
+                or_(
+                    models.Employee.employee_type == "Company Employee",
+                    models.Employee.employee_type.is_(None),
+                    models.Employee.employee_type == "",
+                )
+            )
+        else:
+            q = q.filter(models.Employee.employee_type == norm_et)
+    if wage_type and wage_type.strip().lower() not in ("all", ""):
+        q = q.filter(models.Employee.wage_type == normalize_wage_type(wage_type))
+    if search and search.strip():
+        pat = f"%{search.strip()}%"
+        q = q.filter(
+            or_(
+                models.Employee.name.ilike(pat),
+                models.Employee.designation.ilike(pat),
+                models.Employee.phone.ilike(pat),
+            )
+        )
     rows = q.all()
     _apply_live_conversion_rate(db, reg_db, company_id, rows)
     return rows
@@ -902,6 +997,7 @@ def get_employee_full_report(
             "name": emp.name,
             "designation": emp.designation,
             "phone": emp.phone,
+            "employee_type": normalize_employee_type(getattr(emp, "employee_type", None)),
             "wage_type": emp.wage_type,
             "wage_rate": round(float(emp.wage_rate or 0.0), 2),
             "daily_working_hours": round(float(emp.daily_working_hours if emp.daily_working_hours is not None else 8.0), 2),
@@ -970,6 +1066,8 @@ def update_employee(
         raise HTTPException(status_code=404, detail="Employee not found")
 
     update_data = emp_update.model_dump(exclude_unset=True)
+    if "employee_type" in update_data:
+        update_data["employee_type"] = normalize_employee_type(update_data["employee_type"])
     if "wage_type" in update_data:
         if not update_data["wage_type"] or update_data["wage_type"].strip() == "":
             raise HTTPException(status_code=400, detail="Wage Type is required")
@@ -1005,6 +1103,7 @@ def update_employee(
     settings = load_hr_schedule_settings(db, company_id)
 
     before_state = {
+        "employee_type": normalize_employee_type(getattr(emp, "employee_type", None)),
         "wage_type": emp.wage_type,
         "wage_rate": emp.wage_rate,
         "daily_working_hours": emp.daily_working_hours,
@@ -1060,6 +1159,7 @@ def update_employee(
     emp.permission_rate = pr_val
 
     after_state = {
+        "employee_type": normalize_employee_type(getattr(emp, "employee_type", None)),
         "wage_type": emp.wage_type,
         "wage_rate": emp.wage_rate,
         "daily_working_hours": emp.daily_working_hours,
@@ -1200,14 +1300,53 @@ def _get_holiday_dates_for_company(
 
 @router.get("/attendance", response_model=list[schemas.Attendance])
 def get_attendance(
-    date_str: str = None,
+    date_str: Optional[str] = None,
+    employee_type: Optional[str] = Query(None),
+    wage_type: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    limit: Optional[int] = Query(None, ge=1, le=5000),
+    offset: int = Query(0, ge=0),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(require_permission("hr.attendance", "view")),
     db: Session = Depends(get_tenant_db),
 ):
-    query = db.query(models.Attendance).filter(
-        or_(models.Attendance.company_id == company_id, models.Attendance.company_id.is_(None))
+    _ensure_employee_active_column(db)
+    query = (
+        db.query(models.Attendance)
+        .options(joinedload(models.Attendance.employee))
+        .filter(
+            or_(models.Attendance.company_id == company_id, models.Attendance.company_id.is_(None))
+        )
     )
+    if (
+        (employee_type and employee_type.strip().lower() not in ("all", ""))
+        or (wage_type and wage_type.strip().lower() not in ("all", ""))
+        or (search and search.strip())
+    ):
+        query = query.join(models.Attendance.employee)
+        if employee_type and employee_type.strip().lower() not in ("all", ""):
+            norm_et = normalize_employee_type(employee_type)
+            if norm_et == "Company Employee":
+                query = query.filter(
+                    or_(
+                        models.Employee.employee_type == "Company Employee",
+                        models.Employee.employee_type.is_(None),
+                        models.Employee.employee_type == "",
+                    )
+                )
+            else:
+                query = query.filter(models.Employee.employee_type == norm_et)
+        if wage_type and wage_type.strip().lower() not in ("all", ""):
+            query = query.filter(models.Employee.wage_type == normalize_wage_type(wage_type))
+        if search and search.strip():
+            pat = f"%{search.strip()}%"
+            query = query.filter(
+                or_(
+                    models.Employee.name.ilike(pat),
+                    models.Employee.designation.ilike(pat),
+                    models.Employee.phone.ilike(pat),
+                )
+            )
     if date_str:
         clean = date_str.strip()
         try:
@@ -1224,7 +1363,16 @@ def get_attendance(
                 query = query.filter(models.Attendance.date >= target_date, models.Attendance.date < next_day)
         except Exception:
             pass
-    return query.all()
+    if offset > 0:
+        query = query.offset(offset)
+    if limit is not None:
+        query = query.limit(limit)
+    rows = query.all()
+    for row in rows:
+        emp = getattr(row, "employee", None)
+        if emp is not None and not (getattr(emp, "employee_type", None) or "").strip():
+            emp.employee_type = "Company Employee"
+    return rows
 
 
 @router.get("/attendance/daily-summary")
@@ -1537,27 +1685,37 @@ def _compute_standard_hourly_rate(
 
 def _ensure_payroll_payment_columns(db: Session):
     """Non-destructively ensures payment_account_id, payment_account, and remarks exist on HR/ledger tables."""
+    if is_guard_done(db, "payroll_payment_columns"):
+        return
     try:
         insp = inspect(db.bind)
         tables = set(insp.get_table_names())
         if "payrolls" not in tables:
             return
-        cols = {c["name"] for c in insp.get_columns("payrolls")}
+        cols = get_columns_cached(db, "payrolls")
+        changed = False
         if "payment_account_id" not in cols:
             db.execute(text("ALTER TABLE payrolls ADD COLUMN payment_account_id INTEGER"))
             db.commit()
+            changed = True
         if "payment_account" not in cols:
             db.execute(text("ALTER TABLE payrolls ADD COLUMN payment_account VARCHAR(255)"))
             db.commit()
+            changed = True
         if "payment_date" not in cols:
             db.execute(text("ALTER TABLE payrolls ADD COLUMN payment_date VARCHAR(255)"))
             db.commit()
+            changed = True
         for tbl_name in ("payrolls", "wage_records", "transactions", "job_types", "job_work_entries"):
             if tbl_name in tables:
-                tcols = {c["name"] for c in insp.get_columns(tbl_name)}
+                tcols = get_columns_cached(db, tbl_name)
                 if "remarks" not in tcols:
                     db.execute(text(f"ALTER TABLE {tbl_name} ADD COLUMN remarks TEXT"))
                     db.commit()
+                    changed = True
+        if changed:
+            invalidate_schema_cache(db.bind)
+        mark_guard_done(db, "payroll_payment_columns")
     except Exception:
         db.rollback()
 
@@ -2109,9 +2267,38 @@ def delete_payroll(
     return {"status": "deleted", "id": payroll_id}
 
 @router.get("/payroll", response_model=list[schemas.Payroll])
-def get_payrolls(company_id: int = Depends(auth.get_current_company_id), current_user: models.User = Depends(require_permission("hr", "read")), db: Session = Depends(get_tenant_db)):
+def get_payrolls(
+    employee_type: Optional[str] = Query(None),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("hr", "read")),
+    db: Session = Depends(get_tenant_db),
+):
+    _ensure_employee_active_column(db)
     _ensure_payroll_payment_columns(db)
-    return db.query(models.Payroll).filter(models.Payroll.company_id == company_id).order_by(models.Payroll.create_date.desc(), models.Payroll.id.desc()).all()
+    q = (
+        db.query(models.Payroll)
+        .options(joinedload(models.Payroll.employee))
+        .filter(models.Payroll.company_id == company_id)
+    )
+    if employee_type and employee_type.strip().lower() not in ("all", ""):
+        norm_et = normalize_employee_type(employee_type)
+        q = q.join(models.Payroll.employee)
+        if norm_et == "Company Employee":
+            q = q.filter(
+                or_(
+                    models.Employee.employee_type == "Company Employee",
+                    models.Employee.employee_type.is_(None),
+                    models.Employee.employee_type == "",
+                )
+            )
+        else:
+            q = q.filter(models.Employee.employee_type == norm_et)
+    rows = q.order_by(models.Payroll.create_date.desc(), models.Payroll.id.desc()).all()
+    for r in rows:
+        emp = getattr(r, "employee", None)
+        if emp is not None and not (getattr(emp, "employee_type", None) or "").strip():
+            emp.employee_type = "Company Employee"
+    return rows
 
 @router.get("/payroll/{payroll_id}", response_model=schemas.Payroll)
 def get_payroll(payroll_id: int, company_id: int = Depends(auth.get_current_company_id), current_user: models.User = Depends(require_permission("hr", "read")), db: Session = Depends(get_tenant_db)):

@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../services/format_service.dart';
 import '../services/sync_service.dart';
+import '../utils/employee_type_helper.dart';
 import '../widgets/remark_display.dart';
 
 class EmployeeReportTab extends StatefulWidget {
@@ -205,7 +206,7 @@ class _EmployeeReportTabState extends State<EmployeeReportTab> {
                         style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold),
                       ),
                       pw.Text(
-                        '${emp['name'] ?? ''} (${emp['designation'] ?? 'Staff'}) • ${emp['wage_type'] ?? ''}',
+                        '${emp['name'] ?? ''} (${emp['designation'] ?? 'Staff'}) • ${EmployeeTypeHelper.normalize(emp['employee_type'])} • ${emp['wage_type'] ?? ''}',
                         style: const pw.TextStyle(fontSize: 11),
                       ),
                     ],
@@ -467,6 +468,8 @@ class _EmployeeReportTabState extends State<EmployeeReportTab> {
 
   @override
   Widget build(BuildContext context) {
+    final reportEmp = (_report?['employee'] as Map?) ?? widget.employee;
+    final empTypeLabel = EmployeeTypeHelper.normalize(reportEmp['employee_type']);
     final sum = Map<String, dynamic>.from((_report?['summary'] as Map?) ?? {});
     final attendances = _listOfMaps('attendances');
     final salaryWages = _listOfMaps('salary_wages');
@@ -493,6 +496,34 @@ class _EmployeeReportTabState extends State<EmployeeReportTab> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${reportEmp['name'] ?? ''}${(reportEmp['designation'] ?? '').toString().trim().isNotEmpty ? ' • ${reportEmp['designation']}' : ''}',
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: EmployeeTypeHelper.badgeColor(empTypeLabel, isDark: Theme.of(context).brightness == Brightness.dark),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      empTypeLabel,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: EmployeeTypeHelper.textColor(empTypeLabel, isDark: Theme.of(context).brightness == Brightness.dark),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(

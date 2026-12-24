@@ -20,6 +20,7 @@ import '../widgets/contextual_lookup_dropdown.dart';
 import '../widgets/payment_splits_editor.dart';
 import '../widgets/request_edit_delete_dialog.dart';
 import '../widgets/remark_display.dart';
+import '../utils/employee_type_helper.dart';
 import 'financial_period_ledger_screen.dart';
 
 class DailyLedgerScreen extends StatefulWidget {
@@ -272,20 +273,24 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
     setState(() => _isLoading = true);
     try {
       final api = Provider.of<ApiService>(context, listen: false);
-      _paymentAccounts = await api.getAppConfigurations(category: 'Payment Account');
-      _accountsWithBalances = await _txnService.getAccountsWithBalances();
-      
-      final emps = await api.getEmployees();
+      final initResults = await Future.wait<dynamic>([
+        api.getAppConfigurations(category: 'Payment Account'),
+        _txnService.getAccountsWithBalances(),
+        api.getEmployees(),
+        api.getFinancialPeriods().catchError((_) => <dynamic>[]),
+      ]);
+      _paymentAccounts = List<Map<String, dynamic>>.from(initResults[0] as List);
+      _accountsWithBalances = List<Map<String, dynamic>>.from(initResults[1] as List);
+
+      final emps = initResults[2] as List<dynamic>;
       final newEmpNames = <String, String>{};
       for (var emp in emps) {
         newEmpNames[emp['id'].toString()] = emp['name'].toString();
       }
 
-      List<Map<String, dynamic>> periods = [];
-      try {
-        final rawPeriods = await api.getFinancialPeriods();
-        periods = rawPeriods.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
-      } catch (_) {}
+      final rawPeriods = initResults[3] as List<dynamic>;
+      final List<Map<String, dynamic>> periods =
+          rawPeriods.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
 
       int? effPeriodId = _selectedPeriodId;
       if (effPeriodId == null && !_userClearedPeriod && periods.isNotEmpty) {
@@ -3317,40 +3322,40 @@ class _TransactionDialogState extends State<TransactionDialog> {
 
   Future<void> _loadRelations() async {
     try {
-      final emps = await _apiService.getEmployees();
-      final vends = await _apiService.getVendors();
-      final clnts = await _apiService.getClients();
-      List<dynamic> others = [];
-      try {
-        others = await _apiService.getOtherParties();
-      } catch (_) {}
-      final vehs = await _apiService.getVehicles();
-      final asts = await _apiService.getFactoryAssets();
-      final prods = await _apiService.getProducts();
-      List<String> genExp = [];
-      List<String> genInc = [];
-      try {
-        final expCfg = await _apiService.getAppConfigurations(
-          category: 'General Expense Category',
-          status: 'Active',
-        );
-        genExp = expCfg
-            .map((e) => (e['name'] ?? '').toString().trim())
-            .where((n) => n.isNotEmpty)
-            .toSet()
-            .toList();
-      } catch (_) {}
-      try {
-        final incCfg = await _apiService.getAppConfigurations(
-          category: 'General Income Category',
-          status: 'Active',
-        );
-        genInc = incCfg
-            .map((e) => (e['name'] ?? '').toString().trim())
-            .where((n) => n.isNotEmpty)
-            .toSet()
-            .toList();
-      } catch (_) {}
+      final results = await Future.wait<dynamic>([
+        _apiService.getEmployees().catchError((_) => <dynamic>[]),
+        _apiService.getVendors().catchError((_) => <dynamic>[]),
+        _apiService.getClients().catchError((_) => <dynamic>[]),
+        _apiService.getOtherParties().catchError((_) => <Map<String, dynamic>>[]),
+        _apiService.getVehicles().catchError((_) => <dynamic>[]),
+        _apiService.getFactoryAssets().catchError((_) => <dynamic>[]),
+        _apiService.getProducts().catchError((_) => <dynamic>[]),
+        _apiService
+            .getAppConfigurations(category: 'General Expense Category', status: 'Active')
+            .catchError((_) => <Map<String, dynamic>>[]),
+        _apiService
+            .getAppConfigurations(category: 'General Income Category', status: 'Active')
+            .catchError((_) => <Map<String, dynamic>>[]),
+      ]);
+      final emps = results[0] as List<dynamic>;
+      final vends = results[1] as List<dynamic>;
+      final clnts = results[2] as List<dynamic>;
+      final others = results[3] as List<dynamic>;
+      final vehs = results[4] as List<dynamic>;
+      final asts = results[5] as List<dynamic>;
+      final prods = results[6] as List<dynamic>;
+      final expCfg = results[7] as List<dynamic>;
+      final incCfg = results[8] as List<dynamic>;
+      final genExp = expCfg
+          .map((e) => (e['name'] ?? '').toString().trim())
+          .where((n) => n.isNotEmpty)
+          .toSet()
+          .toList();
+      final genInc = incCfg
+          .map((e) => (e['name'] ?? '').toString().trim())
+          .where((n) => n.isNotEmpty)
+          .toSet()
+          .toList();
       if (mounted) {
         setState(() {
           _employees = emps;
@@ -3849,13 +3854,28 @@ class _TransactionDialogState extends State<TransactionDialog> {
                             : (_partyType == 'client' ? _clients : _otherParties));
                     final items = rawList
                         .whereType<Map>()
-                        .map((e) => {
-                              'id': int.tryParse(e['id']?.toString() ?? ''),
-                              'label': (_partyType == 'client'
-                                      ? (e['company_name'] ?? e['name'] ?? 'Client #${e['id']}')
-                                      : (e['name'] ?? 'Party #${e['id']}'))
-                                  .toString(),
-                            })
+                        .where((e) {
+                          final id = int.tryParse(e['id']?.toString() ?? '');
+                          if (id != null && id == _partyId) return true;
+                          if (_partyType == 'employee' || _partyType == 'other_party') {
+                            final act = e['is_active'];
+                            return act == null || act == true || act == 1 || act.toString().toLowerCase() == 'true';
+                          }
+                          return true;
+                        })
+                        .map((e) {
+                          final id = int.tryParse(e['id']?.toString() ?? '');
+                          String lbl;
+                          if (_partyType == 'client') {
+                            lbl = (e['company_name'] ?? e['name'] ?? 'Client #${e['id']}').toString();
+                          } else if (_partyType == 'employee') {
+                            final et = EmployeeTypeHelper.normalize(e['employee_type']);
+                            lbl = '${e['name'] ?? 'Employee #${e['id']}'} ($et)';
+                          } else {
+                            lbl = (e['name'] ?? 'Party #${e['id']}').toString();
+                          }
+                          return {'id': id, 'label': lbl};
+                        })
                         .where((e) => e['id'] != null)
                         .toList();
                     return DropdownButtonFormField<int?>(
