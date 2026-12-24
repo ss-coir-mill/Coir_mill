@@ -47,46 +47,52 @@ void main() {
     );
   }
 
-  testWidgets('Category selection filters employees by ALL, Monthly, Daily, Hourly', (WidgetTester tester) async {
+  testWidgets('Category & Employee Type dropdowns filter employees by ALL, Monthly, Daily, Hourly', (WidgetTester tester) async {
     await tester.pumpWidget(buildTestApp([
-      {'id': 1, 'name': 'Ramesh', 'designation': 'Manager', 'phone': '111', 'wage_type': 'Monthly', 'wage_rate': 25000},
-      {'id': 2, 'name': 'Suresh', 'designation': 'Operator', 'phone': '222', 'wage_type': 'Daily', 'wage_rate': 600},
+      {'id': 1, 'name': 'Ramesh', 'designation': 'Manager', 'phone': '111', 'wage_type': 'Monthly', 'wage_rate': 25000, 'employee_type': 'Company Employee'},
+      {'id': 2, 'name': 'Suresh', 'designation': 'Operator', 'phone': '222', 'wage_type': 'Daily', 'wage_rate': 600, 'employee_type': 'Company Employee'},
       {'id': 3, 'name': 'Ganesh', 'designation': 'Helper', 'phone': '333', 'wage_type': '', 'wage_rate': 500},
-      {'id': 4, 'name': 'Mahesh', 'designation': 'Loader', 'phone': '444', 'wage_type': 'Hourly', 'wage_rate': 90},
+      {'id': 4, 'name': 'Mahesh', 'designation': 'Loader', 'phone': '444', 'wage_type': 'Hourly', 'wage_rate': 90, 'employee_type': 'Company Employee'},
     ]));
     await tester.pumpAndSettle();
 
-    expect(find.text('ALL (4)'), findsOneWidget);
-    expect(find.text('Monthly (1)'), findsOneWidget);
-    expect(find.text('Daily (2)'), findsOneWidget);
-    expect(find.text('Hourly (1)'), findsOneWidget);
+    expect(find.byKey(const Key('emp_category_filter_dropdown')), findsOneWidget);
+    expect(find.byKey(const Key('emp_type_filter_dropdown')), findsOneWidget);
 
     expect(find.text('Ramesh'), findsOneWidget);
     expect(find.text('Suresh'), findsOneWidget);
     expect(find.text('Ganesh'), findsOneWidget);
     expect(find.text('Mahesh'), findsOneWidget);
 
-    await tester.tap(find.text('Monthly (1)'));
+    await tester.tap(find.byKey(const Key('emp_category_filter_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Monthly (1)').last);
     await tester.pumpAndSettle();
     expect(find.text('Ramesh'), findsOneWidget);
     expect(find.text('Suresh'), findsNothing);
     expect(find.text('Ganesh'), findsNothing);
     expect(find.text('Mahesh'), findsNothing);
 
-    await tester.tap(find.text('Daily (2)'));
+    await tester.tap(find.byKey(const Key('emp_category_filter_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Daily (2)').last);
     await tester.pumpAndSettle();
     expect(find.text('Suresh'), findsOneWidget);
     expect(find.text('Ganesh'), findsOneWidget);
     expect(find.text('Ramesh'), findsNothing);
     expect(find.text('Mahesh'), findsNothing);
 
-    await tester.tap(find.text('Hourly (1)'));
+    await tester.tap(find.byKey(const Key('emp_category_filter_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Hourly (1)').last);
     await tester.pumpAndSettle();
     expect(find.text('Mahesh'), findsOneWidget);
     expect(find.text('Ramesh'), findsNothing);
     expect(find.text('Suresh'), findsNothing);
 
-    await tester.tap(find.text('ALL (4)'));
+    await tester.tap(find.byKey(const Key('emp_category_filter_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('ALL (4)').last);
     await tester.pumpAndSettle();
     expect(find.text('Ramesh'), findsOneWidget);
     expect(find.text('Suresh'), findsOneWidget);
@@ -100,7 +106,9 @@ void main() {
     ]));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Hourly (0)'));
+    await tester.tap(find.byKey(const Key('emp_category_filter_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Hourly (0)').last);
     await tester.pumpAndSettle();
 
     expect(find.text('No Hourly employees found.'), findsOneWidget);

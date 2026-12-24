@@ -59,14 +59,8 @@ class _EmployeesTabState extends State<EmployeesTab> {
   bool _canCurrentUserVerify = false;
 
   bool _isTrue(dynamic val) => val == true || val == 1 || val == '1' || val == 'true';
-  bool _isEmployeeActive(dynamic emp) {
-    final v = emp is Map ? emp['is_active'] : null;
-    if (v == null) return true;
-    if (v is bool) return v;
-    if (v is num) return v != 0;
-    final s = v.toString().trim().toLowerCase();
-    return s != 'false' && s != '0' && s != 'inactive';
-  }
+  bool _isEmployeeActive(dynamic emp) => EmployeeTypeHelper.isActive(emp);
+
   List<dynamic> _employees = [];
   bool _isLoading = true;
   String _selectedCategory = 'ALL';
@@ -75,71 +69,22 @@ class _EmployeesTabState extends State<EmployeesTab> {
   final TextEditingController _searchCtrl = TextEditingController();
   VoidCallback? _syncListener;
 
-  String _normalizeWageType(dynamic raw) {
-    final s = raw?.toString().trim() ?? '';
-    return s.isEmpty ? 'Daily' : s;
-  }
+  String _normalizeWageType(dynamic raw) => EmployeeTypeHelper.normalizeCategory(raw);
 
-  List<String> _getEmployeeTypeOptions() {
-    const base = ['ALL', ...EmployeeTypeHelper.options];
-    final seen = base.map((e) => e.toLowerCase()).toSet();
-    final result = List<String>.from(base);
-    for (final emp in _employees) {
-      final t = EmployeeTypeHelper.normalize(emp['employee_type']);
-      if (!seen.contains(t.toLowerCase())) {
-        seen.add(t.toLowerCase());
-        result.add(t);
-      }
-    }
-    return result;
+  List<String> _getEmployeeTypeOptions() => EmployeeTypeHelper.employeeTypeOptions(_employees);
+
+  List<String> _getCategoryOptions(ApiService api) {
+    final configured = api.getConfigList('Wage Type', EmployeeTypeHelper.defaultCategories);
+    return EmployeeTypeHelper.categoryOptions(_employees, configured: configured);
   }
 
   bool _matchesEmployeeFilters(dynamic emp, {required String activeCategory, required String activeEmpType}) {
-    if (emp is! Map) return false;
-    if (activeCategory != 'ALL' &&
-        _normalizeWageType(emp['wage_type']).toLowerCase() != activeCategory.toLowerCase()) {
-      return false;
-    }
-    final empType = EmployeeTypeHelper.normalize(emp['employee_type']);
-    if (activeEmpType != 'ALL' && empType.toLowerCase() != activeEmpType.toLowerCase()) {
-      return false;
-    }
-    final q = _searchQuery.trim().toLowerCase();
-    if (q.isNotEmpty) {
-      final name = (emp['name'] ?? '').toString().toLowerCase();
-      final desig = (emp['designation'] ?? '').toString().toLowerCase();
-      final phone = (emp['phone'] ?? '').toString().toLowerCase();
-      final wt = _normalizeWageType(emp['wage_type']).toLowerCase();
-      if (!name.contains(q) &&
-          !desig.contains(q) &&
-          !phone.contains(q) &&
-          !empType.toLowerCase().contains(q) &&
-          !wt.contains(q)) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  List<String> _getCategoryOptions(ApiService api) {
-    const base = ['ALL', 'Monthly', 'Weekly', 'Daily', 'Hourly'];
-    final seen = base.map((e) => e.toLowerCase()).toSet();
-    final result = List<String>.from(base);
-    for (final wt in api.getConfigList('Wage Type', const ['Monthly', 'Weekly', 'Daily', 'Hourly'])) {
-      final t = wt.trim();
-      if (t.isNotEmpty && !seen.contains(t.toLowerCase())) {
-        seen.add(t.toLowerCase());
-        result.add(t);
-      }
-    }
-    for (final emp in _employees) {
-      final t = _normalizeWageType(emp['wage_type']);
-      if (!seen.contains(t.toLowerCase())) {
-        seen.add(t.toLowerCase());
-        result.add(t);
-      }
-    }
-    return result;
+    return EmployeeTypeHelper.matchesFilters(
+      emp,
+      selectedCategory: activeCategory,
+      selectedEmployeeType: activeEmpType,
+      searchQuery: _searchQuery,
+    );
   }
 
   Future<void> _rejectSingleEmployee(dynamic empId) async {
@@ -902,13 +847,14 @@ class _EmployeesTabState extends State<EmployeesTab> {
         ? empTypes.firstWhere((t) => t.toLowerCase() == _selectedEmployeeType.toLowerCase())
         : 'ALL';
     final allActiveEmployees = _employees.where(_isEmployeeActive).toList();
-    final filteredActive = allActiveEmployees
-        .where((emp) => _matchesEmployeeFilters(emp, activeCategory: activeCategory, activeEmpType: activeEmpType))
-        .toList();
-    final filteredInactive = _employees
-        .where((emp) => !_isEmployeeActive(emp))
-        .where((emp) => _matchesEmployeeFilters(emp, activeCategory: activeCategory, activeEmpType: activeEmpType))
-        .toList();
+    final partitioned = EmployeeTypeHelper.partitionAndGroup(
+      _employees,
+      selectedCategory: activeCategory,
+      selectedEmployeeType: activeEmpType,
+      searchQuery: _searchQuery,
+    );
+    final hasSearch = _searchQuery.trim().isNotEmpty;
+    final hasSpecificNonCompanyFilter = activeEmpType != 'ALL' && activeEmpType != EmployeeTypeHelper.companyEmployee;
 
     Widget buildEmployeeCard(dynamic emp, {bool isInactiveCard = false}) {
       final wageType = _normalizeWageType(emp['wage_type']);
@@ -1143,124 +1089,65 @@ class _EmployeesTabState extends State<EmployeesTab> {
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(10, 2, 10, 4),
+                padding: const EdgeInsets.fromLTRB(10, 2, 10, 6),
                 child: Row(
                   children: [
-                    const Text(
-                      'Category:',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w600,
-                        fontSize: 13,
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        key: const Key('emp_category_filter_dropdown'),
+                        value: activeCategory,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Employee Category',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                          contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        ),
+                        items: categories.map((cat) {
+                          final count = allActiveEmployees
+                              .where((e) => _matchesEmployeeFilters(e, activeCategory: cat, activeEmpType: activeEmpType))
+                              .length;
+                          return DropdownMenuItem<String>(
+                            value: cat,
+                            child: Text('$cat ($count)', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
+                          );
+                        }).toList(),
+                        onChanged: (v) {
+                          if (v != null) setState(() => _selectedCategory = v);
+                        },
                       ),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: categories.map((cat) {
-                          final isSelected = cat == activeCategory;
-                          final count = cat == 'ALL'
-                              ? allActiveEmployees
-                                  .where((e) => _matchesEmployeeFilters(e, activeCategory: 'ALL', activeEmpType: activeEmpType))
-                                  .length
-                              : allActiveEmployees
-                                  .where((e) => _matchesEmployeeFilters(e, activeCategory: cat, activeEmpType: activeEmpType))
-                                  .length;
-                          return ChoiceChip(
-                            label: Text('$cat ($count)'),
-                            selected: isSelected,
-                            visualDensity: VisualDensity.compact,
-                            selectedColor: Theme.of(context).primaryColor.withValues(alpha: 0.16),
-                            labelStyle: TextStyle(
-                              fontSize: 12,
-                              fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                              color: isSelected
-                                  ? Theme.of(context).primaryColor
-                                  : null,
-                            ),
-                            onSelected: (_) {
-                              setState(() => _selectedCategory = cat);
-                            },
+                      child: DropdownButtonFormField<String>(
+                        key: const Key('emp_type_filter_dropdown'),
+                        value: activeEmpType,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Employee Type',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                          contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        ),
+                        items: empTypes.map((et) {
+                          final count = allActiveEmployees
+                              .where((e) => _matchesEmployeeFilters(e, activeCategory: activeCategory, activeEmpType: et))
+                              .length;
+                          return DropdownMenuItem<String>(
+                            value: et,
+                            child: Text('$et ($count)', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
                           );
                         }).toList(),
+                        onChanged: (v) {
+                          if (v != null) setState(() => _selectedEmployeeType = v);
+                        },
                       ),
                     ),
                   ],
                 ),
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(10, 2, 10, 6),
-                child: Card(
-                  margin: EdgeInsets.zero,
-                  elevation: 0,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    side: BorderSide(color: Theme.of(context).dividerColor.withValues(alpha: 0.5)),
-                  ),
-                  child: ExpansionTile(
-                    key: const Key('emp_type_filter_section'),
-                    initiallyExpanded: activeEmpType != 'ALL',
-                    tilePadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
-                    childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-                    dense: true,
-                    leading: Icon(Icons.badge_outlined, size: 18, color: Theme.of(context).primaryColor),
-                    title: Row(
-                      children: [
-                        const Text(
-                          'Employee Type',
-                          style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                        ),
-                        if (activeEmpType != 'ALL') ...[
-                          const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
-                            decoration: BoxDecoration(
-                              color: Theme.of(context).primaryColor.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Text(
-                              activeEmpType,
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
-                                color: Theme.of(context).primaryColor,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                    children: [
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: empTypes.map((et) {
-                            final isSel = et == activeEmpType;
-                            final count = allActiveEmployees
-                                .where((e) => _matchesEmployeeFilters(e, activeCategory: activeCategory, activeEmpType: et))
-                                .length;
-                            return ChoiceChip(
-                              label: Text('$et ($count)'),
-                              selected: isSel,
-                              visualDensity: VisualDensity.compact,
-                              labelStyle: TextStyle(
-                                fontSize: 12,
-                                fontWeight: isSel ? FontWeight.bold : FontWeight.w500,
-                              ),
-                              onSelected: (_) => setState(() => _selectedEmployeeType = et),
-                            );
-                          }).toList(),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
               Expanded(
-                child: (filteredActive.isEmpty && filteredInactive.isEmpty)
+                child: partitioned.isAllEmpty
                     ? Center(
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
@@ -1268,7 +1155,9 @@ class _EmployeesTabState extends State<EmployeesTab> {
                             Text(
                               _employees.isEmpty
                                   ? 'No employees found. Add one above.'
-                                  : 'No active $activeCategory employees found.',
+                                  : (activeCategory != 'ALL'
+                                      ? 'No $activeCategory employees found.'
+                                      : 'No matching employees found.'),
                             ),
                             if (_employees.isNotEmpty &&
                                 (activeCategory != 'ALL' || activeEmpType != 'ALL' || _searchQuery.trim().isNotEmpty)) ...[
@@ -1282,7 +1171,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
                                     _searchQuery = '';
                                   });
                                 },
-                                child: const Text('Reset Filters'),
+                                child: const Text('Show ALL'),
                               ),
                             ],
                           ],
@@ -1291,52 +1180,114 @@ class _EmployeesTabState extends State<EmployeesTab> {
                     : ListView(
                         padding: const EdgeInsets.only(bottom: 16),
                         children: [
-                          if (filteredActive.isEmpty)
+                          if (partitioned.companyActive.isNotEmpty) ...[
                             Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 16),
-                              child: Center(
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      activeCategory == 'ALL'
-                                          ? 'No active employees.'
-                                          : 'No active $activeCategory employees.',
-                                      style: const TextStyle(color: Colors.grey),
+                              padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
+                              child: Row(
+                                children: [
+                                  Icon(Icons.business_center_outlined, size: 16, color: Theme.of(context).primaryColor),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    'Company Employees (${partitioned.companyActive.length})',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 13.5,
+                                      color: Theme.of(context).primaryColor,
                                     ),
-                                    if (activeCategory != 'ALL') ...[
-                                      const SizedBox(height: 6),
-                                      TextButton(
-                                        onPressed: () => setState(() => _selectedCategory = 'ALL'),
-                                        child: const Text('Show ALL'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            ...partitioned.companyActive.map((emp) => buildEmployeeCard(emp)),
+                          ] else if (activeEmpType == 'ALL' || activeEmpType == EmployeeTypeHelper.companyEmployee) ...[
+                            if (partitioned.otherActiveGroups.isEmpty && partitioned.inactive.isEmpty)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 16),
+                                child: Center(
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        activeCategory == 'ALL'
+                                            ? 'No active Company Employees.'
+                                            : 'No $activeCategory Company Employees.',
+                                        style: const TextStyle(color: Colors.grey),
                                       ),
+                                      if (activeCategory != 'ALL') ...[
+                                        const SizedBox(height: 6),
+                                        TextButton(
+                                          onPressed: () => setState(() => _selectedCategory = 'ALL'),
+                                          child: const Text('Show ALL'),
+                                        ),
+                                      ],
                                     ],
+                                  ),
+                                ),
+                              ),
+                          ],
+                          for (final grp in partitioned.otherActiveGroups)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(10, 6, 10, 2),
+                              child: Card(
+                                elevation: 1,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                  side: BorderSide(
+                                    color: EmployeeTypeHelper.textColor(
+                                      grp.employeeType,
+                                      isDark: Theme.of(context).brightness == Brightness.dark,
+                                    ).withValues(alpha: 0.35),
+                                  ),
+                                ),
+                                child: ExpansionTile(
+                                  key: Key('emp_group_${grp.groupKey}_${hasSearch || hasSpecificNonCompanyFilter}'),
+                                  initiallyExpanded: hasSearch || hasSpecificNonCompanyFilter,
+                                  leading: Icon(
+                                    Icons.groups_2_outlined,
+                                    color: EmployeeTypeHelper.textColor(
+                                      grp.employeeType,
+                                      isDark: Theme.of(context).brightness == Brightness.dark,
+                                    ),
+                                  ),
+                                  title: Text(
+                                    grp.title,
+                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
+                                  ),
+                                  subtitle: Text(
+                                    EmployeeTypeHelper.subtitleHint(grp.employeeType),
+                                    style: const TextStyle(fontSize: 11),
+                                  ),
+                                  children: [
+                                    ...grp.employees.map((emp) => buildEmployeeCard(emp)),
+                                    const SizedBox(height: 6),
                                   ],
                                 ),
                               ),
-                            )
-                          else
-                            ...filteredActive.map((emp) => buildEmployeeCard(emp)),
-                          if (filteredInactive.isNotEmpty)
+                            ),
+                          if (partitioned.inactive.isNotEmpty)
                             Padding(
                               padding: const EdgeInsets.fromLTRB(10, 10, 10, 6),
                               child: Card(
                                 elevation: 1,
-                                color: Colors.grey.shade100,
+                                color: Theme.of(context).brightness == Brightness.dark
+                                    ? Colors.grey.shade900
+                                    : Colors.grey.shade100,
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(10),
-                                  side: BorderSide(color: Colors.grey.shade300),
+                                  side: BorderSide(color: Colors.grey.shade400),
                                 ),
                                 child: ExpansionTile(
-                                  key: const Key('inactive_employees_section'),
-                                  initiallyExpanded: false,
+                                  key: Key('inactive_employees_section_$hasSearch'),
+                                  initiallyExpanded: hasSearch,
                                   leading: Icon(Icons.person_off_outlined, color: Colors.grey.shade700),
                                   title: Text(
-                                    'Inactive Employees (${filteredInactive.length})',
+                                    'Inactive Employees (${partitioned.inactive.length})',
                                     style: TextStyle(
                                       fontWeight: FontWeight.bold,
                                       fontSize: 14,
-                                      color: Colors.grey.shade800,
+                                      color: Theme.of(context).brightness == Brightness.dark
+                                          ? Colors.grey.shade200
+                                          : Colors.grey.shade800,
                                     ),
                                   ),
                                   subtitle: const Text(
@@ -1344,7 +1295,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
                                     style: TextStyle(fontSize: 11.5),
                                   ),
                                   children: [
-                                    ...filteredInactive.map((emp) => buildEmployeeCard(emp, isInactiveCard: true)),
+                                    ...partitioned.inactive.map((emp) => buildEmployeeCard(emp, isInactiveCard: true)),
                                     const SizedBox(height: 6),
                                   ],
                                 ),

@@ -807,7 +807,24 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
               icon: const Icon(Icons.restore, size: 16),
               label: const Text('Roll Back to Previous Version'),
             ),
-          if (!isAndroid && !isWeb && !isSuperAdmin && update.repoReleasesUrl.isNotEmpty)
+          if (!isAndroid && !isWeb && update.preferredDownloadUrl.isNotEmpty)
+            ElevatedButton.icon(
+              key: const Key('windows_client_update_now_btn'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.indigo.shade700,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              onPressed: busy
+                  ? null
+                  : () async {
+                      final ok = await _guardUnsavedWorkBeforeClientUpdate();
+                      if (ok) await _openReleasesFallback();
+                    },
+              icon: const Icon(Icons.download, size: 18),
+              label: Text(isSuperAdmin ? 'Download Client Update' : 'Update Now'),
+            )
+          else if (!isAndroid && !isWeb && !isSuperAdmin && update.repoReleasesUrl.isNotEmpty)
             TextButton(
               onPressed: busy ? null : _openReleasesFallback,
               child: const Text('Open Release Page'),
@@ -823,22 +840,6 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
               onPressed: busy ? null : _startWebReloadUpdate,
               icon: const Icon(Icons.refresh, size: 18),
               label: Text(hasNewerClientVersion ? 'Update Now (Reload)' : 'Reload Latest Web App'),
-            ),
-          if (!isWeb && !isAndroid && !isSuperAdmin && update.preferredDownloadUrl.isNotEmpty)
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.teal.shade700,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-              ),
-              onPressed: busy
-                  ? null
-                  : () async {
-                      final ok = await _guardUnsavedWorkBeforeClientUpdate();
-                      if (ok) await _openReleasesFallback();
-                    },
-              icon: const Icon(Icons.download, size: 18),
-              label: const Text('Update Now'),
             ),
           if (isAndroid)
             ElevatedButton.icon(

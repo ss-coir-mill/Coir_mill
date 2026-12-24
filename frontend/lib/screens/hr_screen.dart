@@ -132,80 +132,22 @@ class _AttendanceTabState extends State<AttendanceTab> {
     return 8.0;
   }
 
-  bool _isActiveEmp(dynamic emp) {
-    if (emp is! Map) return true;
-    final val = emp['is_active'];
-    if (val == null) return true;
-    if (val is bool) return val;
-    if (val is num) return val != 0;
-    final s = val.toString().trim().toLowerCase();
-    return s != 'false' && s != '0' && s != 'inactive';
-  }
-
-  String _normalizeWageType(dynamic raw) {
-    final s = raw?.toString().trim() ?? '';
-    return s.isEmpty ? 'Daily' : s;
-  }
+  bool _isActiveEmp(dynamic emp) => EmployeeTypeHelper.isActive(emp);
 
   List<String> _getAttendanceCategoryOptions(ApiService api) {
-    const base = ['ALL', 'Monthly', 'Weekly', 'Daily', 'Hourly'];
-    final seen = base.map((e) => e.toLowerCase()).toSet();
-    final result = List<String>.from(base);
-    for (final wt in api.getConfigList('Wage Type', const ['Monthly', 'Weekly', 'Daily', 'Hourly'])) {
-      final t = wt.trim();
-      if (t.isNotEmpty && !seen.contains(t.toLowerCase())) {
-        seen.add(t.toLowerCase());
-        result.add(t);
-      }
-    }
-    for (final emp in _employees) {
-      final t = _normalizeWageType(emp['wage_type']);
-      if (!seen.contains(t.toLowerCase())) {
-        seen.add(t.toLowerCase());
-        result.add(t);
-      }
-    }
-    return result;
+    final configured = api.getConfigList('Wage Type', EmployeeTypeHelper.defaultCategories);
+    return EmployeeTypeHelper.categoryOptions(_employees, configured: configured);
   }
 
-  List<String> _getAttendanceEmpTypeOptions() {
-    const base = ['ALL', ...EmployeeTypeHelper.options];
-    final seen = base.map((e) => e.toLowerCase()).toSet();
-    final result = List<String>.from(base);
-    for (final emp in _employees) {
-      final t = EmployeeTypeHelper.normalize(emp['employee_type']);
-      if (!seen.contains(t.toLowerCase())) {
-        seen.add(t.toLowerCase());
-        result.add(t);
-      }
-    }
-    return result;
-  }
+  List<String> _getAttendanceEmpTypeOptions() => EmployeeTypeHelper.employeeTypeOptions(_employees);
 
   bool _matchesAttendanceFilters(dynamic emp, {required String activeCategory, required String activeEmpType}) {
-    if (emp is! Map) return false;
-    final wt = _normalizeWageType(emp['wage_type']);
-    if (activeCategory != 'ALL' && wt.toLowerCase() != activeCategory.toLowerCase()) {
-      return false;
-    }
-    final et = EmployeeTypeHelper.normalize(emp['employee_type']);
-    if (activeEmpType != 'ALL' && et.toLowerCase() != activeEmpType.toLowerCase()) {
-      return false;
-    }
-    final q = _searchQuery.trim().toLowerCase();
-    if (q.isNotEmpty) {
-      final name = (emp['name'] ?? '').toString().toLowerCase();
-      final desig = (emp['designation'] ?? '').toString().toLowerCase();
-      final phone = (emp['phone'] ?? '').toString().toLowerCase();
-      if (!name.contains(q) &&
-          !desig.contains(q) &&
-          !phone.contains(q) &&
-          !et.toLowerCase().contains(q) &&
-          !wt.toLowerCase().contains(q)) {
-        return false;
-      }
-    }
-    return true;
+    return EmployeeTypeHelper.matchesFilters(
+      emp,
+      selectedCategory: activeCategory,
+      selectedEmployeeType: activeEmpType,
+      searchQuery: _searchQuery,
+    );
   }
 
   Future<void> _loadData() async {
@@ -229,10 +171,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
     for (var att in existingAtt) {
       attMap[att['employee_id']] = att;
     }
-    final emps = allEmps.where((e) {
-      final id = (e is Map) ? e['id'] : null;
-      return _isActiveEmp(e) || (id != null && attMap.containsKey(id));
-    }).toList();
+    final emps = List<dynamic>.from(allEmps);
 
     final Map<int, Map<String, dynamic>> newAttendanceData = {};
     final Map<int, TextEditingController> newHoursControllers = {};
@@ -274,6 +213,8 @@ class _AttendanceTabState extends State<AttendanceTab> {
         'hours_worked': hours,
         'notes': existing != null ? (existing['notes'] ?? '') : '',
         'is_closed': existing?['is_closed'] == true,
+        'has_existing': existing != null,
+        'include_in_save': _isActiveEmp(emp) || existing != null,
       };
       newHoursControllers[empId] = TextEditingController(
         text: hours == hours.roundToDouble() ? hours.toInt().toString() : hours.toString(),
@@ -360,7 +301,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
       for (var emp in _employees) {
         final int empId = emp['id'];
         final data = _attendanceData[empId];
-        if (data == null || data['is_closed'] == true) continue;
+        if (data == null || data['is_closed'] == true || data['include_in_save'] != true) continue;
         final String empName = emp['name']?.toString() ?? 'Employee';
         final String st = data['status']?.toString() ?? 'Present';
         final bool unworked = st == 'Absent' || st == 'Holiday / Not Worked';
@@ -390,7 +331,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
       for (var emp in _employees) {
         final int empId = emp['id'];
         final data = _attendanceData[empId];
-        if (data != null) {
+        if (data != null && data['include_in_save'] == true) {
           if (data['is_closed'] == true) {
             skippedLockedCount++;
             continue;
@@ -468,9 +409,295 @@ class _AttendanceTabState extends State<AttendanceTab> {
     final activeEmpType = empTypes.any((t) => t.toLowerCase() == _selectedEmployeeType.toLowerCase())
         ? empTypes.firstWhere((t) => t.toLowerCase() == _selectedEmployeeType.toLowerCase())
         : 'ALL';
-    final filteredEmployees = _employees
-        .where((e) => _matchesAttendanceFilters(e, activeCategory: activeCategory, activeEmpType: activeEmpType))
-        .toList();
+    final allActiveEmployees = _employees.where(_isActiveEmp).toList();
+    final partitioned = EmployeeTypeHelper.partitionAndGroup(
+      _employees,
+      selectedCategory: activeCategory,
+      selectedEmployeeType: activeEmpType,
+      searchQuery: _searchQuery,
+    );
+    final hasSearch = _searchQuery.trim().isNotEmpty;
+    final hasSpecificNonCompanyFilter = activeEmpType != 'ALL' && activeEmpType != EmployeeTypeHelper.companyEmployee;
+
+    Widget buildAttendanceCard(Map<String, dynamic> emp, {bool isInactiveCard = false}) {
+      final String empType = EmployeeTypeHelper.normalize(emp['employee_type']);
+      final bool isDark = Theme.of(context).brightness == Brightness.dark;
+      final int empId = emp['id'];
+      final String wageType = emp['wage_type']?.toString() ?? 'Daily';
+      final double wageRate = (emp['wage_rate'] as num?)?.toDouble() ?? 0.0;
+      final double defDailyHrs = _empDailyHours(emp);
+      final data = _attendanceData[empId] ?? {'status': 'Present', 'hours_worked': defDailyHrs, 'include_in_save': !isInactiveCard};
+      final String st = data['status']?.toString() ?? 'Present';
+      final bool isClosed = data['is_closed'] == true;
+      final bool hasExisting = data['has_existing'] == true;
+      final bool includeInSave = data['include_in_save'] == true;
+      final bool unworked = st == 'Absent' || st == 'Holiday / Not Worked';
+
+      final double actualHrs = unworked
+          ? 0.0
+          : (double.tryParse(_hoursControllers[empId]?.text.trim() ?? '') ?? defDailyHrs);
+      final double permHrs = unworked
+          ? 0.0
+          : (double.tryParse(_permHoursControllers[empId]?.text.trim() ?? '') ?? 0.0);
+
+      final calc = CalculationService.calculateDailyAttendanceCompensation(
+        wageType: wageType,
+        wageRate: wageRate,
+        dailyWorkingHours: defDailyHrs,
+        storedConversionRate: (emp['permission_rate'] as num?)?.toDouble() ?? 0.0,
+        conversionRateMode: emp['permission_rate_mode']?.toString() ?? '',
+        attDate: _selectedDate,
+        status: st,
+        hoursWorked: actualHrs,
+        permissionHours: permHrs,
+        salaryAdjustment: 0.0,
+        isHoliday: _isHolidayDate,
+        workingDaysPerWeek: _workingDaysPerWeek,
+        weeklyOffDaysStr: _weeklyOffDaysStr,
+        paidHolidayPolicy: _paidHolidayPolicy,
+        holidayAdditionalPayMode: _holidayAddPayMode,
+        holidayAdditionalPayValue: _holidayAddPayValue,
+      );
+
+      final List<ButtonSegment<String>> segments = [
+        const ButtonSegment(value: 'Present', label: Text('Present')),
+        const ButtonSegment(value: 'Half Day', label: Text('Half Day')),
+        const ButtonSegment(value: 'Absent', label: Text('Absent')),
+        if (_isHolidayDate)
+          const ButtonSegment(value: 'Holiday / Not Worked', label: Text('Holiday')),
+      ];
+
+      return Card(
+        margin: const EdgeInsets.symmetric(vertical: 6),
+        color: (isInactiveCard && !includeInSave)
+            ? (isDark ? Colors.grey.shade900 : Colors.grey.shade50)
+            : null,
+        child: Padding(
+          padding: const EdgeInsets.all(12.0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(emp['name'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: EmployeeTypeHelper.badgeColor(empType, isDark: isDark),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                EmployeeTypeHelper.shortLabel(empType),
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                  color: EmployeeTypeHelper.textColor(empType, isDark: isDark),
+                                ),
+                              ),
+                            ),
+                            if (isInactiveCard)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: Colors.grey.shade200,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  hasExisting ? 'Inactive (Existing)' : 'Inactive',
+                                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.grey.shade800),
+                                ),
+                              ),
+                            if (isClosed)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: Colors.amber.shade100,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: Colors.amber.shade400),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.lock, size: 12, color: Colors.amber.shade900),
+                                    const SizedBox(width: 3),
+                                    Text('Locked in Payroll', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.amber.shade900)),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
+                        Text(
+                          '${emp['designation'] ?? ''} • $wageType (${FormatService.currencySymbol}${wageRate.toStringAsFixed(0)}) • ${defDailyHrs.toStringAsFixed(1)} hrs/day • Conv: ${FormatService.currencySymbol}${calc['effective_conversion_rate']!.toStringAsFixed(2)}/hr',
+                          style: TextStyle(color: Colors.grey[700], fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: (isInactiveCard && !includeInSave) ? Colors.grey.shade200 : Colors.teal.shade50,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: (isInactiveCard && !includeInSave) ? Colors.grey.shade400 : Colors.teal.shade200),
+                    ),
+                    child: Text(
+                      (isInactiveCard && !includeInSave)
+                          ? 'Excluded (Not Marked)'
+                          : 'Payable: ${FormatService.currencySymbol}${calc['final_payable_salary']!.toStringAsFixed(2)}',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: (isInactiveCard && !includeInSave) ? Colors.grey.shade700 : Colors.teal.shade900,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (isInactiveCard && !hasExisting && !isClosed) ...[
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  key: Key('att_include_inactive_$empId'),
+                  dense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+                  value: includeInSave,
+                  onChanged: (v) {
+                    setState(() {
+                      _attendanceData[empId]!['include_in_save'] = v;
+                    });
+                  },
+                  title: const Text(
+                    'Include in this date attendance entry',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: const Text(
+                    'Disabled by default so inactive employees are not accidentally marked Present.',
+                    style: TextStyle(fontSize: 11),
+                  ),
+                ),
+              ],
+              if (!isInactiveCard || includeInSave) ...[
+                const SizedBox(height: 10),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      const Text('Status: ', style: TextStyle(fontWeight: FontWeight.w500)),
+                      const SizedBox(width: 6),
+                      SegmentedButton<String>(
+                        segments: segments,
+                        selected: {segments.any((s) => s.value == st) ? st : 'Present'},
+                        onSelectionChanged: isClosed ? null : (newSelection) {
+                          final chosen = newSelection.first;
+                          setState(() {
+                            _attendanceData[empId]!['include_in_save'] = true;
+                            _attendanceData[empId]!['status'] = chosen;
+                            if (chosen == 'Absent' || chosen == 'Holiday / Not Worked') {
+                              _hoursControllers[empId]?.text = '0';
+                              _permHoursControllers[empId]?.text = '0';
+                            } else if (chosen == 'Half Day') {
+                              _hoursControllers[empId]?.text = (defDailyHrs * 0.5).toStringAsFixed(1);
+                            } else {
+                              _hoursControllers[empId]?.text = defDailyHrs == defDailyHrs.roundToDouble()
+                                  ? defDailyHrs.toInt().toString()
+                                  : defDailyHrs.toString();
+                            }
+                          });
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (!unworked)
+                      SizedBox(
+                        width: 130,
+                        child: TextField(
+                          controller: _hoursControllers[empId],
+                          readOnly: isClosed,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          onChanged: (_) => setState(() {}),
+                          decoration: const InputDecoration(
+                            labelText: 'Actual Hours',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                            suffixText: 'hrs',
+                          ),
+                        ),
+                      ),
+                    if (!unworked)
+                      SizedBox(
+                        width: 140,
+                        child: TextField(
+                          controller: _permHoursControllers[empId],
+                          readOnly: isClosed || !canEnterPerm,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          onChanged: (_) => setState(() {}),
+                          decoration: const InputDecoration(
+                            labelText: 'Permission Hours',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                            suffixText: 'hrs',
+                          ),
+                        ),
+                      ),
+                    if (!unworked)
+                      SizedBox(
+                        width: 180,
+                        child: TextField(
+                          controller: _permReasonControllers[empId],
+                          readOnly: isClosed || !canEnterPerm,
+                          decoration: const InputDecoration(
+                            labelText: 'Permission Reason',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: isDark ? Colors.grey.shade900 : Colors.grey.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: isDark ? Colors.grey.shade700 : Colors.grey.shade200),
+                  ),
+                  child: Wrap(
+                    spacing: 14,
+                    runSpacing: 4,
+                    children: [
+                      Text('Calc Daily: ${FormatService.currencySymbol}${calc['calculated_daily_salary']!.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
+                      if (calc['holiday_additional_pay']! > 0)
+                        Text('Holiday Bonus: +${FormatService.currencySymbol}${calc['holiday_additional_pay']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: Colors.amber.shade900)),
+                      if (calc['permission_deduction']! > 0)
+                        Text('Perm Deduction: -${FormatService.currencySymbol}${calc['permission_deduction']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: Colors.red.shade700)),
+                      Text('Final Payable: ${FormatService.currencySymbol}${calc['final_payable_salary']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: isDark ? Colors.teal.shade200 : Colors.teal.shade900)),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
 
     return Column(
       children: [
@@ -582,99 +809,65 @@ class _AttendanceTabState extends State<AttendanceTab> {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 2, 12, 4),
+          padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
           child: Row(
             children: [
-              const Text('Category:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5)),
+              Expanded(
+                child: DropdownButtonFormField<String>(
+                  key: const Key('att_category_filter_dropdown'),
+                  value: activeCategory,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Employee Category',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  ),
+                  items: categories.map((cat) {
+                    final cnt = allActiveEmployees
+                        .where((e) => _matchesAttendanceFilters(e, activeCategory: cat, activeEmpType: activeEmpType))
+                        .length;
+                    return DropdownMenuItem<String>(
+                      value: cat,
+                      child: Text('$cat ($cnt)', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
+                    );
+                  }).toList(),
+                  onChanged: (v) {
+                    if (v != null) setState(() => _selectedCategory = v);
+                  },
+                ),
+              ),
               const SizedBox(width: 8),
               Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: categories.map((cat) {
-                      final isSel = cat == activeCategory;
-                      final cnt = _employees
-                          .where((e) => _matchesAttendanceFilters(e, activeCategory: cat, activeEmpType: activeEmpType))
-                          .length;
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: ChoiceChip(
-                          label: Text('$cat ($cnt)'),
-                          selected: isSel,
-                          visualDensity: VisualDensity.compact,
-                          labelStyle: TextStyle(fontSize: 11.5, fontWeight: isSel ? FontWeight.bold : FontWeight.w500),
-                          onSelected: (_) => setState(() => _selectedCategory = cat),
-                        ),
-                      );
-                    }).toList(),
+                child: DropdownButtonFormField<String>(
+                  key: const Key('att_type_filter_dropdown'),
+                  value: activeEmpType,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Employee Type',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   ),
+                  items: empTypes.map((et) {
+                    final cnt = allActiveEmployees
+                        .where((e) => _matchesAttendanceFilters(e, activeCategory: activeCategory, activeEmpType: et))
+                        .length;
+                    return DropdownMenuItem<String>(
+                      value: et,
+                      child: Text('$et ($cnt)', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
+                    );
+                  }).toList(),
+                  onChanged: (v) {
+                    if (v != null) setState(() => _selectedEmployeeType = v);
+                  },
                 ),
               ),
             ],
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-          child: Card(
-            margin: EdgeInsets.zero,
-            elevation: 0,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
-              side: BorderSide(color: Theme.of(context).dividerColor.withValues(alpha: 0.45)),
-            ),
-            child: ExpansionTile(
-              key: const Key('att_emp_type_filter_section'),
-              initiallyExpanded: activeEmpType != 'ALL',
-              dense: true,
-              tilePadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
-              childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-              leading: Icon(Icons.badge_outlined, size: 18, color: Theme.of(context).primaryColor),
-              title: Row(
-                children: [
-                  const Text('Employee Type', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5)),
-                  if (activeEmpType != 'ALL') ...[
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).primaryColor.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        activeEmpType,
-                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Theme.of(context).primaryColor),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-              children: [
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: empTypes.map((et) {
-                      final isSel = et == activeEmpType;
-                      final cnt = _employees
-                          .where((e) => _matchesAttendanceFilters(e, activeCategory: activeCategory, activeEmpType: et))
-                          .length;
-                      return ChoiceChip(
-                        label: Text('$et ($cnt)'),
-                        selected: isSel,
-                        visualDensity: VisualDensity.compact,
-                        labelStyle: TextStyle(fontSize: 11.5, fontWeight: isSel ? FontWeight.bold : FontWeight.w500),
-                        onSelected: (_) => setState(() => _selectedEmployeeType = et),
-                      );
-                    }).toList(),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
         Expanded(
-          child: filteredEmployees.isEmpty
+          child: partitioned.isAllEmpty
              ? Center(
                  child: Column(
                    mainAxisSize: MainAxisSize.min,
@@ -701,241 +894,116 @@ class _AttendanceTabState extends State<AttendanceTab> {
                    ],
                  ),
                )
-              : ListView.builder(
+              : ListView(
                   padding: const EdgeInsets.all(8),
-                  itemCount: filteredEmployees.length,
-                  itemBuilder: (context, idx) {
-                    final emp = filteredEmployees[idx] as Map<String, dynamic>;
-                    final String empType = EmployeeTypeHelper.normalize(emp['employee_type']);
-                    final bool isDark = Theme.of(context).brightness == Brightness.dark;
-                    final int empId = emp['id'];
-                    final String wageType = emp['wage_type']?.toString() ?? 'Daily';
-                    final double wageRate = (emp['wage_rate'] as num?)?.toDouble() ?? 0.0;
-                    final double defDailyHrs = _empDailyHours(emp);
-                    final data = _attendanceData[empId] ?? {'status': 'Present', 'hours_worked': defDailyHrs};
-                    final String st = data['status']?.toString() ?? 'Present';
-                    final bool isClosed = data['is_closed'] == true;
-                    final bool unworked = st == 'Absent' || st == 'Holiday / Not Worked';
-
-                    final double actualHrs = unworked
-                        ? 0.0
-                        : (double.tryParse(_hoursControllers[empId]?.text.trim() ?? '') ?? defDailyHrs);
-                    final double permHrs = unworked
-                        ? 0.0
-                        : (double.tryParse(_permHoursControllers[empId]?.text.trim() ?? '') ?? 0.0);
-
-                    final calc = CalculationService.calculateDailyAttendanceCompensation(
-                      wageType: wageType,
-                      wageRate: wageRate,
-                      dailyWorkingHours: defDailyHrs,
-                      storedConversionRate: (emp['permission_rate'] as num?)?.toDouble() ?? 0.0,
-                      conversionRateMode: emp['permission_rate_mode']?.toString() ?? '',
-                      attDate: _selectedDate,
-                      status: st,
-                      hoursWorked: actualHrs,
-                      permissionHours: permHrs,
-                      salaryAdjustment: 0.0,
-                      isHoliday: _isHolidayDate,
-                      workingDaysPerWeek: _workingDaysPerWeek,
-                      weeklyOffDaysStr: _weeklyOffDaysStr,
-                      paidHolidayPolicy: _paidHolidayPolicy,
-                      holidayAdditionalPayMode: _holidayAddPayMode,
-                      holidayAdditionalPayValue: _holidayAddPayValue,
-                    );
-
-                    final List<ButtonSegment<String>> segments = [
-                      const ButtonSegment(value: 'Present', label: Text('Present')),
-                      const ButtonSegment(value: 'Half Day', label: Text('Half Day')),
-                      const ButtonSegment(value: 'Absent', label: Text('Absent')),
-                      if (_isHolidayDate)
-                        const ButtonSegment(value: 'Holiday / Not Worked', label: Text('Holiday')),
-                    ];
-
-                    return Card(
-                      margin: const EdgeInsets.symmetric(vertical: 6),
-                      child: Padding(
-                        padding: const EdgeInsets.all(12.0),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (partitioned.companyActive.isNotEmpty) ...[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(4, 2, 4, 2),
+                        child: Row(
                           children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        children: [
-                                          Flexible(child: Text(emp['name'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16))),
-                                          const SizedBox(width: 6),
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                                            decoration: BoxDecoration(
-                                              color: EmployeeTypeHelper.badgeColor(empType, isDark: isDark),
-                                              borderRadius: BorderRadius.circular(6),
-                                            ),
-                                            child: Text(
-                                              EmployeeTypeHelper.shortLabel(empType),
-                                              style: TextStyle(
-                                                fontSize: 10,
-                                                fontWeight: FontWeight.w600,
-                                                color: EmployeeTypeHelper.textColor(empType, isDark: isDark),
-                                              ),
-                                            ),
-                                          ),
-                                          if (isClosed) ...[
-                                            const SizedBox(width: 8),
-                                            Container(
-                                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                              decoration: BoxDecoration(
-                                                color: Colors.amber.shade100,
-                                                borderRadius: BorderRadius.circular(8),
-                                                border: Border.all(color: Colors.amber.shade400),
-                                              ),
-                                              child: Row(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  Icon(Icons.lock, size: 12, color: Colors.amber.shade900),
-                                                  const SizedBox(width: 3),
-                                                  Text('Locked in Payroll', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.amber.shade900)),
-                                                ],
-                                              ),
-                                            ),
-                                          ],
-                                        ],
-                                      ),
-                                      Text(
-                                        '${emp['designation'] ?? ''} • $wageType (${FormatService.currencySymbol}${wageRate.toStringAsFixed(0)}) • ${defDailyHrs.toStringAsFixed(1)} hrs/day • Conv: ${FormatService.currencySymbol}${calc['effective_conversion_rate']!.toStringAsFixed(2)}/hr',
-                                        style: TextStyle(color: Colors.grey[700], fontSize: 12),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                  decoration: BoxDecoration(
-                                    color: Colors.teal.shade50,
-                                    borderRadius: BorderRadius.circular(12),
-                                    border: Border.all(color: Colors.teal.shade200),
-                                  ),
-                                  child: Text(
-                                    'Payable: ${FormatService.currencySymbol}${calc['final_payable_salary']!.toStringAsFixed(2)}',
-                                    style: TextStyle(fontWeight: FontWeight.bold, color: Colors.teal.shade900, fontSize: 12),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 10),
-                            SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Row(
-                                children: [
-                                  const Text('Status: ', style: TextStyle(fontWeight: FontWeight.w500)),
-                                  const SizedBox(width: 6),
-                                  SegmentedButton<String>(
-                                    segments: segments,
-                                    selected: {segments.any((s) => s.value == st) ? st : 'Present'},
-                                    onSelectionChanged: isClosed ? null : (newSelection) {
-                                      final chosen = newSelection.first;
-                                      setState(() {
-                                        _attendanceData[empId]!['status'] = chosen;
-                                        if (chosen == 'Absent' || chosen == 'Holiday / Not Worked') {
-                                          _hoursControllers[empId]?.text = '0';
-                                          _permHoursControllers[empId]?.text = '0';
-                                        } else if (chosen == 'Half Day') {
-                                          _hoursControllers[empId]?.text = (defDailyHrs * 0.5).toStringAsFixed(1);
-                                        } else {
-                                          _hoursControllers[empId]?.text = defDailyHrs == defDailyHrs.roundToDouble()
-                                              ? defDailyHrs.toInt().toString()
-                                              : defDailyHrs.toString();
-                                        }
-                                      });
-                                    },
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(height: 10),
-                            Wrap(
-                              spacing: 10,
-                              runSpacing: 8,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                if (!unworked)
-                                  SizedBox(
-                                    width: 130,
-                                    child: TextField(
-                                      controller: _hoursControllers[empId],
-                                      readOnly: isClosed,
-                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                      onChanged: (_) => setState(() {}),
-                                      decoration: const InputDecoration(
-                                        labelText: 'Actual Hours',
-                                        isDense: true,
-                                        border: OutlineInputBorder(),
-                                        suffixText: 'hrs',
-                                      ),
-                                    ),
-                                  ),
-                                if (!unworked)
-                                  SizedBox(
-                                    width: 140,
-                                    child: TextField(
-                                      controller: _permHoursControllers[empId],
-                                      readOnly: isClosed || !canEnterPerm,
-                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                      onChanged: (_) => setState(() {}),
-                                      decoration: const InputDecoration(
-                                        labelText: 'Permission Hours',
-                                        isDense: true,
-                                        border: OutlineInputBorder(),
-                                        suffixText: 'hrs',
-                                      ),
-                                    ),
-                                  ),
-                                if (!unworked)
-                                  SizedBox(
-                                    width: 180,
-                                    child: TextField(
-                                      controller: _permReasonControllers[empId],
-                                      readOnly: isClosed || !canEnterPerm,
-                                      decoration: const InputDecoration(
-                                        labelText: 'Permission Reason',
-                                        isDense: true,
-                                        border: OutlineInputBorder(),
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                            const SizedBox(height: 8),
-                            Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                              decoration: BoxDecoration(
-                                color: Colors.grey.shade50,
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: Colors.grey.shade200),
-                              ),
-                              child: Wrap(
-                                spacing: 14,
-                                runSpacing: 4,
-                                children: [
-                                  Text('Calc Daily: ${FormatService.currencySymbol}${calc['calculated_daily_salary']!.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
-                                  if (calc['holiday_additional_pay']! > 0)
-                                    Text('Holiday Bonus: +${FormatService.currencySymbol}${calc['holiday_additional_pay']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: Colors.amber.shade900)),
-                                  if (calc['permission_deduction']! > 0)
-                                    Text('Perm Deduction: -${FormatService.currencySymbol}${calc['permission_deduction']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: Colors.red.shade700)),
-                                  Text('Final Payable: ${FormatService.currencySymbol}${calc['final_payable_salary']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.teal.shade900)),
-                                ],
+                            Icon(Icons.business_center_outlined, size: 16, color: Theme.of(context).primaryColor),
+                            const SizedBox(width: 6),
+                            Text(
+                              'Company Employees (${partitioned.companyActive.length})',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13.5,
+                                color: Theme.of(context).primaryColor,
                               ),
                             ),
                           ],
                         ),
                       ),
-                    );
-                  },
+                      ...partitioned.companyActive
+                          .map((emp) => buildAttendanceCard(Map<String, dynamic>.from(emp as Map))),
+                    ],
+                    for (final grp in partitioned.otherActiveGroups)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Card(
+                          elevation: 1,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            side: BorderSide(
+                              color: EmployeeTypeHelper.textColor(
+                                grp.employeeType,
+                                isDark: Theme.of(context).brightness == Brightness.dark,
+                              ).withValues(alpha: 0.35),
+                            ),
+                          ),
+                          child: ExpansionTile(
+                            key: Key('att_group_${grp.groupKey}_${hasSearch || hasSpecificNonCompanyFilter}'),
+                            initiallyExpanded: hasSearch || hasSpecificNonCompanyFilter,
+                            leading: Icon(
+                              Icons.groups_2_outlined,
+                              color: EmployeeTypeHelper.textColor(
+                                grp.employeeType,
+                                isDark: Theme.of(context).brightness == Brightness.dark,
+                              ),
+                            ),
+                            title: Text(
+                              grp.title,
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
+                            ),
+                            subtitle: Text(
+                              EmployeeTypeHelper.subtitleHint(grp.employeeType),
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 6),
+                                child: Column(
+                                  children: grp.employees
+                                      .map((emp) => buildAttendanceCard(Map<String, dynamic>.from(emp as Map)))
+                                      .toList(),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    if (partitioned.inactive.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Card(
+                          elevation: 1,
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? Colors.grey.shade900
+                              : Colors.grey.shade100,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            side: BorderSide(color: Colors.grey.shade400),
+                          ),
+                          child: ExpansionTile(
+                            key: Key('att_inactive_employees_section_$hasSearch'),
+                            initiallyExpanded: hasSearch,
+                            leading: Icon(Icons.person_off_outlined, color: Colors.grey.shade700),
+                            title: Text(
+                              'Inactive Employees (${partitioned.inactive.length})',
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
+                            ),
+                            subtitle: const Text(
+                              'Collapsed by default • Not included in new attendance unless explicitly enabled',
+                              style: TextStyle(fontSize: 11),
+                            ),
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 6),
+                                child: Column(
+                                  children: partitioned.inactive
+                                      .map((emp) => buildAttendanceCard(
+                                            Map<String, dynamic>.from(emp as Map),
+                                            isInactiveCard: true,
+                                          ))
+                                      .toList(),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
         ),
         Padding(

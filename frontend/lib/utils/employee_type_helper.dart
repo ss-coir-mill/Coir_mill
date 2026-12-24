@@ -1,6 +1,45 @@
 import 'package:flutter/material.dart';
 
-/// Canonical Employee Type values & presentation helpers reused across
+/// Represents a grouped subset of active non-Company employees sorted by
+/// Employee Type and Employee Category (Wage Type).
+class EmployeeCategoryTypeGroup {
+  final String employeeType;
+  final String category;
+  final List<dynamic> employees;
+
+  const EmployeeCategoryTypeGroup({
+    required this.employeeType,
+    required this.category,
+    required this.employees,
+  });
+
+  String get groupKey => '${employeeType}__$category';
+  String get title => '$employeeType • $category (${employees.length})';
+}
+
+/// Partitioned result shared across Employees and Attendance screens so both
+/// follow identical grouping, default visibility, inactive separation, and filtering.
+class PartitionedEmployeeGroups {
+  final List<dynamic> companyActive;
+  final List<EmployeeCategoryTypeGroup> otherActiveGroups;
+  final List<dynamic> inactive;
+
+  const PartitionedEmployeeGroups({
+    required this.companyActive,
+    required this.otherActiveGroups,
+    required this.inactive,
+  });
+
+  bool get isAllEmpty =>
+      companyActive.isEmpty && otherActiveGroups.isEmpty && inactive.isEmpty;
+
+  int get totalCount =>
+      companyActive.length +
+      otherActiveGroups.fold<int>(0, (s, g) => s + g.employees.length) +
+      inactive.length;
+}
+
+/// Canonical Employee Type & Category helpers reused consistently across
 /// Employees, Attendance, Job Work, Payroll, Daily Ledger, and Reports.
 class EmployeeTypeHelper {
   static const String companyEmployee = 'Company Employee';
@@ -15,6 +54,13 @@ class EmployeeTypeHelper {
     internTrainee,
     temporarySeasonal,
     consultant,
+  ];
+
+  static const List<String> defaultCategories = <String>[
+    'Monthly',
+    'Weekly',
+    'Daily',
+    'Hourly',
   ];
 
   static String normalize(dynamic raw) {
@@ -46,6 +92,174 @@ class EmployeeTypeHelper {
       default:
         return val;
     }
+  }
+
+  static String normalizeCategory(dynamic raw) {
+    final val = (raw ?? '').toString().trim();
+    if (val.isEmpty) return 'Daily';
+    switch (val.toLowerCase()) {
+      case 'monthly':
+        return 'Monthly';
+      case 'weekly':
+        return 'Weekly';
+      case 'daily':
+        return 'Daily';
+      case 'hourly':
+        return 'Hourly';
+      default:
+        return val;
+    }
+  }
+
+  static bool isActive(dynamic emp) {
+    if (emp is! Map) return true;
+    final v = emp['is_active'];
+    if (v == null) return true;
+    if (v is bool) return v;
+    if (v is num) return v != 0;
+    final s = v.toString().trim().toLowerCase();
+    return s != 'false' && s != '0' && s != 'inactive';
+  }
+
+  static List<String> categoryOptions(List<dynamic> employees, {List<String> configured = const []}) {
+    final seen = <String>{'all'};
+    final result = <String>['ALL'];
+    for (final c in defaultCategories) {
+      if (seen.add(c.toLowerCase())) result.add(c);
+    }
+    for (final c in configured) {
+      final t = c.trim();
+      if (t.isNotEmpty && seen.add(t.toLowerCase())) {
+        result.add(t);
+      }
+    }
+    for (final emp in employees) {
+      if (emp is! Map) continue;
+      final t = normalizeCategory(emp['wage_type']);
+      if (seen.add(t.toLowerCase())) {
+        result.add(t);
+      }
+    }
+    return result;
+  }
+
+  static List<String> employeeTypeOptions(List<dynamic> employees) {
+    final seen = <String>{'all'};
+    final result = <String>['ALL'];
+    for (final et in options) {
+      if (seen.add(et.toLowerCase())) result.add(et);
+    }
+    for (final emp in employees) {
+      if (emp is! Map) continue;
+      final et = normalize(emp['employee_type']);
+      if (seen.add(et.toLowerCase())) {
+        result.add(et);
+      }
+    }
+    return result;
+  }
+
+  static bool matchesFilters(
+    dynamic emp, {
+    required String selectedCategory,
+    required String selectedEmployeeType,
+    String searchQuery = '',
+  }) {
+    if (emp is! Map) return false;
+    final cat = normalizeCategory(emp['wage_type']);
+    if (selectedCategory != 'ALL' && cat.toLowerCase() != selectedCategory.toLowerCase()) {
+      return false;
+    }
+    final empType = normalize(emp['employee_type']);
+    if (selectedEmployeeType != 'ALL' && empType.toLowerCase() != selectedEmployeeType.toLowerCase()) {
+      return false;
+    }
+    final q = searchQuery.trim().toLowerCase();
+    if (q.isNotEmpty) {
+      final name = (emp['name'] ?? '').toString().toLowerCase();
+      final desig = (emp['designation'] ?? '').toString().toLowerCase();
+      final phone = (emp['phone'] ?? '').toString().toLowerCase();
+      if (!name.contains(q) &&
+          !desig.contains(q) &&
+          !phone.contains(q) &&
+          !empType.toLowerCase().contains(q) &&
+          !cat.toLowerCase().contains(q)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Splits matching employees into:
+  /// - [companyActive]: Active Company Employees (main default list)
+  /// - [otherActiveGroups]: Active non-Company employees grouped by Employee Type & Employee Category
+  /// - [inactive]: Matching Inactive Employees in a separate section
+  static PartitionedEmployeeGroups partitionAndGroup(
+    List<dynamic> employees, {
+    required String selectedCategory,
+    required String selectedEmployeeType,
+    String searchQuery = '',
+  }) {
+    final List<dynamic> companyActive = [];
+    final List<dynamic> inactive = [];
+    final Map<String, EmployeeCategoryTypeGroup> groupMap = {};
+
+    for (final emp in employees) {
+      if (!matchesFilters(
+        emp,
+        selectedCategory: selectedCategory,
+        selectedEmployeeType: selectedEmployeeType,
+        searchQuery: searchQuery,
+      )) {
+        continue;
+      }
+      if (!isActive(emp)) {
+        inactive.add(emp);
+        continue;
+      }
+      final et = normalize(emp['employee_type']);
+      if (et == companyEmployee) {
+        companyActive.add(emp);
+      } else {
+        final cat = normalizeCategory(emp['wage_type']);
+        final key = '${et}__$cat';
+        final existing = groupMap[key];
+        if (existing == null) {
+          groupMap[key] = EmployeeCategoryTypeGroup(
+            employeeType: et,
+            category: cat,
+            employees: [emp],
+          );
+        } else {
+          existing.employees.add(emp);
+        }
+      }
+    }
+
+    int typeRank(String et) {
+      final idx = options.indexWhere((o) => o.toLowerCase() == et.toLowerCase());
+      return idx >= 0 ? idx : 99;
+    }
+
+    int catRank(String cat) {
+      final idx = defaultCategories.indexWhere((c) => c.toLowerCase() == cat.toLowerCase());
+      return idx >= 0 ? idx : 99;
+    }
+
+    final sortedGroups = groupMap.values.toList()
+      ..sort((a, b) {
+        final tr = typeRank(a.employeeType).compareTo(typeRank(b.employeeType));
+        if (tr != 0) return tr;
+        final cr = catRank(a.category).compareTo(catRank(b.category));
+        if (cr != 0) return cr;
+        return a.category.compareTo(b.category);
+      });
+
+    return PartitionedEmployeeGroups(
+      companyActive: companyActive,
+      otherActiveGroups: sortedGroups,
+      inactive: inactive,
+    );
   }
 
   static String shortLabel(dynamic raw) {
