@@ -286,3 +286,95 @@ def test_production_auto_convert_on_preserves_ratio_conversion(prod_env):
     bd = bd_res.json()
     assert bd["computed_stock_primary"] == 140.0  # 70 + 70
     assert bd["computed_stock_secondary"] == 4.0  # 2 + 2
+
+
+def test_production_remarks_create_update_list_and_legacy_null(prod_env):
+    hdrs = prod_env["headers"]
+    fg_id = prod_env["fg_manual_id"]
+    emp_id = prod_env["emp_id"]
+
+    # Create without remark -> null (old/blank record compatibility)
+    r_no_rem = client.post(
+        "/inventory/production",
+        json={
+            "product_id": fg_id,
+            "quantity_entered": 10.0,
+            "unit_type": "Primary",
+            "quantity_primary_produced": 10.0,
+            "quantity_secondary_produced": 1.0,
+            "handled_by_employee_id": emp_id,
+        },
+        headers=hdrs,
+    )
+    assert r_no_rem.status_code == 200, r_no_rem.text
+    assert r_no_rem.json().get("remarks") is None
+
+    # Create with remark
+    r_with_rem = client.post(
+        "/inventory/production",
+        json={
+            "product_id": fg_id,
+            "quantity_entered": 20.0,
+            "unit_type": "Primary",
+            "quantity_primary_produced": 20.0,
+            "quantity_secondary_produced": 2.0,
+            "handled_by_employee_id": emp_id,
+            "remarks": "Batch B2 Moisture OK",
+        },
+        headers=hdrs,
+    )
+    assert r_with_rem.status_code == 200, r_with_rem.text
+    created = r_with_rem.json()
+    assert created["remarks"] == "Batch B2 Moisture OK"
+
+    # Retrieve via list endpoint
+    listed = client.get(f"/inventory/production?product_id={fg_id}", headers=hdrs).json()
+    found = next(x for x in listed if x["id"] == created["id"])
+    assert found["remarks"] == "Batch B2 Moisture OK"
+
+    # Update remark
+    upd = client.put(
+        f"/inventory/production/{created['id']}",
+        json={"remarks": "Verified Final Bale"},
+        headers=hdrs,
+    )
+    assert upd.status_code == 200, upd.text
+    assert upd.json()["remarks"] == "Verified Final Bale"
+
+    # Sync /insert and /update also preserve remarks
+    sync_ins = client.post(
+        "/sync/insert",
+        json={
+            "table": "product_entries",
+            "values": {
+                "product_id": fg_id,
+                "quantity_entered": 5.0,
+                "unit_type": "Primary",
+                "quantity_primary_produced": 5.0,
+                "quantity_secondary_produced": 1.0,
+                "handled_by_employee_id": emp_id,
+                "remarks": "Synced Lot 9",
+            },
+        },
+        headers=hdrs,
+    )
+    assert sync_ins.status_code == 200, sync_ins.text
+    sync_id = sync_ins.json()["id"]
+    listed2 = client.get(f"/inventory/production?product_id={fg_id}", headers=hdrs).json()
+    synced_row = next(x for x in listed2 if x["id"] == sync_id)
+    assert synced_row["remarks"] == "Synced Lot 9"
+
+    sync_upd = client.post(
+        "/sync/update",
+        json={
+            "table": "product_entries",
+            "values": {"remarks": "Synced Lot 9 Updated"},
+            "where": "id = ?",
+            "where_args": [sync_id],
+        },
+        headers=hdrs,
+    )
+    assert sync_upd.status_code == 200, sync_upd.text
+    listed3 = client.get(f"/inventory/production?product_id={fg_id}", headers=hdrs).json()
+    synced_row_after = next(x for x in listed3 if x["id"] == sync_id)
+    assert synced_row_after["remarks"] == "Synced Lot 9 Updated"

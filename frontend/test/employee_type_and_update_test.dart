@@ -251,6 +251,65 @@ void main() {
       };
       expect(savedById[3], 'Half Day');
     });
+
+    testWidgets('AttendanceViewerTab renders Search, Category/Type dropdowns, collapsible groups & search across collapsed/inactive', (tester) async {
+      final api = _GroupedHrFakeApi(mockEmployees: sampleEmployees);
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<ApiService>.value(value: api),
+            ChangeNotifierProvider<CompanyProvider>.value(value: makeCompanyProvider()),
+          ],
+          child: const MaterialApp(home: Scaffold(body: AttendanceViewerTab())),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      expect(find.byKey(const Key('att_search_field')), findsOneWidget);
+      expect(find.byKey(const Key('att_category_filter_dropdown')), findsOneWidget);
+      expect(find.byKey(const Key('att_type_filter_dropdown')), findsOneWidget);
+
+      // Default view shows Active Company Employee, collapses non-Company & Inactive
+      expect(find.text('Company Employees (1)'), findsOneWidget);
+      expect(find.text('Ramesh'), findsOneWidget);
+      expect(find.text('External Employee • Hourly (1)'), findsOneWidget);
+      expect(find.text('Vikram'), findsNothing);
+      expect(find.text('Inactive Employees (1)'), findsOneWidget);
+      expect(find.text('Suresh Inactive'), findsNothing);
+
+      // Expand non-Company group manually -> shows Vikram
+      await tester.tap(find.byKey(const Key('att_group_External Employee__Hourly')));
+      await tester.pumpAndSettle();
+      expect(find.text('Vikram'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // Collapse again -> hides Vikram
+      await tester.tap(find.byKey(const Key('att_group_External Employee__Hourly')));
+      await tester.pumpAndSettle();
+      expect(find.text('Vikram'), findsNothing);
+
+      // Search finds across collapsed non-Company and Inactive groups
+      await tester.enterText(find.byKey(const Key('att_search_field')), 'Suresh');
+      await tester.pumpAndSettle();
+      expect(find.text('Suresh Inactive'), findsOneWidget);
+      expect(find.text('Ramesh'), findsNothing);
+
+      // Clear search restores default collapsed state
+      await tester.enterText(find.byKey(const Key('att_search_field')), '');
+      await tester.pumpAndSettle();
+      expect(find.text('Ramesh'), findsOneWidget);
+      expect(find.text('Vikram'), findsNothing);
+      expect(find.text('Suresh Inactive'), findsNothing);
+
+      // Filter by Employee Type dropdown -> External Employee auto-expands External group
+      await tester.tap(find.byKey(const Key('att_type_filter_dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('External Employee (1)').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Vikram'), findsOneWidget);
+      expect(find.text('Ramesh'), findsNothing);
+    });
   });
 
   group('Update Now Unsaved Work Guard', () {

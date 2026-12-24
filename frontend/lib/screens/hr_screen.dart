@@ -2106,31 +2106,53 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     }
   }
 
+  String _selectedCategory = 'ALL';
+  String _selectedEmployeeType = 'ALL';
+  String _searchQuery = '';
+  final TextEditingController _searchCtrl = TextEditingController();
+  final Map<String, bool> _expandedGroups = {};
+  final Map<String, bool> _autoExpandOverrides = {};
+
   bool _suppressViewDataChangeReload = false;
   final ScrollController _headerHorizCtrl = ScrollController();
   final ScrollController _bodyHorizCtrl = ScrollController();
   final ScrollController _vertBodyCtrl = ScrollController();
+  final Map<String, ScrollController> _extraHorizCtrls = {};
   bool _syncingHorizScroll = false;
+
+  ScrollController _horizCtrlFor(String key) {
+    return _extraHorizCtrls.putIfAbsent(key, () {
+      final initialOffset = _headerHorizCtrl.hasClients ? _headerHorizCtrl.offset : 0.0;
+      final ctrl = ScrollController(initialScrollOffset: initialOffset);
+      ctrl.addListener(() => _syncAllHorizFrom(ctrl));
+      return ctrl;
+    });
+  }
+
+  void _syncAllHorizFrom(ScrollController source) {
+    if (_syncingHorizScroll || !source.hasClients) return;
+    _syncingHorizScroll = true;
+    final targetOffset = source.offset;
+    final targets = <ScrollController>[
+      _headerHorizCtrl,
+      _bodyHorizCtrl,
+      ..._extraHorizCtrls.values,
+    ];
+    for (final ctrl in targets) {
+      if (identical(ctrl, source) || !ctrl.hasClients) continue;
+      final clamped = targetOffset.clamp(0.0, ctrl.position.maxScrollExtent);
+      if ((ctrl.offset - clamped).abs() > 0.5) {
+        ctrl.jumpTo(clamped);
+      }
+    }
+    _syncingHorizScroll = false;
+  }
 
   @override
   void initState() {
     super.initState();
-    _headerHorizCtrl.addListener(() {
-      if (_syncingHorizScroll || !_bodyHorizCtrl.hasClients) return;
-      _syncingHorizScroll = true;
-      _bodyHorizCtrl.jumpTo(
-        _headerHorizCtrl.offset.clamp(0.0, _bodyHorizCtrl.position.maxScrollExtent),
-      );
-      _syncingHorizScroll = false;
-    });
-    _bodyHorizCtrl.addListener(() {
-      if (_syncingHorizScroll || !_headerHorizCtrl.hasClients) return;
-      _syncingHorizScroll = true;
-      _headerHorizCtrl.jumpTo(
-        _bodyHorizCtrl.offset.clamp(0.0, _headerHorizCtrl.position.maxScrollExtent),
-      );
-      _syncingHorizScroll = false;
-    });
+    _headerHorizCtrl.addListener(() => _syncAllHorizFrom(_headerHorizCtrl));
+    _bodyHorizCtrl.addListener(() => _syncAllHorizFrom(_bodyHorizCtrl));
     _loadData();
     SyncService.dataChangeNotifier.addListener(_onDataChange);
   }
@@ -2144,8 +2166,38 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     _headerHorizCtrl.dispose();
     _bodyHorizCtrl.dispose();
     _vertBodyCtrl.dispose();
+    for (final ctrl in _extraHorizCtrls.values) {
+      ctrl.dispose();
+    }
+    _extraHorizCtrls.clear();
+    _searchCtrl.dispose();
     SyncService.dataChangeNotifier.removeListener(_onDataChange);
     super.dispose();
+  }
+
+  List<String> _getCategoryOptions(ApiService api) {
+    final configured = api.getConfigList('Wage Type', EmployeeTypeHelper.defaultCategories);
+    return EmployeeTypeHelper.categoryOptions(_employees, configured: configured);
+  }
+
+  List<String> _getEmployeeTypeOptions() => EmployeeTypeHelper.employeeTypeOptions(_employees);
+
+  bool _isSectionExpanded(String key, {required bool autoExpand}) {
+    if (autoExpand) {
+      return _autoExpandOverrides[key] ?? true;
+    }
+    return _expandedGroups[key] ?? false;
+  }
+
+  void _toggleSection(String key, {required bool autoExpand}) {
+    setState(() {
+      final current = _isSectionExpanded(key, autoExpand: autoExpand);
+      if (autoExpand) {
+        _autoExpandOverrides[key] = !current;
+      } else {
+        _expandedGroups[key] = !current;
+      }
+    });
   }
 
   Future<void> _loadData() async {
@@ -2184,20 +2236,10 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
       }
     }
 
-    final Set<int> attEmpIds = allAttData
-        .map((att) => int.tryParse(att['employee_id']?.toString() ?? '0') ?? 0)
-        .where((id) => id > 0)
-        .toSet();
-    final emps = rawEmps.where((e) {
-      if (e is! Map) return true;
-      final id = int.tryParse(e['id']?.toString() ?? '0') ?? 0;
-      if (attEmpIds.contains(id)) return true;
-      final val = e['is_active'];
-      if (val == null) return true;
-      if (val is bool) return val;
-      if (val is num) return val != 0;
-      return !{'false', '0', 'inactive'}.contains(val.toString().trim().toLowerCase());
-    }).toList();
+    // Retain all employees (active + inactive) so EmployeeTypeHelper can partition
+    // them cleanly into Active Company Employees, Other Active Type/Category groups,
+    // and the collapsed Inactive Employees section without losing historical records.
+    final emps = rawEmps.where((e) => e is Map).toList();
 
     final Map<int, Map<String, dynamic>> map = {};
     for (var emp in emps) {
@@ -3121,7 +3163,11 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     final double empPermRateCfg = (emp['permission_rate'] as num?)?.toDouble() ?? 0.0;
     final String permRateMode = emp['permission_rate_mode']?.toString() ?? '';
 
+    final bool isInactiveEmp = !EmployeeTypeHelper.isActive(emp);
+    final bool needsInactiveConfirm = isInactiveEmp && existingRecord == null;
+
     String? validationError;
+    bool confirmInactiveEntry = false;
     showDialog(
       context: context,
       builder: (dialogCtx) {
@@ -3182,6 +3228,34 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                               ),
                             ),
                           ],
+                        ),
+                      ),
+                    ],
+                    if (needsInactiveConfirm) ...[
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: Colors.grey.shade100,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.grey.shade400),
+                        ),
+                        child: SwitchListTile(
+                          key: Key('att_viewer_confirm_inactive_${emp['id']}'),
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          value: confirmInactiveEntry,
+                          onChanged: isSaving
+                              ? null
+                              : (v) => setDialogState(() => confirmInactiveEntry = v),
+                          title: const Text(
+                            'Inactive Employee — Confirm New Entry',
+                            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                          ),
+                          subtitle: const Text(
+                            'Inactive employees are excluded unless explicitly confirmed.',
+                            style: TextStyle(fontSize: 11),
+                          ),
                         ),
                       ),
                     ],
@@ -3382,7 +3456,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                   child: const Text('Cancel'),
                 ),
                 FilledButton(
-                  onPressed: (isSaving || isRecordLocked) ? null : () async {
+                  onPressed: (isSaving || isRecordLocked || (needsInactiveConfirm && !confirmInactiveEntry)) ? null : () async {
                     final hrsText = hoursCtrl.text.trim();
                     final parsedHours = isUnworked ? 0.0 : (hrsText.isEmpty ? empDailyHours : double.tryParse(hrsText));
                     if (parsedHours == null || parsedHours < 0) {
@@ -3534,6 +3608,173 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     final dates = _displayDates;
     final now = DateTime.now();
     final isCurrentMonth = (_currentDate.year == now.year && _currentDate.month == now.month);
+    final api = Provider.of<ApiService>(context, listen: false);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final categories = _getCategoryOptions(api);
+    final empTypes = _getEmployeeTypeOptions();
+    final activeCategory = categories.contains(_selectedCategory) ? _selectedCategory : 'ALL';
+    final activeEmpType = empTypes.contains(_selectedEmployeeType) ? _selectedEmployeeType : 'ALL';
+    final allActiveEmployees = _employees.where(EmployeeTypeHelper.isActive).toList();
+    final partitioned = EmployeeTypeHelper.partitionAndGroup(
+      _employees,
+      selectedCategory: activeCategory,
+      selectedEmployeeType: activeEmpType,
+      searchQuery: _searchQuery,
+    );
+    final bool hasSearch = _searchQuery.trim().isNotEmpty;
+    final bool hasSpecificNonCompanyFilter =
+        activeEmpType != 'ALL' && activeEmpType != EmployeeTypeHelper.companyEmployee;
+
+    Widget buildMatrixRowsForGroup({
+      required List<dynamic> groupEmployees,
+      required ScrollController horizController,
+      Key? horizKey,
+      bool isInactiveGroup = false,
+    }) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Column(
+            children: groupEmployees.map((emp) {
+              final empType = EmployeeTypeHelper.normalize(emp['employee_type']);
+              final isCompanyType = empType == EmployeeTypeHelper.companyEmployee;
+              return Container(
+                width: 120,
+                height: 40,
+                alignment: Alignment.centerLeft,
+                padding: const EdgeInsets.only(left: 8, right: 4),
+                decoration: BoxDecoration(
+                  color: isInactiveGroup ? (isDark ? Colors.grey.shade900 : Colors.grey.shade100) : null,
+                  border: Border(
+                    left: BorderSide(color: Colors.grey.shade300, width: 0.5),
+                    bottom: BorderSide(color: Colors.grey.shade300, width: 0.5),
+                    right: BorderSide(color: Colors.grey.shade300, width: 0.5),
+                  ),
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      emp['name']?.toString() ?? '',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: isInactiveGroup ? Colors.grey.shade600 : null,
+                      ),
+                    ),
+                    if (!isCompanyType || isInactiveGroup)
+                      Text(
+                        isInactiveGroup
+                            ? '$empType • Inactive'
+                            : EmployeeTypeHelper.normalizeCategory(emp['wage_type']),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 9.5,
+                          color: isInactiveGroup
+                              ? Colors.grey.shade600
+                              : EmployeeTypeHelper.textColor(empType, isDark: isDark),
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            }).toList(),
+          ),
+          Expanded(
+            child: SingleChildScrollView(
+              key: horizKey,
+              controller: horizController,
+              scrollDirection: Axis.horizontal,
+              child: Column(
+                children: groupEmployees.map((emp) {
+                  return Row(
+                    children: dates.map((d) => _buildCell(d, emp)).toList(),
+                  );
+                }).toList(),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    Widget buildCollapsibleMatrixSection({
+      required Key headerKey,
+      required String sectionKey,
+      required String title,
+      required String subtitle,
+      required IconData icon,
+      required Color accentColor,
+      required bool autoExpand,
+      required List<dynamic> groupEmployees,
+      bool isInactiveGroup = false,
+    }) {
+      final isExpanded = _isSectionExpanded(sectionKey, autoExpand: autoExpand);
+      return Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            InkWell(
+              key: headerKey,
+              onTap: () => _toggleSection(sectionKey, autoExpand: autoExpand),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: isInactiveGroup
+                      ? (isDark ? Colors.grey.shade900 : Colors.grey.shade200)
+                      : accentColor.withValues(alpha: 0.1),
+                  border: Border.all(
+                    color: isInactiveGroup
+                        ? Colors.grey.shade400
+                        : accentColor.withValues(alpha: 0.35),
+                  ),
+                  borderRadius: isExpanded
+                      ? const BorderRadius.vertical(top: Radius.circular(8))
+                      : BorderRadius.circular(8),
+                ),
+                child: Row(
+                  children: [
+                    Icon(icon, size: 17, color: accentColor),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            title,
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          Text(
+                            subtitle,
+                            style: TextStyle(fontSize: 10.5, color: isDark ? Colors.grey.shade400 : Colors.grey.shade700),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(
+                      isExpanded ? Icons.expand_less : Icons.expand_more,
+                      color: accentColor,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (isExpanded)
+              buildMatrixRowsForGroup(
+                groupEmployees: groupEmployees,
+                horizController: _horizCtrlFor(sectionKey),
+                isInactiveGroup: isInactiveGroup,
+              ),
+          ],
+        ),
+      );
+    }
 
     String dateTitle;
     String dateSubtitle = '';
@@ -3747,9 +3988,144 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
             ),
           ),
         const Divider(height: 1),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+          child: TextField(
+            key: const Key('att_search_field'),
+            controller: _searchCtrl,
+            decoration: InputDecoration(
+              hintText: 'Search employees by name, phone, type, category...',
+              prefixIcon: const Icon(Icons.search, size: 19),
+              suffixIcon: _searchQuery.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.clear, size: 18),
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        setState(() {
+                          _searchQuery = '';
+                          _autoExpandOverrides.clear();
+                        });
+                      },
+                    )
+                  : null,
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            onChanged: (v) => setState(() {
+              _searchQuery = v;
+              _autoExpandOverrides.clear();
+            }),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: DropdownButtonFormField<String>(
+                  key: const Key('att_category_filter_dropdown'),
+                  value: activeCategory,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Employee Category',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  ),
+                  items: categories.map((cat) {
+                    final cnt = allActiveEmployees
+                        .where((e) => EmployeeTypeHelper.matchesFilters(
+                              e,
+                              selectedCategory: cat,
+                              selectedEmployeeType: activeEmpType,
+                              searchQuery: _searchQuery,
+                            ))
+                        .length;
+                    return DropdownMenuItem<String>(
+                      value: cat,
+                      child: Text('$cat ($cnt)', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
+                    );
+                  }).toList(),
+                  onChanged: (v) {
+                    if (v != null) {
+                      setState(() {
+                        _selectedCategory = v;
+                        _autoExpandOverrides.clear();
+                      });
+                    }
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: DropdownButtonFormField<String>(
+                  key: const Key('att_type_filter_dropdown'),
+                  value: activeEmpType,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Employee Type',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  ),
+                  items: empTypes.map((et) {
+                    final cnt = allActiveEmployees
+                        .where((e) => EmployeeTypeHelper.matchesFilters(
+                              e,
+                              selectedCategory: activeCategory,
+                              selectedEmployeeType: et,
+                              searchQuery: _searchQuery,
+                            ))
+                        .length;
+                    return DropdownMenuItem<String>(
+                      value: et,
+                      child: Text('$et ($cnt)', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
+                    );
+                  }).toList(),
+                  onChanged: (v) {
+                    if (v != null) {
+                      setState(() {
+                        _selectedEmployeeType = v;
+                        _autoExpandOverrides.clear();
+                      });
+                    }
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+        const Divider(height: 1),
         Expanded(
-          child: _employees.isEmpty
-              ? const Center(child: Text('No employees found.'))
+          child: partitioned.isAllEmpty
+              ? Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _employees.isEmpty
+                            ? 'No employees found.'
+                            : 'No matching employees for current filters.',
+                      ),
+                      if (_employees.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        TextButton(
+                          onPressed: () {
+                            _searchCtrl.clear();
+                            setState(() {
+                              _selectedCategory = 'ALL';
+                              _selectedEmployeeType = 'ALL';
+                              _searchQuery = '';
+                              _autoExpandOverrides.clear();
+                            });
+                          },
+                          child: const Text('Reset Filters'),
+                        ),
+                      ],
+                    ],
+                  ),
+                )
               : Padding(
                   padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
                   child: Column(
@@ -3835,7 +4211,8 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                         ],
                       ),
                       const Divider(height: 1),
-                      // Vertically scrollable body: Employee names stay pinned left, cells stay aligned under fixed dates
+                      // Vertically scrollable body: Company Employees expanded by default,
+                      // Other Employee Types/Categories collapsible, Inactive collapsed by default.
                       Expanded(
                         child: Scrollbar(
                           controller: _vertBodyCtrl,
@@ -3844,45 +4221,56 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                             key: const Key('att_vertical_body_scroll'),
                             controller: _vertBodyCtrl,
                             scrollDirection: Axis.vertical,
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                Column(
-                                  children: _employees.map((emp) {
-                                    return Container(
-                                      width: 120,
-                                      height: 40,
-                                      alignment: Alignment.centerLeft,
-                                      padding: const EdgeInsets.only(left: 8, right: 4),
-                                      decoration: BoxDecoration(
-                                        border: Border(
-                                          left: BorderSide(color: Colors.grey.shade300, width: 0.5),
-                                          bottom: BorderSide(color: Colors.grey.shade300, width: 0.5),
-                                          right: BorderSide(color: Colors.grey.shade300, width: 0.5),
+                                if (partitioned.companyActive.isNotEmpty) ...[
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
+                                    child: Row(
+                                      children: [
+                                        Icon(Icons.business_center_outlined, size: 15, color: Theme.of(context).primaryColor),
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          'Company Employees (${partitioned.companyActive.length})',
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 12.5,
+                                            color: Theme.of(context).primaryColor,
+                                          ),
                                         ),
-                                      ),
-                                      child: Text(
-                                        emp['name']?.toString() ?? '',
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(fontSize: 13),
-                                      ),
-                                    );
-                                  }).toList(),
-                                ),
-                                Expanded(
-                                  child: SingleChildScrollView(
-                                    key: const Key('att_body_horiz_scroll'),
-                                    controller: _bodyHorizCtrl,
-                                    scrollDirection: Axis.horizontal,
-                                    child: Column(
-                                      children: _employees.map((emp) {
-                                        return Row(
-                                          children: dates.map((d) => _buildCell(d, emp)).toList(),
-                                        );
-                                      }).toList(),
+                                      ],
                                     ),
                                   ),
-                                ),
+                                  buildMatrixRowsForGroup(
+                                    groupEmployees: partitioned.companyActive,
+                                    horizController: _bodyHorizCtrl,
+                                    horizKey: const Key('att_body_horiz_scroll'),
+                                  ),
+                                ],
+                                for (final grp in partitioned.otherActiveGroups)
+                                  buildCollapsibleMatrixSection(
+                                    headerKey: Key('att_group_${grp.groupKey}'),
+                                    sectionKey: grp.groupKey,
+                                    title: grp.title,
+                                    subtitle: EmployeeTypeHelper.subtitleHint(grp.employeeType),
+                                    icon: Icons.groups_2_outlined,
+                                    accentColor: EmployeeTypeHelper.textColor(grp.employeeType, isDark: isDark),
+                                    autoExpand: hasSearch || hasSpecificNonCompanyFilter,
+                                    groupEmployees: grp.employees,
+                                  ),
+                                if (partitioned.inactive.isNotEmpty)
+                                  buildCollapsibleMatrixSection(
+                                    headerKey: const Key('att_inactive_employees_section'),
+                                    sectionKey: '_inactive',
+                                    title: 'Inactive Employees (${partitioned.inactive.length})',
+                                    subtitle: 'Collapsed by default • Confirmation required for new attendance',
+                                    icon: Icons.person_off_outlined,
+                                    accentColor: Colors.grey.shade700,
+                                    autoExpand: hasSearch,
+                                    groupEmployees: partitioned.inactive,
+                                    isInactiveGroup: true,
+                                  ),
                               ],
                             ),
                           ),

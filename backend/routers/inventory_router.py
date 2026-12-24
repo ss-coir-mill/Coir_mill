@@ -1948,18 +1948,24 @@ def delete_raw_material(
     return {"status": "deleted"}
 
 def _ensure_product_entry_columns(db: Session):
-    """Safely adds product_entries.quantity_secondary_produced on legacy SQLite/MySQL tables."""
+    """Safely adds nullable product_entries columns (quantity_secondary_produced, remarks) on legacy tables."""
     try:
         from sqlalchemy import text as _text
         bind = db.get_bind()
         if bind is None:
             return
         cols = {c["name"] for c in inspect(bind).get_columns("product_entries")}
+        changed = False
         if "quantity_secondary_produced" not in cols:
             if bind.dialect.name == "sqlite":
                 db.execute(_text("ALTER TABLE product_entries ADD COLUMN quantity_secondary_produced FLOAT"))
             else:
                 db.execute(_text("ALTER TABLE product_entries ADD COLUMN quantity_secondary_produced DOUBLE NULL"))
+            changed = True
+        if "remarks" not in cols:
+            db.execute(_text("ALTER TABLE product_entries ADD COLUMN remarks TEXT NULL"))
+            changed = True
+        if changed:
             db.commit()
     except Exception:
         try:

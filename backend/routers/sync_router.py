@@ -404,6 +404,10 @@ def push_table_records(
     if not records:
         return {"status": "ok", "table": table_name, "processed": 0}
     
+    if table_name == "product_entries":
+        from routers.inventory_router import _ensure_product_entry_columns
+        _ensure_product_entry_columns(db)
+
     # Introspect table columns to only insert columns that actually exist in target database
     inspector = inspect(db.bind)
     existing_tables = set(inspector.get_table_names())
@@ -1192,6 +1196,9 @@ def db_insert(
     if table.lower() in ("gst_invoices", "purchase_invoices", "invoice_payments"):
         from services.invoice_payment_service import ensure_payment_management_schema
         ensure_payment_management_schema(db)
+    elif table.lower() == "product_entries":
+        from routers.inventory_router import _ensure_product_entry_columns
+        _ensure_product_entry_columns(db)
 
     insp = inspect(db.bind)
     existing_tables = set(insp.get_table_names())
@@ -1212,6 +1219,9 @@ def db_insert(
             data["company_id"] = company_id
 
     target_cid = data.get("company_id") or company_id
+
+    if table.lower() == "product_entries" and "date" in valid_cols and not data.get("date"):
+        data["date"] = datetime.utcnow()
 
     # Central Transaction Engine Deduplication & Idempotency:
     # Enforces exactly one ledger posting per confirmed transaction at the backend/database level
@@ -1388,6 +1398,9 @@ def db_update(
     if table.lower() in ("gst_invoices", "purchase_invoices", "invoice_payments"):
         from services.invoice_payment_service import ensure_payment_management_schema
         ensure_payment_management_schema(db)
+    elif table.lower() == "product_entries":
+        from routers.inventory_router import _ensure_product_entry_columns
+        _ensure_product_entry_columns(db)
 
     insp = inspect(db.bind)
     existing_tables = set(insp.get_table_names())

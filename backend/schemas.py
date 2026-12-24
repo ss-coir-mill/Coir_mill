@@ -286,6 +286,7 @@ class ProductEntryBase(BaseModel):
     quantity_primary_produced: float = 0.0 # Calculated by backend
     quantity_secondary_produced: Optional[float] = None
     handled_by_employee_id: int
+    remarks: Optional[str] = None
 
 class ProductEntryCreate(ProductEntryBase):
     pass
@@ -298,10 +299,11 @@ class ProductEntryUpdate(BaseModel):
     quantity_secondary_produced: Optional[float] = None
     handled_by_employee_id: Optional[int] = None
     date: Optional[datetime] = None
+    remarks: Optional[str] = None
 
 class ProductEntry(ProductEntryBase):
     id: int
-    date: datetime
+    date: Optional[datetime] = None
     product: Optional['Product'] = None
     employee: Optional[Employee] = None
 

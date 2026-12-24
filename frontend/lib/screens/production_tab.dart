@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../services/calculation_service.dart';
 import '../services/format_service.dart';
+import '../widgets/remark_display.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class ProductionTab extends StatefulWidget {
@@ -23,6 +24,77 @@ class _ProductionTabState extends State<ProductionTab> {
 
   DateTime? _startDate;
   DateTime? _endDate;
+
+  void _showEntryDetailsDialog(
+    dynamic entry,
+    Map<String, dynamic> prod,
+    Map<String, dynamic> emp,
+  ) {
+    final dt = DateTime.tryParse(entry['date']?.toString() ?? '')?.toLocal();
+    final double qtyProd = (entry['quantity_primary_produced'] as num?)?.toDouble() ?? 0.0;
+    final double conv = (prod['conversion_factor'] as num?)?.toDouble() ?? 1.0;
+    final double safeConv = conv > 0 ? conv : 1.0;
+    final bool autoConv = CalculationService.isProductAutoConvert(prod);
+    final double? savedSecQty = (entry['quantity_secondary_produced'] as num?)?.toDouble();
+    final String sUnitStr = prod['secondary_unit']?.toString().trim() ?? '';
+    final bool hasSec = CalculationService.hasSecondaryUnit(sUnitStr) &&
+        sUnitStr.toLowerCase() != (prod['primary_unit'] ?? '').toString().trim().toLowerCase();
+    final double secProd = autoConv
+        ? (qtyProd / safeConv)
+        : (savedSecQty ?? (qtyProd / safeConv));
+    final remarkText = splitRemarks(entry['remarks']);
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Production Entry Details'),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                CalculationService.formatProductDisplayName(prod['name'], product: prod),
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+              ),
+              const SizedBox(height: 8),
+              if (dt != null) Text('Date: ${FormatService.formatDate(dt)}'),
+              Text('Handled By: ${emp['name'] ?? 'Unknown'}'),
+              Text(
+                'Primary Qty: ${CalculationService.formatStockQuantity(qtyProd)} ${prod['primary_unit'] ?? ''}',
+              ),
+              if (hasSec)
+                Text(
+                  'Secondary Qty: ${CalculationService.formatStockQuantity(secProd)} $sUnitStr',
+                ),
+              const SizedBox(height: 8),
+              if (remarkText.isNotEmpty)
+                RemarkDisplayWidget(remarks: entry['remarks'], label: 'Remark')
+              else
+                Text(
+                  'Remark: —',
+                  style: TextStyle(fontSize: 12.5, color: Colors.grey.shade600),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              _showAddEditDialog(entry);
+            },
+            child: const Text('Edit'),
+          ),
+        ],
+      ),
+    );
+  }
 
   void _showFilterSheet() {
     showModalBottomSheet(
@@ -150,10 +222,10 @@ class _ProductionTabState extends State<ProductionTab> {
     final unitPref = prefs.getString('default_inventory_unit') ?? 'Primary';
 
     setState(() {
-      _products = prods;
-      _employees = emps;
-      _entries = entries;
-      _ratios = ratios;
+      _products = List<dynamic>.from(prods);
+      _employees = List<dynamic>.from(emps);
+      _entries = List<dynamic>.from(entries);
+      _ratios = List<dynamic>.from(ratios);
       _defaultUnit = unitPref;
       _isLoading = false;
     });
@@ -440,10 +512,18 @@ class _ProductionTabState extends State<ProductionTab> {
                         child: PopupMenuButton<String>(
                           icon: const Icon(Icons.more_vert, size: 20),
                           onSelected: (value) {
+                            if (value == 'view') _showEntryDetailsDialog(entry, prod, emp);
                             if (value == 'edit') _showAddEditDialog(entry);
                             if (value == 'delete') _deleteEntry(entry['id']);
                           },
                           itemBuilder: (context) => [
+                            const PopupMenuItem(
+                              value: 'view',
+                              child: ListTile(
+                                leading: Icon(Icons.visibility_outlined),
+                                title: Text("View Details"),
+                              ),
+                            ),
                             const PopupMenuItem(
                               value: 'edit',
                               child: ListTile(
@@ -490,6 +570,12 @@ class _ProductionTabState extends State<ProductionTab> {
                               "By: ${emp['name']}",
                               style: const TextStyle(fontSize: 10),
                             ),
+                            if (splitRemarks(entry['remarks']).isNotEmpty)
+                              RemarkDisplayWidget(
+                                remarks: entry['remarks'],
+                                dense: true,
+                                color: Colors.grey.shade700,
+                              ),
                           ],
                         ),
                       ),
@@ -671,6 +757,7 @@ class _ProductionAddEditDialogState extends State<ProductionAddEditDialog> {
   final _priQtyCtrl = TextEditingController();
   final _secQtyCtrl = TextEditingController();
   final _manualRmQtyCtrl = TextEditingController(text: '1.0');
+  final _remarksCtrl = TextEditingController();
   bool _isUpdatingQty = false;
   bool _saveAsPermanentRatio = true;
   bool _saving = false;
@@ -790,6 +877,7 @@ class _ProductionAddEditDialogState extends State<ProductionAddEditDialog> {
     _manualRmId = _rawMaterialProducts.isNotEmpty ? _toInt(_rawMaterialProducts.first['id']) : null;
 
     if (_isEdit && entry != null) {
+      _remarksCtrl.text = entry['remarks']?.toString() ?? '';
       final prod = _findProduct(_selectedProdId);
       final conv = _convFactor(prod);
       final hasSec = _hasSecondary(prod);
@@ -823,6 +911,7 @@ class _ProductionAddEditDialogState extends State<ProductionAddEditDialog> {
     _priQtyCtrl.dispose();
     _secQtyCtrl.dispose();
     _manualRmQtyCtrl.dispose();
+    _remarksCtrl.dispose();
     super.dispose();
   }
 
@@ -951,6 +1040,7 @@ class _ProductionAddEditDialogState extends State<ProductionAddEditDialog> {
     final double perUnitConsumption = double.tryParse(_manualRmQtyCtrl.text) ?? 1.0;
     final double manualRmDeduct = perUnitConsumption * qtyEntered;
 
+    final trimmedRemark = _remarksCtrl.text.trim();
     final data = <String, dynamic>{
       'product_id': _selectedProdId,
       'quantity_entered': qtyEntered,
@@ -959,6 +1049,7 @@ class _ProductionAddEditDialogState extends State<ProductionAddEditDialog> {
       'quantity_secondary_produced': hasSec ? finalSec : null,
       'handled_by_employee_id': _selectedEmpId,
       'date': _selectedDateTime.toIso8601String(),
+      'remarks': trimmedRemark.isEmpty ? null : trimmedRemark,
       if (productRatios.isEmpty && _manualRmId != null) 'manual_rm_id': _manualRmId,
       if (productRatios.isEmpty && _manualRmId != null) 'manual_rm_qty': manualRmDeduct,
     };
@@ -1388,6 +1479,21 @@ class _ProductionAddEditDialogState extends State<ProductionAddEditDialog> {
                             }
                           }
                         },
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  key: const Key('prod_remarks_field'),
+                  controller: _remarksCtrl,
+                  enabled: !_saving,
+                  minLines: 1,
+                  maxLines: 3,
+                  textInputAction: TextInputAction.newline,
+                  decoration: const InputDecoration(
+                    labelText: "Remark (Optional)",
+                    hintText: "Enter batch, shift, or quality remark",
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
                 ),
               ],
             ),

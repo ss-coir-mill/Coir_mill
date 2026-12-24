@@ -505,6 +505,7 @@ class ProductEntry(Base):
     quantity_secondary_produced = Column(Float, nullable=True) # Stored independent secondary qty when Auto Convert OFF
     date = Column(DateTime, default=datetime.datetime.utcnow)
     handled_by_employee_id = Column(Integer, ForeignKey("employees.id"))
+    remarks = Column(Text, nullable=True)
 
     product = relationship("Product")
     employee = relationship("Employee")
