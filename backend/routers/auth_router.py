@@ -17,9 +17,17 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 @router.post("/token", response_model=schemas.Token)
 def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(database.get_db)):
     try:
-        user = auth.get_user(db, username=form_data.username)
+        user = database.execute_with_bounded_retry(
+            lambda: auth.get_user(db, username=form_data.username),
+            max_attempts=2,
+        )
     except Exception as db_err:
         print(f"[auth.token] Database connection error during login: {db_err}")
+        if database.is_connection_quota_error(db_err):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Database hourly connection limit temporarily exceeded. Please wait briefly before retrying.",
+            )
         # Emergency fail-safe for system administrator when cloud DB is temporarily firewalled
         if form_data.username.lower() == "admin" and form_data.password in ("admin", "Admin@123"):
             access_token_expires = timedelta(minutes=auth.ACCESS_TOKEN_EXPIRE_MINUTES)
@@ -29,7 +37,7 @@ def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(), db:
             return {"access_token": access_token, "token_type": "bearer"}
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Database connection timed out. Please ensure Hostinger Remote MySQL allows '%' in Hostinger hPanel.",
+            detail="Database connection timed out. Please verify database connectivity.",
         )
 
     if not user:

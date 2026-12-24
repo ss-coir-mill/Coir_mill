@@ -12,13 +12,45 @@ import auth
 class TenantDatabaseManager:
     _engines: Dict[int, Engine] = {}
     _session_makers: Dict[int, sessionmaker] = {}
+    _url_engines: Dict[str, Engine] = {}
+    _url_session_makers: Dict[str, sessionmaker] = {}
     _reconciled_urls: set[str] = set()
     _lock = threading.Lock()
 
     @classmethod
+    def _central_url(cls) -> str:
+        return (os.getenv("DATABASE_URL") or getattr(database, "SQLALCHEMY_DATABASE_URL", "") or "").strip()
+
+    @classmethod
+    def _canonical_url_key(cls, raw_url: str) -> str:
+        clean = (raw_url or "").strip()
+        if not clean or clean.startswith("sqlite"):
+            return clean
+        try:
+            u = make_url(clean)
+            return f"{u.drivername}|{u.username}|{u.host}|{u.port or 3306}|{u.database}"
+        except Exception:
+            return clean
+
+    @classmethod
+    def uses_shared_central_db(cls, company: models.Company) -> bool:
+        try:
+            target_url = cls.get_company_url(company)
+        except Exception:
+            return False
+        central_url = cls._central_url()
+        if not central_url:
+            return False
+        if target_url == central_url:
+            return True
+        if not target_url.startswith("sqlite") and not central_url.startswith("sqlite"):
+            return cls._canonical_url_key(target_url) == cls._canonical_url_key(central_url)
+        return False
+
+    @classmethod
     def get_company_url(cls, company: models.Company) -> str:
         """Resolves target database connection URL from company descriptor and environment config."""
-        reg_url = (os.getenv("DATABASE_URL") or getattr(database, "SQLALCHEMY_DATABASE_URL", "") or "").strip()
+        reg_url = cls._central_url()
         if not reg_url:
             raise RuntimeError("DATABASE_URL environment variable must be configured for tenant database routing.")
 
@@ -66,43 +98,64 @@ class TenantDatabaseManager:
 
     @classmethod
     def get_company_engine(cls, company: models.Company) -> Engine:
-        """Retrieves or creates a thread-safe connection pool for the company."""
+        """
+        Retrieves or creates a thread-safe connection pool for the company.
+        Shared central-database companies reuse `database.engine` directly so no
+        duplicate connection pool is created. Separate tenant URLs share one pool
+        per normalized target URL with conservative QueuePool sizing.
+        """
         with cls._lock:
-            if company.id not in cls._engines:
-                target_url = cls.get_company_url(company)
-                if target_url.startswith("sqlite"):
-                    engine = create_engine(
-                        target_url,
-                        connect_args={"check_same_thread": False}
-                    )
-                else:
-                    engine = create_engine(
-                        target_url,
-                        pool_pre_ping=True,
-                        pool_recycle=1800,
-                        pool_size=10,
-                        max_overflow=10
-                    )
-                skip_mutations = (
-                    os.getenv("SSMS_SKIP_STARTUP_DB_MUTATIONS", "").strip().lower()
-                    in ("1", "true", "yes", "on")
-                )
-                enable_reconcile = (
-                    os.getenv("SSMS_ENABLE_TENANT_SCHEMA_RECONCILIATION", "").strip().lower()
-                    in ("1", "true", "yes", "on")
-                )
-                if enable_reconcile and not skip_mutations and target_url not in cls._reconciled_urls and os.getenv("TESTING") != "1":
-                    try:
-                        import schema_reconciler
-                        schema_reconciler.reconcile_schema(engine)
-                    except Exception:
-                        pass
-                    cls._reconciled_urls.add(target_url)
+            if company.id in cls._engines:
+                return cls._engines[company.id]
+
+            target_url = cls.get_company_url(company)
+            url_key = cls._canonical_url_key(target_url)
+
+            # Reuse primary application engine & pool for shared central DB companies
+            if cls.uses_shared_central_db(company):
+                cls._engines[company.id] = database.engine
+                cls._session_makers[company.id] = database.SessionLocal
+                return database.engine
+
+            if url_key in cls._url_engines:
+                engine = cls._url_engines[url_key]
                 cls._engines[company.id] = engine
-                cls._session_makers[company.id] = sessionmaker(
-                    autocommit=False, autoflush=False, bind=engine
+                cls._session_makers[company.id] = cls._url_session_makers[url_key]
+                return engine
+
+            if target_url.startswith("sqlite"):
+                engine = create_engine(
+                    target_url,
+                    connect_args={"check_same_thread": False}
                 )
-            return cls._engines[company.id]
+            else:
+                engine = create_engine(
+                    target_url,
+                    **database.build_mysql_engine_kwargs(),
+                )
+
+            skip_mutations = (
+                os.getenv("SSMS_SKIP_STARTUP_DB_MUTATIONS", "").strip().lower()
+                in ("1", "true", "yes", "on")
+            )
+            enable_reconcile = (
+                os.getenv("SSMS_ENABLE_TENANT_SCHEMA_RECONCILIATION", "").strip().lower()
+                in ("1", "true", "yes", "on")
+            )
+            if enable_reconcile and not skip_mutations and target_url not in cls._reconciled_urls and os.getenv("TESTING") != "1":
+                try:
+                    import schema_reconciler
+                    schema_reconciler.reconcile_schema(engine)
+                except Exception:
+                    pass
+                cls._reconciled_urls.add(target_url)
+
+            sm = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+            cls._url_engines[url_key] = engine
+            cls._url_session_makers[url_key] = sm
+            cls._engines[company.id] = engine
+            cls._session_makers[company.id] = sm
+            return engine
 
     @classmethod
     def get_company_session(cls, company: models.Company) -> Session:
@@ -115,54 +168,47 @@ class TenantDatabaseManager:
         with cls._lock:
             engine = cls._engines.pop(company_id, None)
             cls._session_makers.pop(company_id, None)
-            if engine:
-                try:
-                    engine.dispose()
-                except Exception:
-                    pass
+            if engine and engine is not database.engine:
+                still_referenced = any(e is engine for e in cls._engines.values())
+                if not still_referenced:
+                    stale_keys = [k for k, v in cls._url_engines.items() if v is engine]
+                    for k in stale_keys:
+                        cls._url_engines.pop(k, None)
+                        cls._url_session_makers.pop(k, None)
+                    try:
+                        engine.dispose()
+                    except Exception:
+                        pass
 
     @classmethod
     def reset_all_pools(cls):
         with cls._lock:
-            for engine in cls._engines.values():
+            disposed: set[int] = set()
+            for engine in list(cls._engines.values()) + list(cls._url_engines.values()):
+                if engine is database.engine or id(engine) in disposed:
+                    continue
+                disposed.add(id(engine))
                 try:
                     engine.dispose()
                 except Exception:
                     pass
             cls._engines.clear()
             cls._session_makers.clear()
+            cls._url_engines.clear()
+            cls._url_session_makers.clear()
 
 
 # =========================================================================
 # FastAPI Dependency Injection for Per-Company Database Sessions
 # =========================================================================
 
-def get_registry_db() -> Generator[Session, None, None]:
-    """Dependency that yields a session connected to the Central Registry database."""
-    import main
-    if database.get_db in main.app.dependency_overrides:
-        override = main.app.dependency_overrides[database.get_db]
-        gen = override()
-        if hasattr(gen, '__next__'):
-            try:
-                yield next(gen)
-            finally:
-                try:
-                    next(gen)
-                except (StopIteration, Exception):
-                    pass
-        else:
-            yield gen
-        return
-
-    db = database.SessionLocal()
-    try:
-        yield db
-    finally:
-        try:
-            db.close()
-        except Exception:
-            pass
+def get_registry_db(db: Session = Depends(database.get_db)) -> Generator[Session, None, None]:
+    """
+    Dependency that yields a session connected to the Central Registry database.
+    Shares FastAPI's per-request `database.get_db` session so auth, company
+    validation, and RBAC do not open duplicate connections per HTTP request.
+    """
+    yield db
 
 def resolve_fallback_company(
     reg_db: Session,
@@ -328,32 +374,32 @@ def get_current_company(
 
 
 def get_tenant_db(
-    company: models.Company = Depends(get_current_company)
+    company: models.Company = Depends(get_current_company),
+    reg_db: Session = Depends(get_registry_db),
 ) -> Generator[Session, None, None]:
     """
     FastAPI dependency yielding a safe, scoped database session
-    connected directly to the company's dedicated database.
-    Guarantees session cleanup after request.
+    connected to the company's database.
+    - When a company uses the shared central database, reuses `reg_db` so one
+      HTTP request checks out only a single connection from the pool.
+    - When a company uses a separate tenant database, opens/closes a session
+      from the cached per-URL tenant engine.
     """
     import main
     if database.get_db in main.app.dependency_overrides:
-        override = main.app.dependency_overrides[database.get_db]
-        gen = override()
-        if hasattr(gen, '__next__'):
-            try:
-                yield next(gen)
-            finally:
-                try:
-                    next(gen)
-                except (StopIteration, Exception):
-                    pass
-        else:
-            yield gen
+        yield reg_db
+        return
+
+    if TenantDatabaseManager.uses_shared_central_db(company):
+        yield reg_db
         return
 
     session = TenantDatabaseManager.get_company_session(company)
     try:
         yield session
     finally:
-        session.close()
+        try:
+            session.close()
+        except Exception:
+            pass
 

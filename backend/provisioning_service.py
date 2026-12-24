@@ -86,6 +86,7 @@ class DatabaseProvisioningService:
 
         db_name = company.db_name
 
+        target_engine = None
         try:
             # Step 5: Provision database on server
             target_engine, target_db_url = cls._create_database_on_server(company)
@@ -164,6 +165,13 @@ class DatabaseProvisioningService:
 
             print(f"[ProvisioningService] Error provisioning company {company_id}: {clean_err}")
             return False, f"Provisioning failed: {clean_err}"
+        finally:
+            try:
+                import database as _db_mod
+                if target_engine is not None and target_engine is not _db_mod.engine:
+                    target_engine.dispose()
+            except Exception:
+                pass
 
     @classmethod
     def _create_database_on_server(cls, company: models.Company) -> Tuple[Any, str]:
@@ -211,7 +219,9 @@ class DatabaseProvisioningService:
                 database=company.db_name,
             ).render_as_string(hide_password=False)
             try:
-                direct_engine = create_engine(dedicated_url, pool_pre_ping=True, pool_recycle=3600)
+                import database as _db_mod
+                pool_kwargs = _db_mod.build_mysql_engine_kwargs()
+                direct_engine = create_engine(dedicated_url, **pool_kwargs)
                 with direct_engine.connect() as conn:
                     conn.execute(text("SELECT 1"))
                 print(f"[ProvisioningService] Connected to dedicated database '{company.db_name}'.")
@@ -221,23 +231,25 @@ class DatabaseProvisioningService:
 
             try:
                 if admin_url:
-                    admin_engine = create_engine(admin_url, pool_pre_ping=True)
-                    with admin_engine.connect() as conn:
-                        conn.execute(text(
-                            f"CREATE DATABASE IF NOT EXISTS `{company.db_name}` "
-                            f"CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
-                        ))
-                        conn.commit()
-                    admin_engine.dispose()
-                    target_engine = create_engine(dedicated_url, pool_pre_ping=True, pool_recycle=3600)
+                    admin_engine = create_engine(admin_url, pool_pre_ping=True, pool_size=1, max_overflow=0)
+                    try:
+                        with admin_engine.connect() as conn:
+                            conn.execute(text(
+                                f"CREATE DATABASE IF NOT EXISTS `{company.db_name}` "
+                                f"CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+                            ))
+                            conn.commit()
+                    finally:
+                        admin_engine.dispose()
+                    target_engine = create_engine(dedicated_url, **pool_kwargs)
                     return target_engine, dedicated_url
             except Exception as create_err:
                 print(f"[ProvisioningService] Dynamic CREATE DATABASE failed ({create_err}). Utilizing primary database with tenant isolation.")
 
-        # Shared multi-tenant database fallback (central DATABASE_URL)
+        # Shared multi-tenant database fallback (central DATABASE_URL) -> reuse shared app engine
         company.db_name = def_db
-        target_engine = create_engine(reg_url, pool_pre_ping=True, pool_recycle=3600)
-        return target_engine, reg_url
+        import database as _db_mod
+        return _db_mod.engine, reg_url
 
     @classmethod
     def _apply_company_schema(cls, target_engine):

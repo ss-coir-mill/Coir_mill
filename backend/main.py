@@ -33,8 +33,13 @@ def init_db_safely():
     print("[main] Verifying database connectivity...")
     try:
         from sqlalchemy import text
-        with engine.connect() as conn:
-            conn.execute(text("SELECT 1"))
+        from database import execute_with_bounded_retry
+
+        def _probe():
+            with engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+
+        execute_with_bounded_retry(_probe, max_attempts=2)
         print("[main] Database connection established successfully.")
     except Exception as conn_err:
         print(f"[main] WARNING: Could not connect to database: {conn_err}")
@@ -52,21 +57,29 @@ def init_db_safely():
         print(f"[main] Note during schema reconciliation: {e}")
 
     # 2. Synchronize Central Permission Registry safely
+    db = SessionLocal()
     try:
         import permission_registry
-        db = SessionLocal()
         permission_registry.sync_permissions(db)
-        db.close()
     except Exception as e:
         print(f"[main] Permission sync notice: {e}")
+    finally:
+        try:
+            db.close()
+        except Exception:
+            pass
 
     # 3. Create Default Admin safely
+    db = SessionLocal()
     try:
-        db = SessionLocal()
         auth.setup_default_admin(db)
-        db.close()
     except Exception as e:
         print(f"[main] Note setting up default admin: {e}")
+    finally:
+        try:
+            db.close()
+        except Exception:
+            pass
 
     return True
 
@@ -107,8 +120,9 @@ app.include_router(financial_period_router.router)
 app.include_router(party_router.router)
 
 
-import os
-from fastapi import Depends, HTTPException, Response
+import threading
+import time as _time
+from fastapi import Depends, HTTPException, Query, Response
 from fastapi.responses import FileResponse
 from services.media_storage_service import get_media_blob
 
@@ -148,19 +162,63 @@ app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
 def read_root():
     return {"message": "Welcome to the Account Manager API"}
 
-@app.get("/health")
-def health_check():
-    db_status = "connected"
+_HEALTH_LOCK = threading.Lock()
+_HEALTH_CACHE: dict = {"checked_at": 0.0, "database": None, "quota_blocked": False}
+
+
+def _health_ttl_seconds() -> int:
     try:
-        from sqlalchemy import text
-        with engine.connect() as conn:
-            conn.execute(text("SELECT 1"))
+        return max(0, int(os.getenv("HEALTH_CHECK_CACHE_SECONDS", "15")))
+    except ValueError:
+        return 15
+
+
+def _health_quota_cooldown_seconds() -> int:
+    try:
+        return max(5, int(os.getenv("HEALTH_QUOTA_COOLDOWN_SECONDS", "60")))
+    except ValueError:
+        return 60
+
+
+@app.get("/health")
+def health_check(fresh: bool = Query(False)):
+    now = _time.monotonic()
+    with _HEALTH_LOCK:
+        cached_db = _HEALTH_CACHE.get("database")
+        checked_at = float(_HEALTH_CACHE.get("checked_at") or 0.0)
+        quota_blocked = bool(_HEALTH_CACHE.get("quota_blocked"))
+        ttl = _health_quota_cooldown_seconds() if quota_blocked else _health_ttl_seconds()
+        if not fresh and cached_db is not None and (now - checked_at) < ttl:
+            return {
+                "status": "healthy",
+                "service": "Account Manager API",
+                "database": cached_db,
+            }
+
+    from sqlalchemy import text
+    from database import execute_with_bounded_retry, is_connection_quota_error
+
+    db_status = "connected"
+    quota_err = False
+    try:
+        def _ping():
+            with engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+
+        execute_with_bounded_retry(_ping, max_attempts=2)
     except Exception as e:
+        quota_err = is_connection_quota_error(e)
         db_status = f"unreachable: {e}"
+
+    with _HEALTH_LOCK:
+        _HEALTH_CACHE["checked_at"] = _time.monotonic()
+        _HEALTH_CACHE["database"] = db_status
+        _HEALTH_CACHE["quota_blocked"] = quota_err
+
     return {
         "status": "healthy",
         "service": "Account Manager API",
-        "database": db_status
+        "database": db_status,
     }
 
 def _require_debug_access(
@@ -252,6 +310,19 @@ async def background_notification_health_loop():
 async def start_notification_health_scheduler():
     if _is_env_enabled("SSMS_ENABLE_NOTIFICATION_SCHEDULER", default=False):
         asyncio.create_task(background_notification_health_loop())
+
+
+@app.on_event("shutdown")
+def dispose_database_pools_on_shutdown():
+    try:
+        from tenant_db_manager import TenantDatabaseManager
+        TenantDatabaseManager.reset_all_pools()
+    except Exception as e:
+        print(f"[main] Shutdown tenant pool disposal note: {e}")
+    try:
+        engine.dispose()
+    except Exception as e:
+        print(f"[main] Shutdown engine disposal note: {e}")
 
 
 # --- Mount Frontend Web Build for Seamless Browser Viewing ---

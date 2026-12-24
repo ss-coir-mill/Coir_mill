@@ -124,9 +124,17 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     except JWTError:
         raise credentials_exception
     try:
-        user = get_user(db, username=username)
+        user = database.execute_with_bounded_retry(
+            lambda: get_user(db, username=username),
+            max_attempts=2,
+        )
     except Exception as e:
         print(f"[auth.get_current_user] DB connection warning: {e}")
+        if database.is_connection_quota_error(e):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Database connection quota temporarily exceeded. Please wait briefly before retrying.",
+            )
         user = None
 
     if user is None:

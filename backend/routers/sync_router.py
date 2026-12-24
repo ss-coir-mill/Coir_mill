@@ -1013,11 +1013,17 @@ def _open_sync_read_session(
         reg_db=reg_db,
         current_user=current_user,
     )
+    if TenantDatabaseManager.uses_shared_central_db(company):
+        yield reg_db, company.id
+        return
     session = TenantDatabaseManager.get_company_session(company)
     try:
         yield session, company.id
     finally:
-        session.close()
+        try:
+            session.close()
+        except Exception:
+            pass
 
 
 @router.post("/query")
