@@ -174,6 +174,21 @@ def test_employee_type_default_create_edit_and_filters(hr_client):
     assert rep_res.status_code == 200
     assert rep_res.json()["employee"]["employee_type"] == "External Employee"
 
+    # Payroll preview includes normalized employee_type for selected Company + External employees
+    prev_res = client.post(
+        "/hr/payroll/preview",
+        headers=hdrs,
+        json={
+            "from_date": "2026-12-01",
+            "to_date": "2026-12-24",
+            "employee_ids": [91001, 91002],
+        },
+    )
+    assert prev_res.status_code == 200, prev_res.text
+    prev_emps = {e["employee_id"]: e for e in prev_res.json().get("employees", [])}
+    assert prev_emps[91001]["employee_type"] == "Company Employee"
+    assert prev_emps[91002]["employee_type"] == "External Employee"
+
 
 def test_attendance_and_payroll_avoid_n_plus_one_queries(hr_client):
     client, hdrs = hr_client

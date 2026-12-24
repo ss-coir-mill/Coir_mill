@@ -1237,9 +1237,14 @@ class _WagesTabState extends State<WagesTab> {
     final fromCtrl = TextEditingController(text: FormatService.formatDate(fromDate));
     final toCtrl = TextEditingController(text: FormatService.formatDate(toDate));
     final payrollRemarkCtrl = TextEditingController();
+    final empSearchCtrl = TextEditingController();
 
-    Set<String> selectedWageTypes = {'Hourly', 'Daily', 'Weekly', 'Monthly'};
-    List<Map<String, dynamic>> filteredEmployees = [];
+    final configuredCategories = api.getConfigList('Wage Type', EmployeeTypeHelper.defaultCategories);
+    final categories = EmployeeTypeHelper.categoryOptions(allEmployees, configured: configuredCategories);
+    final empTypes = EmployeeTypeHelper.employeeTypeOptions(allEmployees);
+    String selectedCategory = 'ALL';
+    String selectedEmployeeType = 'ALL';
+    String empSearchQuery = '';
     // Never auto-select all employees; user chooses specific employees or explicitly clicks Select All.
     Set<int> selectedEmployeeIds = {};
 
@@ -1250,25 +1255,18 @@ class _WagesTabState extends State<WagesTab> {
       return int.tryParse(raw?.toString() ?? '');
     }
 
-    void updateFilteredEmployees() {
-      filteredEmployees = allEmployees.where((e) {
-        final rawActive = (e is Map) ? e['is_active'] : true;
-        final isActive = rawActive == null
-            ? true
-            : (rawActive is bool
-                ? rawActive
-                : (rawActive is num
-                    ? rawActive != 0
-                    : !{'false', '0', 'inactive'}.contains(rawActive.toString().trim().toLowerCase())));
-        if (!isActive) return false;
-        final wt = (e['wage_type']?.toString().trim().isNotEmpty ?? false) ? e['wage_type'].toString().trim() : 'Daily';
-        return selectedWageTypes.contains(wt);
-      }).map((e) => Map<String, dynamic>.from(e as Map)).toList();
-      final validIds = filteredEmployees.map(parseEmpId).whereType<int>().toSet();
-      selectedEmployeeIds.removeWhere((id) => !validIds.contains(id));
+    List<String> resolveTargetWageTypes() {
+      final chosen = <String>{};
+      for (final e in allEmployees) {
+        if (e is! Map) continue;
+        final id = parseEmpId(Map<String, dynamic>.from(e));
+        if (id != null && selectedEmployeeIds.contains(id)) {
+          chosen.add(EmployeeTypeHelper.normalizeCategory(e['wage_type']));
+        }
+      }
+      if (chosen.isNotEmpty) return chosen.toList();
+      return categories.where((c) => c != 'ALL').toList();
     }
-
-    updateFilteredEmployees();
 
     Map<String, dynamic>? previewData;
     bool isLoadingPreview = false;
@@ -1279,6 +1277,26 @@ class _WagesTabState extends State<WagesTab> {
       builder: (dialogCtx) {
         return StatefulBuilder(
           builder: (dialogCtx, setDialogState) {
+            final isDark = Theme.of(dialogCtx).brightness == Brightness.dark;
+            final activeCategory = categories.contains(selectedCategory) ? selectedCategory : 'ALL';
+            final activeEmpType = empTypes.contains(selectedEmployeeType) ? selectedEmployeeType : 'ALL';
+            final allActiveEmployees = allEmployees.where(EmployeeTypeHelper.isActive).toList();
+            final partitioned = EmployeeTypeHelper.partitionAndGroup(
+              allEmployees,
+              selectedCategory: activeCategory,
+              selectedEmployeeType: activeEmpType,
+              searchQuery: empSearchQuery,
+            );
+            final activeFilteredEmployees = <Map<String, dynamic>>[
+              ...partitioned.companyActive.map((e) => Map<String, dynamic>.from(e as Map)),
+              ...partitioned.otherActiveGroups.expand(
+                (g) => g.employees.map((e) => Map<String, dynamic>.from(e as Map)),
+              ),
+            ];
+            final bool hasSearch = empSearchQuery.trim().isNotEmpty;
+            final bool hasSpecificNonCompanyFilter =
+                activeEmpType != 'ALL' && activeEmpType != EmployeeTypeHelper.companyEmployee;
+
             Future<void> runPreview() async {
               if (selectedEmployeeIds.isEmpty) {
                 setDialogState(() {
@@ -1295,7 +1313,7 @@ class _WagesTabState extends State<WagesTab> {
                 final res = await api.previewPayroll(
                   FormatService.toIsoDate(fromCtrl.text),
                   FormatService.toIsoDate(toCtrl.text),
-                  selectedWageTypes.toList(),
+                  resolveTargetWageTypes(),
                   selectedEmployeeIds.toList(),
                 );
                 if (dialogCtx.mounted) {
@@ -1312,6 +1330,57 @@ class _WagesTabState extends State<WagesTab> {
                   });
                 }
               }
+            }
+
+            Widget buildEmpCheckbox(Map<String, dynamic> emp, {bool isInactive = false}) {
+              final empId = parseEmpId(emp);
+              if (empId == null) return const SizedBox.shrink();
+              final empType = EmployeeTypeHelper.normalize(emp['employee_type']);
+              final cat = EmployeeTypeHelper.normalizeCategory(emp['wage_type']);
+              return CheckboxListTile(
+                dense: true,
+                title: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        emp['name']?.toString() ?? '',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: EmployeeTypeHelper.badgeColor(empType, isDark: isDark),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        EmployeeTypeHelper.shortLabel(empType),
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                          color: EmployeeTypeHelper.textColor(empType, isDark: isDark),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                subtitle: Text(
+                  '$cat • ${(emp['daily_working_hours'] ?? 8)} hrs/day${isInactive ? ' • Inactive' : ''}',
+                ),
+                value: selectedEmployeeIds.contains(empId),
+                onChanged: (bool? checked) {
+                  setDialogState(() {
+                    if (checked == true) {
+                      selectedEmployeeIds.add(empId);
+                    } else {
+                      selectedEmployeeIds.remove(empId);
+                    }
+                    previewData = null;
+                    previewError = null;
+                  });
+                },
+              );
             }
 
             final previewList = (previewData?['employees'] as List?)
@@ -1335,49 +1404,130 @@ class _WagesTabState extends State<WagesTab> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text(
-                        'Select date range & employees, then Preview attendance-based earnings across calendar months, holidays, permission deductions, and daily adjustments.',
+                        'Select date range & employees (Company Employees & Other Employee Types), then Preview attendance-based earnings across calendar months, holidays, permission deductions, and daily adjustments.',
                         style: TextStyle(fontSize: 13, color: Colors.grey),
                       ),
                       const SizedBox(height: 12),
-                      const Text('Filter by Wage Types:', style: TextStyle(fontWeight: FontWeight.bold)),
+                      TextField(
+                        key: const Key('payroll_emp_search_field'),
+                        controller: empSearchCtrl,
+                        decoration: InputDecoration(
+                          hintText: 'Search employees by name, category, type...',
+                          prefixIcon: const Icon(Icons.search, size: 19),
+                          suffixIcon: empSearchQuery.isNotEmpty
+                              ? IconButton(
+                                  icon: const Icon(Icons.clear, size: 18),
+                                  onPressed: () {
+                                    empSearchCtrl.clear();
+                                    setDialogState(() {
+                                      empSearchQuery = '';
+                                      previewData = null;
+                                    });
+                                  },
+                                )
+                              : null,
+                          isDense: true,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                        onChanged: (v) => setDialogState(() {
+                          empSearchQuery = v;
+                          previewData = null;
+                        }),
+                      ),
                       const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8.0,
-                        children: ['Hourly', 'Daily', 'Weekly', 'Monthly'].map((wt) {
-                          return FilterChip(
-                            label: Text(wt),
-                            selected: selectedWageTypes.contains(wt),
-                            onSelected: (bool selected) {
-                              setDialogState(() {
-                                if (selected) {
-                                  selectedWageTypes.add(wt);
-                                } else if (selectedWageTypes.length > 1) {
-                                  selectedWageTypes.remove(wt);
+                      Row(
+                        children: [
+                          Expanded(
+                            child: DropdownButtonFormField<String>(
+                              key: const Key('payroll_category_filter_dropdown'),
+                              value: activeCategory,
+                              isExpanded: true,
+                              decoration: const InputDecoration(
+                                labelText: 'Employee Category',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                                contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                              ),
+                              items: categories.map((cat) {
+                                final cnt = allActiveEmployees
+                                    .where((e) => EmployeeTypeHelper.matchesFilters(
+                                          e,
+                                          selectedCategory: cat,
+                                          selectedEmployeeType: activeEmpType,
+                                          searchQuery: empSearchQuery,
+                                        ))
+                                    .length;
+                                return DropdownMenuItem<String>(
+                                  value: cat,
+                                  child: Text('$cat ($cnt)', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
+                                );
+                              }).toList(),
+                              onChanged: (v) {
+                                if (v != null) {
+                                  setDialogState(() {
+                                    selectedCategory = v;
+                                    previewData = null;
+                                  });
                                 }
-                                updateFilteredEmployees();
-                                previewData = null;
-                              });
-                            },
-                          );
-                        }).toList(),
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: DropdownButtonFormField<String>(
+                              key: const Key('payroll_type_filter_dropdown'),
+                              value: activeEmpType,
+                              isExpanded: true,
+                              decoration: const InputDecoration(
+                                labelText: 'Employee Type',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                                contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                              ),
+                              items: empTypes.map((et) {
+                                final cnt = allActiveEmployees
+                                    .where((e) => EmployeeTypeHelper.matchesFilters(
+                                          e,
+                                          selectedCategory: activeCategory,
+                                          selectedEmployeeType: et,
+                                          searchQuery: empSearchQuery,
+                                        ))
+                                    .length;
+                                return DropdownMenuItem<String>(
+                                  value: et,
+                                  child: Text('$et ($cnt)', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
+                                );
+                              }).toList(),
+                              onChanged: (v) {
+                                if (v != null) {
+                                  setDialogState(() {
+                                    selectedEmployeeType = v;
+                                    previewData = null;
+                                  });
+                                }
+                              },
+                            ),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 10),
                       ExpansionTile(
                         initiallyExpanded: true,
-                        title: Text('Select Employees (${selectedEmployeeIds.length} selected of ${filteredEmployees.length})'),
+                        title: Text('Select Employees (${selectedEmployeeIds.length} selected of ${activeFilteredEmployees.length})'),
                         children: [
                           Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                             child: Row(
                               children: [
                                 TextButton.icon(
-                                  onPressed: filteredEmployees.isEmpty
+                                  onPressed: activeFilteredEmployees.isEmpty
                                       ? null
                                       : () => setDialogState(() {
-                                            selectedEmployeeIds = filteredEmployees
-                                                .map(parseEmpId)
-                                                .whereType<int>()
-                                                .toSet();
+                                            for (final emp in activeFilteredEmployees) {
+                                              final id = parseEmpId(emp);
+                                              if (id != null) selectedEmployeeIds.add(id);
+                                            }
                                             previewData = null;
                                             previewError = null;
                                           }),
@@ -1398,26 +1548,93 @@ class _WagesTabState extends State<WagesTab> {
                               ],
                             ),
                           ),
-                          ...filteredEmployees.map((emp) {
-                            final empId = parseEmpId(emp);
-                            if (empId == null) return const SizedBox.shrink();
-                            return CheckboxListTile(
-                              title: Text(emp['name'] ?? ''),
-                              subtitle: Text('${emp['wage_type']} • ${(emp['daily_working_hours'] ?? 8)} hrs/day'),
-                              value: selectedEmployeeIds.contains(empId),
-                              onChanged: (bool? checked) {
-                                setDialogState(() {
-                                  if (checked == true) {
-                                    selectedEmployeeIds.add(empId);
-                                  } else {
-                                    selectedEmployeeIds.remove(empId);
-                                  }
-                                  previewData = null;
-                                  previewError = null;
-                                });
-                              },
-                            );
-                          }),
+                          if (partitioned.isAllEmpty)
+                            const Padding(
+                              padding: EdgeInsets.all(12),
+                              child: Text('No matching employees for current filters.'),
+                            ),
+                          if (partitioned.companyActive.isNotEmpty) ...[
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  'Company Employees (${partitioned.companyActive.length})',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 12.5,
+                                    color: Theme.of(dialogCtx).primaryColor,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            ...partitioned.companyActive
+                                .map((emp) => buildEmpCheckbox(Map<String, dynamic>.from(emp as Map))),
+                          ],
+                          for (final grp in partitioned.otherActiveGroups)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              child: Card(
+                                elevation: 0,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                  side: BorderSide(
+                                    color: EmployeeTypeHelper.textColor(grp.employeeType, isDark: isDark)
+                                        .withValues(alpha: 0.35),
+                                  ),
+                                ),
+                                child: ExpansionTile(
+                                  key: Key('payroll_emp_group_${grp.groupKey}_${hasSearch || hasSpecificNonCompanyFilter || partitioned.companyActive.isEmpty}'),
+                                  initiallyExpanded: hasSearch || hasSpecificNonCompanyFilter || partitioned.companyActive.isEmpty,
+                                  dense: true,
+                                  leading: Icon(
+                                    Icons.groups_2_outlined,
+                                    size: 18,
+                                    color: EmployeeTypeHelper.textColor(grp.employeeType, isDark: isDark),
+                                  ),
+                                  title: Text(
+                                    grp.title,
+                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                                  ),
+                                  subtitle: Text(
+                                    EmployeeTypeHelper.subtitleHint(grp.employeeType),
+                                    style: const TextStyle(fontSize: 10.5),
+                                  ),
+                                  children: grp.employees
+                                      .map((emp) => buildEmpCheckbox(Map<String, dynamic>.from(emp as Map)))
+                                      .toList(),
+                                ),
+                              ),
+                            ),
+                          if (partitioned.inactive.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              child: Card(
+                                elevation: 0,
+                                color: isDark ? Colors.grey.shade900 : Colors.grey.shade100,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                  side: BorderSide(color: Colors.grey.shade400),
+                                ),
+                                child: ExpansionTile(
+                                  key: Key('payroll_inactive_employees_section_$hasSearch'),
+                                  initiallyExpanded: hasSearch,
+                                  dense: true,
+                                  leading: Icon(Icons.person_off_outlined, size: 18, color: Colors.grey.shade700),
+                                  title: Text(
+                                    'Inactive Employees (${partitioned.inactive.length})',
+                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                                  ),
+                                  subtitle: const Text(
+                                    'Collapsed by default • Excluded from Select All',
+                                    style: TextStyle(fontSize: 10.5),
+                                  ),
+                                  children: partitioned.inactive
+                                      .map((emp) => buildEmpCheckbox(Map<String, dynamic>.from(emp as Map), isInactive: true))
+                                      .toList(),
+                                ),
+                              ),
+                            ),
                         ],
                       ),
                       const SizedBox(height: 10),
@@ -1553,7 +1770,7 @@ class _WagesTabState extends State<WagesTab> {
                                       children: [
                                         Expanded(
                                           child: Text(
-                                            '${p['employee_name']} (${p['wage_type']}, ${p['daily_working_hours']}h/d)',
+                                            '${p['employee_name']} (${EmployeeTypeHelper.shortLabel(p['employee_type'])}, ${p['wage_type']}, ${p['daily_working_hours']}h/d)',
                                             style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                                           ),
                                         ),
@@ -1615,7 +1832,7 @@ class _WagesTabState extends State<WagesTab> {
                       final count = await api.createPayroll(
                         FormatService.toIsoDate(fromCtrl.text),
                         FormatService.toIsoDate(toCtrl.text),
-                        selectedWageTypes.toList(),
+                        resolveTargetWageTypes(),
                         selectedEmployeeIds.toList(),
                         remarks: payrollRemarkCtrl.text.trim(),
                       );
@@ -1650,7 +1867,12 @@ class _WagesTabState extends State<WagesTab> {
           },
         );
       },
-    );
+    ).then((_) {
+      fromCtrl.dispose();
+      toCtrl.dispose();
+      payrollRemarkCtrl.dispose();
+      empSearchCtrl.dispose();
+    });
   }
   void _openPayrollBatchScreen(Map<String, dynamic> batch) {
     Navigator.push(

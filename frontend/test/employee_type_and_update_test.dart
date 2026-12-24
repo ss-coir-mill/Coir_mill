@@ -48,6 +48,24 @@ class _GroupedHrFakeApi extends ApiService {
       [];
 
   @override
+  Future<List<Map<String, dynamic>>> getPayrollHistory() async => [];
+
+  @override
+  Future<int> createPayroll(
+    String fromDate,
+    String toDate,
+    List<String> targetWageTypes,
+    List<int> selectedEmployeeIds, {
+    bool allowDuplicatePeriod = false,
+    String? remarks,
+  }) async {
+    lastCreatePayrollEmployeeIds = List<int>.from(selectedEmployeeIds);
+    return selectedEmployeeIds.length;
+  }
+
+  List<int>? lastCreatePayrollEmployeeIds;
+
+  @override
   Future<bool> saveAttendanceRecord(Map<String, dynamic> data) async {
     savedAttendanceCalls.add(Map<String, dynamic>.from(data));
     return true;
@@ -309,6 +327,71 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Vikram'), findsOneWidget);
       expect(find.text('Ramesh'), findsNothing);
+    });
+
+    testWidgets('Create Payroll dialog displays Employee Type options, other employee types, search & creates payroll for External Employee', (tester) async {
+      final api = _GroupedHrFakeApi(
+        mockEmployees: [
+          ...sampleEmployees,
+          {
+            'id': 4,
+            'name': 'Karan Piece',
+            'designation': 'Binder',
+            'phone': '444',
+            'wage_type': 'Per Unit',
+            'wage_rate': 12,
+            'daily_working_hours': 8.0,
+            'employee_type': 'Consultant',
+            'is_active': true,
+          },
+        ],
+      );
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<ApiService>.value(value: api),
+            ChangeNotifierProvider<CompanyProvider>.value(value: makeCompanyProvider()..isGlobalAdmin = true),
+          ],
+          child: const MaterialApp(home: Scaffold(body: WagesTab())),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Create Payroll'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      expect(find.byKey(const Key('payroll_emp_search_field')), findsOneWidget);
+      expect(find.byKey(const Key('payroll_category_filter_dropdown')), findsOneWidget);
+      expect(find.byKey(const Key('payroll_type_filter_dropdown')), findsOneWidget);
+
+      // Company Employees expanded, Other Employee Types & Inactive collapsible
+      expect(find.text('Company Employees (1)'), findsOneWidget);
+      expect(find.text('Ramesh'), findsOneWidget);
+      expect(find.text('External Employee • Hourly (1)'), findsOneWidget);
+      expect(find.text('Consultant • Per Unit (1)'), findsOneWidget);
+      expect(find.text('Inactive Employees (1)'), findsOneWidget);
+
+      // Selecting External Employee from Employee Type dropdown exposes Vikram
+      await tester.tap(find.byKey(const Key('payroll_type_filter_dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('External Employee (1)').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Vikram'), findsOneWidget);
+
+      // Select Vikram and submit Create Payroll
+      await tester.ensureVisible(find.text('Vikram'));
+      await tester.tap(find.text('Vikram'));
+      await tester.pumpAndSettle();
+
+      final createBtn = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.widgetWithText(FilledButton, 'Create Payroll'),
+      );
+      await tester.tap(createBtn);
+      await tester.pumpAndSettle();
+
+      expect(api.lastCreatePayrollEmployeeIds, equals([2]));
     });
   });
 

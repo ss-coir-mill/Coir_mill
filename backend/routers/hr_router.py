@@ -1928,6 +1928,7 @@ def _build_company_payroll_previews(
         calc["link_wage_record_ids"] = [
             w.id for w in (job_work_rows + advance_rows + deduction_rows + payment_rows) if w.id is not None
         ]
+        calc["employee_type"] = normalize_employee_type(getattr(emp, "employee_type", None))
         calc["has_previous_arrears"] = len(carried_source_payrolls) > 0
         overlaps = overlapping_by_emp.get(emp.id, [])
         calc["has_overlapping_payroll"] = len(overlaps) > 0

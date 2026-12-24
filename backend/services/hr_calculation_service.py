@@ -1008,6 +1008,7 @@ def calculate_employee_period_payroll(
     return {
         "employee_id": getattr(emp, "id", None),
         "employee_name": getattr(emp, "name", ""),
+        "employee_type": (getattr(emp, "employee_type", None) or "").strip() or "Company Employee",
         "designation": getattr(emp, "designation", ""),
         "from_date": from_date.isoformat(),
         "to_date": to_date.isoformat(),
