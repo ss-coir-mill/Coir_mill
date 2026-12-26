@@ -252,13 +252,14 @@ class _VehicleDocumentDialogState extends State<VehicleDocumentDialog> {
               const SizedBox(height: 12),
               DropdownButtonFormField<String>(
                 value: _status,
+                isExpanded: true,
                 decoration: const InputDecoration(
                   labelText: 'Status',
                   border: OutlineInputBorder(),
                   isDense: true,
                 ),
                 items: _statusOptions
-                    .map((t) => DropdownMenuItem(value: t, child: Text(t)))
+                    .map((t) => DropdownMenuItem(value: t, child: Text(t, overflow: TextOverflow.ellipsis)))
                     .toList(),
                 onChanged: (val) => setState(() => _status = val!),
               ),
@@ -273,7 +274,10 @@ class _VehicleDocumentDialogState extends State<VehicleDocumentDialog> {
               ),
               const SizedBox(height: 12),
               ListTile(
-                title: Text(_fileName ?? 'No file selected'),
+                title: Text(
+                  _fileName ?? 'No file selected',
+                  overflow: TextOverflow.ellipsis,
+                ),
                 trailing: IconButton(
                   icon: const Icon(Icons.attach_file),
                   onPressed: _pickFile,

@@ -140,10 +140,14 @@ void main() {
       await tester.enterText(find.byKey(const Key('jw_emp_search_field')), 'Employee 2');
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Employee 2 Full Name Test Alignment'));
+      final emp2Finder = find.text('Employee 2 Full Name Test Alignment');
+      await tester.ensureVisible(emp2Finder);
+      await tester.pumpAndSettle();
+      await tester.tap(emp2Finder);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
 
+      await tester.ensureVisible(find.byKey(const Key('jw_save_btn')));
       await tester.tap(find.byKey(const Key('jw_save_btn')));
       await tester.pumpAndSettle();
       expect(savedPayload, isNotNull);

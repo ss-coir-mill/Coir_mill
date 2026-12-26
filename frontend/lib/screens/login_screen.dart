@@ -154,7 +154,7 @@ class _LoginScreenState extends State<LoginScreen> {
             children: [
               Icon(Icons.dns, color: Colors.teal),
               SizedBox(width: 8),
-              Text("Server & Database Settings"),
+              Expanded(child: Text("Server & Database Settings")),
             ],
           ),
           content: SingleChildScrollView(

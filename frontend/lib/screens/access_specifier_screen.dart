@@ -262,35 +262,42 @@ class _AccessSpecifierScreenState extends State<AccessSpecifierScreen> {
             children: [
               Icon(Icons.person_add, color: Colors.teal),
               SizedBox(width: 8),
-              Text("Assign User to Company"),
+              Expanded(child: Text("Assign User to Company")),
             ],
           ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              DropdownButtonFormField<int>(
-                value: selectedUserId,
-                decoration: const InputDecoration(labelText: "Select User", border: OutlineInputBorder()),
-                items: availableUsers.map((u) {
-                  return DropdownMenuItem<int>(
-                    value: u['id'] as int,
-                    child: Text("${u['username']} (${u['role'] ?? 'User'})"),
-                  );
-                }).toList(),
-                onChanged: (val) => setDlgState(() => selectedUserId = val),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  DropdownButtonFormField<int>(
+                    value: selectedUserId,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: "Select User", border: OutlineInputBorder()),
+                    items: availableUsers.map((u) {
+                      return DropdownMenuItem<int>(
+                        value: u['id'] as int,
+                        child: Text("${u['username']} (${u['role'] ?? 'User'})", overflow: TextOverflow.ellipsis),
+                      );
+                    }).toList(),
+                    onChanged: (val) => setDlgState(() => selectedUserId = val),
+                  ),
+                  const SizedBox(height: 16),
+                  DropdownButtonFormField<String>(
+                    value: selectedRole,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: "Company Role", border: OutlineInputBorder()),
+                    items: (_availableRoles.isNotEmpty
+                            ? _availableRoles.map((r) => r['name']?.toString() ?? 'OrgAdmin').toSet().toList()
+                            : ['OrgAdmin', 'SuperAdmin'])
+                        .map((r) => DropdownMenuItem(value: r, child: Text(r, overflow: TextOverflow.ellipsis)))
+                        .toList(),
+                    onChanged: (val) => setDlgState(() => selectedRole = val ?? 'OrgAdmin'),
+                  ),
+                ],
               ),
-              const SizedBox(height: 16),
-              DropdownButtonFormField<String>(
-                value: selectedRole,
-                decoration: const InputDecoration(labelText: "Company Role", border: OutlineInputBorder()),
-                items: (_availableRoles.isNotEmpty
-                        ? _availableRoles.map((r) => r['name']?.toString() ?? 'OrgAdmin').toSet().toList()
-                        : ['OrgAdmin', 'SuperAdmin'])
-                    .map((r) => DropdownMenuItem(value: r, child: Text(r)))
-                    .toList(),
-                onChanged: (val) => setDlgState(() => selectedRole = val ?? 'OrgAdmin'),
-              ),
-            ],
+            ),
           ),
           actions: [
             TextButton(
@@ -333,23 +340,29 @@ class _AccessSpecifierScreenState extends State<AccessSpecifierScreen> {
             children: [
               const Icon(Icons.manage_accounts, color: Colors.teal),
               const SizedBox(width: 8),
-              Text("Change Role: ${user['username'] ?? 'User'}"),
+              Expanded(child: Text("Change Role: ${user['username'] ?? 'User'}")),
             ],
           ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              DropdownButtonFormField<String>(
-                value: newRole,
-                decoration: const InputDecoration(labelText: "Company Role", border: OutlineInputBorder()),
-                items: (_availableRoles.isNotEmpty
-                        ? _availableRoles.map((r) => r['name']?.toString() ?? 'User').toSet().toList()
-                        : ['CompanyAdmin', 'Admin', 'Manager', 'Accountant', 'SalesUser', 'PurchaseUser', 'HRUser', 'Staff', 'ReadOnly', 'User'])
-                    .map((r) => DropdownMenuItem(value: r, child: Text(r)))
-                    .toList(),
-                onChanged: (val) => setDlgState(() => newRole = val ?? currentRole),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  DropdownButtonFormField<String>(
+                    value: newRole,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: "Company Role", border: OutlineInputBorder()),
+                    items: (_availableRoles.isNotEmpty
+                            ? _availableRoles.map((r) => r['name']?.toString() ?? 'User').toSet().toList()
+                            : ['CompanyAdmin', 'Admin', 'Manager', 'Accountant', 'SalesUser', 'PurchaseUser', 'HRUser', 'Staff', 'ReadOnly', 'User'])
+                        .map((r) => DropdownMenuItem(value: r, child: Text(r, overflow: TextOverflow.ellipsis)))
+                        .toList(),
+                    onChanged: (val) => setDlgState(() => newRole = val ?? currentRole),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
           actions: [
             TextButton(
@@ -392,7 +405,9 @@ class _AccessSpecifierScreenState extends State<AccessSpecifierScreen> {
                   children: [
                     // Top Company Bar
                     Container(
-                      color: Colors.teal.shade50,
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? Colors.teal.withValues(alpha: 0.16)
+                          : Colors.teal.shade50,
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                       child: Row(
                         children: [
@@ -407,7 +422,7 @@ class _AccessSpecifierScreenState extends State<AccessSpecifierScreen> {
                               items: companies.map((c) {
                                 return DropdownMenuItem<int>(
                                   value: c['id'] as int,
-                                  child: Text("${c['name']} (${c['code'] ?? ''})"),
+                                  child: Text("${c['name']} (${c['code'] ?? ''})", overflow: TextOverflow.ellipsis),
                                 );
                               }).toList(),
                               onChanged: (val) {
@@ -423,6 +438,7 @@ class _AccessSpecifierScreenState extends State<AccessSpecifierScreen> {
                               },
                             ),
                           ),
+                          const SizedBox(width: 8),
                           ElevatedButton.icon(
                             style: ElevatedButton.styleFrom(
                               backgroundColor: Colors.teal,
@@ -439,34 +455,38 @@ class _AccessSpecifierScreenState extends State<AccessSpecifierScreen> {
 
                     // User selector chips
                     Container(
-                      height: 52,
+                      constraints: const BoxConstraints(minHeight: 48),
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                      child: ListView.separated(
+                      child: SingleChildScrollView(
                         scrollDirection: Axis.horizontal,
-                        itemCount: _companyUsers.length,
-                        separatorBuilder: (_, __) => const SizedBox(width: 8),
-                        itemBuilder: (context, idx) {
-                          final cu = _companyUsers[idx];
-                          final isSelected = _selectedUser?['id'] == cu['id'];
-                          return ChoiceChip(
-                            avatar: Icon(
-                              Icons.person,
-                              size: 16,
-                              color: isSelected ? Colors.white : Colors.teal,
-                            ),
-                            label: Text(
-                              "${cu['username'] ?? 'User'} (${cu['role'] ?? 'User'})",
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                                color: isSelected ? Colors.white : Colors.black87,
+                        child: Row(
+                          children: _companyUsers.map((cu) {
+                            final isSelected = _selectedUser?['id'] == cu['id'];
+                            return Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: ChoiceChip(
+                                avatar: Icon(
+                                  Icons.person,
+                                  size: 16,
+                                  color: isSelected ? Colors.white : Colors.teal,
+                                ),
+                                label: Text(
+                                  "${cu['username'] ?? 'User'} (${cu['role'] ?? 'User'})",
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                                    color: isSelected
+                                        ? Colors.white
+                                        : Theme.of(context).colorScheme.onSurface,
+                                  ),
+                                ),
+                                selected: isSelected,
+                                selectedColor: Colors.teal,
+                                onSelected: (_) => _selectUserForSpecifier(cu),
                               ),
-                            ),
-                            selected: isSelected,
-                            selectedColor: Colors.teal,
-                            onSelected: (_) => _selectUserForSpecifier(cu),
-                          );
-                        },
+                            );
+                          }).toList(),
+                        ),
                       ),
                     ),
 
@@ -479,9 +499,12 @@ class _AccessSpecifierScreenState extends State<AccessSpecifierScreen> {
                         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
                         child: Row(
                           children: [
-                            Text(
-                              "Role: ${_selectedUser!['role'] ?? 'User'}",
-                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.teal),
+                            Flexible(
+                              child: Text(
+                                "Role: ${_selectedUser!['role'] ?? 'User'}",
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.teal),
+                              ),
                             ),
                             const SizedBox(width: 8),
                             InkWell(
@@ -489,7 +512,9 @@ class _AccessSpecifierScreenState extends State<AccessSpecifierScreen> {
                               child: Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                 decoration: BoxDecoration(
-                                  color: Colors.teal.shade50,
+                                  color: Theme.of(context).brightness == Brightness.dark
+                                      ? Colors.teal.withValues(alpha: 0.2)
+                                      : Colors.teal.shade50,
                                   borderRadius: BorderRadius.circular(4),
                                   border: Border.all(color: Colors.teal.shade200),
                                 ),
@@ -544,7 +569,7 @@ class _AccessSpecifierScreenState extends State<AccessSpecifierScreen> {
                       Container(
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                          color: Colors.white,
+                          color: Theme.of(context).colorScheme.surface,
                           boxShadow: [
                             BoxShadow(
                               color: Colors.black.withValues(alpha: 0.05),
@@ -553,28 +578,35 @@ class _AccessSpecifierScreenState extends State<AccessSpecifierScreen> {
                             ),
                           ],
                         ),
-                        child: SizedBox(
-                          width: double.infinity,
-                          height: 46,
-                          child: ElevatedButton.icon(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.teal,
-                              foregroundColor: Colors.white,
+                        child: SafeArea(
+                          top: false,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 46),
+                            child: SizedBox(
+                              width: double.infinity,
+                              child: ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.teal,
+                                  foregroundColor: Colors.white,
+                                ),
+                                icon: _isSavingPermissions
+                                    ? const SizedBox(
+                                        width: 18,
+                                        height: 18,
+                                        child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                                      )
+                                    : const Icon(Icons.check_circle),
+                                label: Text(
+                                  _isSavingPermissions
+                                      ? "Saving Access Specifier..."
+                                      : "Save Permissions for ${_selectedUser!['username'] ?? 'User'}",
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontWeight: FontWeight.bold),
+                                ),
+                                onPressed: _isSavingPermissions ? null : _savePermissions,
+                              ),
                             ),
-                            icon: _isSavingPermissions
-                                ? const SizedBox(
-                                    width: 18,
-                                    height: 18,
-                                    child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
-                                  )
-                                : const Icon(Icons.check_circle),
-                            label: Text(
-                              _isSavingPermissions
-                                  ? "Saving Access Specifier..."
-                                  : "Save Permissions for ${_selectedUser!['username'] ?? 'User'}",
-                              style: const TextStyle(fontWeight: FontWeight.bold),
-                            ),
-                            onPressed: _isSavingPermissions ? null : _savePermissions,
                           ),
                         ),
                       ),
@@ -630,11 +662,13 @@ class _AccessSpecifierScreenState extends State<AccessSpecifierScreen> {
                   child: Icon(icon, size: 16, color: Colors.teal.shade900),
                 ),
                 const SizedBox(width: 10),
-                Text(
-                  label,
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                Expanded(
+                  child: Text(
+                    label,
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
-                const Spacer(),
                 TextButton(
                   onPressed: () {
                     final allOn = actions.every((a) => _permissionState["$module.$a"] == true);
@@ -663,7 +697,9 @@ class _AccessSpecifierScreenState extends State<AccessSpecifierScreen> {
                   labelStyle: TextStyle(
                     fontSize: 12,
                     fontWeight: isGranted ? FontWeight.bold : FontWeight.normal,
-                    color: isGranted ? Colors.teal.shade900 : Colors.black87,
+                    color: isGranted
+                        ? (Theme.of(context).brightness == Brightness.dark ? Colors.tealAccent : Colors.teal.shade900)
+                        : Theme.of(context).colorScheme.onSurface,
                   ),
                   onSelected: (val) {
                     setState(() {

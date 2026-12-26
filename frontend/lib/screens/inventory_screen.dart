@@ -193,8 +193,11 @@ class _StockTabState extends State<StockTab> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(CalculationService.formatProductDisplayName(product['name'], product: product)),
-        content: SizedBox(
-          width: 560,
+        content: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 560,
+            maxHeight: MediaQuery.sizeOf(context).height * 0.75,
+          ),
           child: SingleChildScrollView(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -227,10 +230,13 @@ class _StockTabState extends State<StockTab> {
                 else
                   ...adjustments.map((adj) {
                     final isRev = adj['is_reversed'] == true || adj['status'] == 'Reversed' || adj['status'] == 'Corrected';
+                    final isDark = Theme.of(context).brightness == Brightness.dark;
                     final adjId = adj['id'] is int ? adj['id'] as int : int.tryParse(adj['id']?.toString() ?? '');
                     return Card(
                       margin: const EdgeInsets.only(bottom: 8),
-                      color: isRev ? Colors.grey.shade100 : Colors.blue.shade50,
+                      color: isRev
+                          ? (isDark ? Colors.white.withValues(alpha: 0.05) : Colors.grey.shade100)
+                          : (isDark ? Colors.blue.withValues(alpha: 0.14) : Colors.blue.shade50),
                       child: Padding(
                         padding: const EdgeInsets.all(10),
                         child: Column(
@@ -239,13 +245,18 @@ class _StockTabState extends State<StockTab> {
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Text(
-                                  '${FormatService.formatDate(adj['adjustment_date']?.toString())} • ${adj['status'] ?? 'Active'}',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 12,
-                                    color: isRev ? Colors.grey.shade700 : Colors.blue.shade900,
-                                    decoration: isRev ? TextDecoration.lineThrough : null,
+                                Expanded(
+                                  child: Text(
+                                    '${FormatService.formatDate(adj['adjustment_date']?.toString())} • ${adj['status'] ?? 'Active'}',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 12,
+                                      color: isRev
+                                          ? Theme.of(context).colorScheme.onSurfaceVariant
+                                          : (isDark ? Colors.lightBlue.shade200 : Colors.blue.shade900),
+                                      decoration: isRev ? TextDecoration.lineThrough : null,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
                                 Text(
@@ -383,8 +394,11 @@ class _StockTabState extends State<StockTab> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Stock Adjustment History'),
-        content: SizedBox(
-          width: 560,
+        content: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 560,
+            maxHeight: MediaQuery.sizeOf(context).height * 0.72,
+          ),
           child: rows.isEmpty
               ? const Text('No stock adjustments recorded yet.')
               : ListView.builder(
@@ -1039,14 +1053,14 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
         labelText: label,
         border: const OutlineInputBorder(),
         filled: true,
-        fillColor: fillColor ?? Colors.grey.shade100,
+        fillColor: fillColor ?? Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
         isDense: true,
       ),
       child: Text(
         value,
         style: TextStyle(
           fontWeight: FontWeight.w600,
-          color: textColor ?? Colors.black87,
+          color: textColor ?? Theme.of(context).colorScheme.onSurface,
         ),
       ),
     );
@@ -1082,8 +1096,11 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
 
     return AlertDialog(
       title: Text(isEditingExisting ? 'Correct Stock Adjustment' : 'Adjust Stock / Opening Balance'),
-      content: SizedBox(
-        width: 480,
+      content: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: 480,
+          maxHeight: MediaQuery.sizeOf(context).height * 0.78,
+        ),
         child: SingleChildScrollView(
           child: Form(
             key: _formKey,

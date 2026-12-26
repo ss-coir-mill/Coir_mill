@@ -96,9 +96,15 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           localizationsDelegates: format.localizationsDelegates,
           builder: (context, child) {
             if (child == null) return const SizedBox.shrink();
-            return TooltipVisibility(
-              visible: format.tooltipEnabled,
-              child: child,
+            final media = MediaQuery.of(context);
+            final currentScale = media.textScaler.scale(1.0);
+            final effectiveScale = (currentScale * format.resolvedFontScale).clamp(0.85, 1.45);
+            return MediaQuery(
+              data: media.copyWith(textScaler: TextScaler.linear(effectiveScale)),
+              child: TooltipVisibility(
+                visible: format.tooltipEnabled,
+                child: child,
+              ),
             );
           },
           home: apiService.token == null

@@ -363,8 +363,10 @@ class _FactoryManagementScreenState extends State<FactoryManagementScreen>
                                     context: context,
                                     builder: (ctx) => AlertDialog(
                                       title: const Text('Confirm Delete'),
-                                      content: const Text(
-                                        'Are you sure you want to delete this asset?',
+                                      content: const SingleChildScrollView(
+                                        child: Text(
+                                          'Are you sure you want to delete this asset?',
+                                        ),
                                       ),
                                       actions: [
                                         TextButton(
@@ -407,7 +409,8 @@ class _FactoryManagementScreenState extends State<FactoryManagementScreen>
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Log Running Hours - ${m['factory_asset_name']}'),
-        content: Column(
+        content: SingleChildScrollView(
+          child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -428,6 +431,7 @@ class _FactoryManagementScreenState extends State<FactoryManagementScreen>
               ),
             ),
           ],
+        ),
         ),
         actions: [
           TextButton(
@@ -494,28 +498,26 @@ class _FactoryManagementScreenState extends State<FactoryManagementScreen>
       children: [
         Padding(
           padding: const EdgeInsets.all(16),
-          child: Row(
-            children: [
-              Expanded(
-                child: DropdownButtonFormField<String>(
-                  decoration: const InputDecoration(
-                    labelText: 'Filter by Asset',
-                  ),
-                  value: _maintenanceFactoryAssetFilter,
-                  items: factoryAssetOptions
-                      .map(
-                        (o) => DropdownMenuItem(
-                          value: o['id'].toString(),
-                          child: Text(o['name'].toString()),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (val) =>
-                      setState(() => _maintenanceFactoryAssetFilter = val!),
+          child: LayoutBuilder(
+            builder: (ctx, box) {
+              final dd = DropdownButtonFormField<String>(
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Filter by Asset',
                 ),
-              ),
-              const SizedBox(width: 16),
-              ElevatedButton.icon(
+                value: _maintenanceFactoryAssetFilter,
+                items: factoryAssetOptions
+                    .map(
+                      (o) => DropdownMenuItem(
+                        value: o['id'].toString(),
+                        child: Text(o['name'].toString(), overflow: TextOverflow.ellipsis),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (val) =>
+                    setState(() => _maintenanceFactoryAssetFilter = val!),
+              );
+              final btn = ElevatedButton.icon(
                 onPressed: () => _showMaintenanceDialog(),
                 icon: const Icon(Icons.add),
                 label: const Text('Add Maintenance'),
@@ -527,8 +529,21 @@ class _FactoryManagementScreenState extends State<FactoryManagementScreen>
                     vertical: 16,
                   ),
                 ),
-              ),
-            ],
+              );
+              if (box.maxWidth < 430) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [dd, const SizedBox(height: 10), btn],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: dd),
+                  const SizedBox(width: 16),
+                  btn,
+                ],
+              );
+            },
           ),
         ),
         Expanded(
@@ -617,8 +632,10 @@ class _FactoryManagementScreenState extends State<FactoryManagementScreen>
                                       context: context,
                                       builder: (ctx) => AlertDialog(
                                         title: const Text('Confirm Delete'),
-                                        content: const Text(
-                                          'Are you sure you want to delete this record?',
+                                        content: const SingleChildScrollView(
+                                          child: Text(
+                                            'Are you sure you want to delete this record?',
+                                          ),
                                         ),
                                         actions: [
                                           TextButton(
@@ -735,10 +752,11 @@ class _FactoryManagementScreenState extends State<FactoryManagementScreen>
         : Column(
             children: [
               Container(
-                color: Colors.white,
+                color: Theme.of(context).colorScheme.surface,
                 child: TabBar(
                   controller: _tabController,
-                  labelColor: Colors.teal,
+                  isScrollable: true,
+                  labelColor: Theme.of(context).brightness == Brightness.dark ? Colors.tealAccent : Colors.teal,
                   unselectedLabelColor: Colors.grey,
                   indicatorColor: Colors.teal,
                   tabs: const [

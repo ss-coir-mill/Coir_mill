@@ -702,18 +702,23 @@ class _VerificationManagementScreenState
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  Icon(Icons.person_outline, size: 18, color: Colors.indigo.shade800),
-                  const SizedBox(width: 6),
-                  const Text(
-                    'User to Handle & Verify (by User Role):',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                  ),
-                ],
+              Expanded(
+                child: Row(
+                  children: [
+                    Icon(Icons.person_outline, size: 18, color: Colors.indigo.shade400),
+                    const SizedBox(width: 6),
+                    const Expanded(
+                      child: Text(
+                        'User to Handle & Verify (by User Role):',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
               ),
+              const SizedBox(width: 8),
               OutlinedButton.icon(
                 icon: const Icon(Icons.arrow_drop_down, size: 18),
                 label: Text(
@@ -994,21 +999,22 @@ class _VerificationManagementScreenState
             _buildGlobalVerificationCard(),
           ] else ...[
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Business Sections & Actions',
-                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Toggle ON for entire section, or toggle OFF to configure individual actions below.',
-                      style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-                    ),
-                  ],
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Business Sections & Actions',
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Toggle ON for entire section, or toggle OFF to configure individual actions below.',
+                        style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                      ),
+                    ],
+                  ),
                 ),
                 TextButton.icon(
                   onPressed: _loadAllData,
@@ -1318,11 +1324,13 @@ class _VerificationManagementScreenState
                   children: [
                     Row(
                       children: [
-                        Icon(Icons.shield, size: 16, color: Colors.indigo.shade800),
+                        Icon(Icons.shield, size: 16, color: Colors.indigo.shade400),
                         const SizedBox(width: 6),
-                        Text(
-                          'Section Verification Active: $secName (${processes.length} actions covered)',
-                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.indigo.shade900),
+                        Expanded(
+                          child: Text(
+                            'Section Verification Active: $secName (${processes.length} actions covered)',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.indigo.shade600),
+                          ),
                         ),
                       ],
                     ),
@@ -1509,20 +1517,23 @@ class _VerificationManagementScreenState
           ] else ...[
             const SizedBox(height: 6),
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: Colors.grey.shade100,
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: Colors.grey.shade300),
-                  ),
-                  child: const Text(
-                    'Bypass Verification (Direct Entry)',
-                    style: TextStyle(fontSize: 11, color: Colors.blueGrey, fontWeight: FontWeight.bold),
+                Expanded(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: Theme.of(context).dividerColor),
+                    ),
+                    child: const Text(
+                      'Bypass Verification (Direct Entry)',
+                      style: TextStyle(fontSize: 11, color: Colors.blueGrey, fontWeight: FontWeight.bold),
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                 ),
+                const SizedBox(width: 8),
                 TextButton.icon(
                   onPressed: () => _saveProcessPolicyInline(procCode, secName, moduleName),
                   icon: const Icon(Icons.save, size: 14),
@@ -1592,16 +1603,20 @@ class _VerificationManagementScreenState
 
           return AlertDialog(
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            title: Row(
+            title: const Row(
               children: [
-                const Icon(Icons.people_alt, color: Colors.indigo),
-                const SizedBox(width: 8),
-                const Text('Assign Users to Handle & Verify', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
+                Icon(Icons.people_alt, color: Colors.indigo),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text('Assign Users to Handle & Verify', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
+                ),
               ],
             ),
-            content: SizedBox(
-              width: 440,
-              height: 480,
+            content: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: 440,
+                maxHeight: MediaQuery.sizeOf(context).height * 0.72,
+              ),
               child: Column(
                 children: [
                   TextField(
@@ -1915,6 +1930,7 @@ class _VerificationManagementScreenState
   }
 
   Widget _buildKpiMetricsGrid() {
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.45);
     return LayoutBuilder(
       builder: (context, constraints) {
         final crossAxisCount = constraints.maxWidth > 900 ? 4 : (constraints.maxWidth > 600 ? 3 : 2);
@@ -1922,7 +1938,7 @@ class _VerificationManagementScreenState
           crossAxisCount: crossAxisCount,
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
-          childAspectRatio: 2.3,
+          childAspectRatio: (2.3 / textScale).clamp(1.4, 2.3),
           crossAxisSpacing: 10,
           mainAxisSpacing: 10,
           children: [
@@ -2085,34 +2101,37 @@ class _VerificationManagementScreenState
               ),
             ],
           ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('This unlocks the record temporarily for correction by factory staff:'),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<int>(
-                value: durationMinutes,
-                decoration: const InputDecoration(labelText: 'Unlock Duration', border: OutlineInputBorder()),
-                items: const [
-                  DropdownMenuItem(value: 15, child: Text('15 Minutes')),
-                  DropdownMenuItem(value: 30, child: Text('30 Minutes (Recommended)')),
-                  DropdownMenuItem(value: 60, child: Text('1 Hour')),
-                  DropdownMenuItem(value: 120, child: Text('2 Hours')),
-                ],
-                onChanged: (val) => setDialogState(() => durationMinutes = val ?? 30),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: reasonCtrl,
-                maxLines: 2,
-                decoration: const InputDecoration(
-                  labelText: 'Reason for Rollback / Unlock (Optional)',
-                  border: OutlineInputBorder(),
-                  hintText: 'e.g. Price typo correction, wage rate mismatch...',
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('This unlocks the record temporarily for correction by factory staff:'),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<int>(
+                  value: durationMinutes,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Unlock Duration', border: OutlineInputBorder()),
+                  items: const [
+                    DropdownMenuItem(value: 15, child: Text('15 Minutes', overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem(value: 30, child: Text('30 Minutes (Recommended)', overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem(value: 60, child: Text('1 Hour', overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem(value: 120, child: Text('2 Hours', overflow: TextOverflow.ellipsis)),
+                  ],
+                  onChanged: (val) => setDialogState(() => durationMinutes = val ?? 30),
                 ),
-              ),
-            ],
+                const SizedBox(height: 12),
+                TextField(
+                  controller: reasonCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: 'Reason for Rollback / Unlock (Optional)',
+                    border: OutlineInputBorder(),
+                    hintText: 'e.g. Price typo correction, wage rate mismatch...',
+                  ),
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -2152,17 +2171,19 @@ class _VerificationManagementScreenState
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Reject Record $table#$id'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('A mandatory rejection reason is required:'),
-            const SizedBox(height: 8),
-            TextField(
-              controller: reasonCtrl,
-              maxLines: 3,
-              decoration: const InputDecoration(border: OutlineInputBorder(), hintText: 'State reason for rejection...'),
-            ),
-          ],
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('A mandatory rejection reason is required:'),
+              const SizedBox(height: 8),
+              TextField(
+                controller: reasonCtrl,
+                maxLines: 3,
+                decoration: const InputDecoration(border: OutlineInputBorder(), hintText: 'State reason for rejection...'),
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
@@ -2204,8 +2225,11 @@ class _VerificationManagementScreenState
       child: ListView(
         padding: const EdgeInsets.all(16.0),
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 8,
             children: [
               const Text('Pending Edit & Deletion Approvals', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
               DropdownButton<String>(
@@ -2268,11 +2292,13 @@ class _VerificationManagementScreenState
                   size: 24,
                 ),
                 const SizedBox(width: 8),
-                Text(
-                  '${r['request_type']} Request: ${r['target_table'].toString().toUpperCase()} #${r['target_record_id']}',
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                Expanded(
+                  child: Text(
+                    '${r['request_type']} Request: ${r['target_table'].toString().toUpperCase()} #${r['target_record_id']}',
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                  ),
                 ),
-                const Spacer(),
+                const SizedBox(width: 8),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   decoration: BoxDecoration(
@@ -2292,7 +2318,10 @@ class _VerificationManagementScreenState
             if (r['reason'] != null && r['reason'].toString().isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
-                child: Text('Reason: ${r['reason']}', style: TextStyle(fontStyle: FontStyle.italic, color: Colors.grey.shade800)),
+                child: Text(
+                  'Reason: ${r['reason']}',
+                  style: TextStyle(fontStyle: FontStyle.italic, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                ),
               ),
             if (r['reviewer_name'] != null)
               Padding(
@@ -2308,18 +2337,19 @@ class _VerificationManagementScreenState
 
             // Decision Buttons
             if (canDecide)
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 12,
+                runSpacing: 8,
                 children: [
                   OutlinedButton.icon(
                     icon: const Icon(Icons.close, size: 16, color: Colors.red),
                     label: const Text('Reject Request', style: TextStyle(color: Colors.red)),
                     onPressed: () => _openRequestDecisionDialog(r['id'], 'REJECT'),
                   ),
-                  const SizedBox(width: 12),
                   ElevatedButton.icon(
                     icon: const Icon(Icons.lock_open, size: 16),
-                    label: const Text('Allow by (Rollback Verified / Unlock)'),
+                    label: const Text('Allow (Rollback / Unlock)'),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Colors.green.shade700,
                       foregroundColor: Colors.white,
@@ -2367,26 +2397,28 @@ class _VerificationManagementScreenState
           return AlertDialog(
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
             title: Text(isAllow ? 'Allow Unlock for Correction' : 'Reject Request'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (isAllow) ...[
-                  const Text('Record will be unlocked temporarily for correction:'),
-                  const SizedBox(height: 10),
-                  DropdownButtonFormField<int>(
-                    value: durationMinutes,
-                    decoration: const InputDecoration(labelText: 'Unlock Duration', border: OutlineInputBorder()),
-                    items: const [
-                      DropdownMenuItem(value: 15, child: Text('15 Minutes')),
-                      DropdownMenuItem(value: 30, child: Text('30 Minutes (Standard)')),
-                      DropdownMenuItem(value: 60, child: Text('1 Hour')),
-                      DropdownMenuItem(value: 120, child: Text('2 Hours')),
-                    ],
-                    onChanged: (val) => setModalState(() => durationMinutes = val ?? 30),
-                  ),
-                  const SizedBox(height: 12),
-                ],
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (isAllow) ...[
+                    const Text('Record will be unlocked temporarily for correction:'),
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<int>(
+                      value: durationMinutes,
+                      isExpanded: true,
+                      decoration: const InputDecoration(labelText: 'Unlock Duration', border: OutlineInputBorder()),
+                      items: const [
+                        DropdownMenuItem(value: 15, child: Text('15 Minutes', overflow: TextOverflow.ellipsis)),
+                        DropdownMenuItem(value: 30, child: Text('30 Minutes (Standard)', overflow: TextOverflow.ellipsis)),
+                        DropdownMenuItem(value: 60, child: Text('1 Hour', overflow: TextOverflow.ellipsis)),
+                        DropdownMenuItem(value: 120, child: Text('2 Hours', overflow: TextOverflow.ellipsis)),
+                      ],
+                      onChanged: (val) => setModalState(() => durationMinutes = val ?? 30),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                 TextField(
                   controller: reasonCtrl,
                   maxLines: 3,
@@ -2397,7 +2429,8 @@ class _VerificationManagementScreenState
                 ),
               ],
             ),
-            actions: [
+          ),
+          actions: [
               TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
               ElevatedButton(
                 onPressed: () async {
@@ -2638,7 +2671,7 @@ class _VerificationManagementScreenState
                             const SizedBox(height: 4),
                             Text(
                               'Reason: ${grant['reason'] ?? 'Not specified'}',
-                              style: const TextStyle(fontSize: 13, color: Colors.black87),
+                              style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurface),
                             ),
                             const SizedBox(height: 4),
                             Text(
@@ -2801,7 +2834,7 @@ class _VerificationManagementScreenState
                               const SizedBox(height: 4),
                               Text(
                                 'Note: ${item['reason']}',
-                                style: const TextStyle(fontSize: 12, color: Colors.black87),
+                                style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurface),
                               ),
                             ],
                             const SizedBox(height: 4),

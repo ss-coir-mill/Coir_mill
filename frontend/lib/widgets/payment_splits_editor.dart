@@ -166,14 +166,19 @@ class PaymentSplitsEditor extends StatelessWidget {
         : null;
     final bool isBalanced = diff == null || diff.abs() <= 0.01;
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
       key: Key('${keyPrefix}_container'),
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: Colors.blueGrey.shade50.withValues(alpha: 0.65),
+        color: isDark
+            ? Colors.blueGrey.shade900.withValues(alpha: 0.45)
+            : Colors.blueGrey.shade50.withValues(alpha: 0.65),
         borderRadius: BorderRadius.circular(8),
         border: Border.all(
-          color: isBalanced ? Colors.blueGrey.shade200 : Colors.orange.shade400,
+          color: isBalanced
+              ? (isDark ? Colors.blueGrey.shade700 : Colors.blueGrey.shade200)
+              : Colors.orange.shade400,
         ),
       ),
       child: Column(
@@ -233,140 +238,214 @@ class PaymentSplitsEditor extends StatelessWidget {
 
             return Padding(
               padding: EdgeInsets.only(bottom: i == entries.length - 1 ? 0 : 8),
-              child: Column(
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        flex: 3,
-                        child: DropdownButtonFormField<int?>(
-                          key: Key('${keyPrefix}_acc_$i'),
-                          value: matchedId,
-                          isExpanded: true,
-                          decoration: InputDecoration(
-                            labelText: entries.length > 1 ? 'Account #${i + 1} *' : 'Payment Account *',
-                            border: const OutlineInputBorder(),
-                            isDense: true,
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                          ),
-                          items: accounts.map((a) {
-                            final id = (a['id'] as num?)?.toInt();
-                            return DropdownMenuItem<int?>(
-                              value: id,
-                              child: Text(_accLabel(a), overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
+              child: LayoutBuilder(
+                builder: (ctx, box) {
+                  final accField = DropdownButtonFormField<int?>(
+                    key: Key('${keyPrefix}_acc_$i'),
+                    value: matchedId,
+                    isExpanded: true,
+                    decoration: InputDecoration(
+                      labelText: entries.length > 1 ? 'Account #${i + 1} *' : 'Payment Account *',
+                      border: const OutlineInputBorder(),
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                    ),
+                    items: accounts.map((a) {
+                      final id = (a['id'] as num?)?.toInt();
+                      return DropdownMenuItem<int?>(
+                        value: id,
+                        child: Text(_accLabel(a), overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
+                      );
+                    }).toList(),
+                    onChanged: readOnly
+                        ? null
+                        : (val) {
+                            row.paymentAccountId = val;
+                            final match = accounts.firstWhere(
+                              (a) => (a['id'] as num?)?.toInt() == val,
+                              orElse: () => <String, dynamic>{},
                             );
-                          }).toList(),
-                          onChanged: readOnly
-                              ? null
-                              : (val) {
-                                  row.paymentAccountId = val;
-                                  final match = accounts.firstWhere(
-                                    (a) => (a['id'] as num?)?.toInt() == val,
-                                    orElse: () => <String, dynamic>{},
-                                  );
-                                  row.paymentAccountName = match['name']?.toString();
-                                  onChanged();
-                                },
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        flex: 2,
-                        child: TextFormField(
-                          key: Key('${keyPrefix}_amt_$i'),
-                          controller: row.amountCtrl,
-                          readOnly: readOnly,
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          decoration: InputDecoration(
-                            labelText: 'Amount *',
-                            prefixText: '${FormatService.currencySymbol} ',
-                            border: const OutlineInputBorder(),
-                            isDense: true,
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                          ),
-                          onChanged: (_) => onChanged(),
-                        ),
-                      ),
-                      if (!readOnly && entries.length > 1 && onRemoveRow != null) ...[
-                        const SizedBox(width: 4),
-                        IconButton(
+                            row.paymentAccountName = match['name']?.toString();
+                            onChanged();
+                          },
+                  );
+                  final amtField = TextFormField(
+                    key: Key('${keyPrefix}_amt_$i'),
+                    controller: row.amountCtrl,
+                    readOnly: readOnly,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: InputDecoration(
+                      labelText: 'Amount *',
+                      prefixText: '${FormatService.currencySymbol} ',
+                      border: const OutlineInputBorder(),
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                    ),
+                    onChanged: (_) => onChanged(),
+                  );
+                  final delBtn = (!readOnly && entries.length > 1 && onRemoveRow != null)
+                      ? IconButton(
                           key: Key('${keyPrefix}_del_$i'),
                           onPressed: () => onRemoveRow!(i),
                           icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
                           tooltip: 'Remove payment method',
                           padding: const EdgeInsets.only(top: 6),
                           constraints: const BoxConstraints(),
+                        )
+                      : null;
+                  final narrow = box.maxWidth < 290;
+                  return Column(
+                    children: [
+                      if (narrow) ...[
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(child: accField),
+                            if (delBtn != null) ...[const SizedBox(width: 4), delBtn],
+                          ],
                         ),
-                      ],
-                    ],
-                  ),
-                  if ((showPaymentMode && modeOptions.isNotEmpty) || showReference || (diff != null && diff > 0.01 && !readOnly)) ...[
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        if (showPaymentMode && modeOptions.isNotEmpty)
-                          Expanded(
-                            child: DropdownButtonFormField<String>(
-                              key: Key('${keyPrefix}_mode_$i'),
-                              value: (row.paymentMode != null && modeOptions.contains(row.paymentMode))
-                                  ? row.paymentMode
-                                  : modeOptions.first,
-                              isExpanded: true,
-                              decoration: const InputDecoration(
-                                labelText: 'Mode',
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                                contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                              ),
-                              items: modeOptions
-                                  .map((m) => DropdownMenuItem(value: m, child: Text(m, style: const TextStyle(fontSize: 12))))
-                                  .toList(),
-                              onChanged: readOnly
-                                  ? null
-                                  : (val) {
-                                      row.paymentMode = val;
+                        const SizedBox(height: 6),
+                        amtField,
+                      ] else
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(flex: 3, child: accField),
+                            const SizedBox(width: 8),
+                            Expanded(flex: 2, child: amtField),
+                            if (delBtn != null) ...[const SizedBox(width: 4), delBtn],
+                          ],
+                        ),
+                      if ((showPaymentMode && modeOptions.isNotEmpty) || showReference || (diff != null && diff > 0.01 && !readOnly)) ...[
+                        const SizedBox(height: 6),
+                        if (narrow)
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (showPaymentMode && modeOptions.isNotEmpty)
+                                DropdownButtonFormField<String>(
+                                  key: Key('${keyPrefix}_mode_$i'),
+                                  value: (row.paymentMode != null && modeOptions.contains(row.paymentMode))
+                                      ? row.paymentMode
+                                      : modeOptions.first,
+                                  isExpanded: true,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Mode',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                  ),
+                                  items: modeOptions
+                                      .map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))))
+                                      .toList(),
+                                  onChanged: readOnly
+                                      ? null
+                                      : (val) {
+                                          row.paymentMode = val;
+                                          onChanged();
+                                        },
+                                ),
+                              if (showPaymentMode && modeOptions.isNotEmpty && showReference) const SizedBox(height: 6),
+                              if (showReference)
+                                TextFormField(
+                                  key: Key('${keyPrefix}_ref_$i'),
+                                  controller: row.referenceCtrl,
+                                  readOnly: readOnly,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Ref / UTR (Optional)',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                  ),
+                                  onChanged: (_) => onChanged(),
+                                ),
+                              if (!readOnly && diff != null && diff > 0.01)
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: TextButton(
+                                    key: Key('${keyPrefix}_fill_$i'),
+                                    onPressed: () {
+                                      final nextAmt = row.amount + diff;
+                                      row.amountCtrl.text = nextAmt.toStringAsFixed(2);
                                       onChanged();
                                     },
-                            ),
+                                    style: TextButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                      minimumSize: Size.zero,
+                                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                    ),
+                                    child: Text('+${FormatService.currencySymbol}${diff.toStringAsFixed(2)}', style: const TextStyle(fontSize: 11.5)),
+                                  ),
+                                ),
+                            ],
+                          )
+                        else
+                          Row(
+                            children: [
+                              if (showPaymentMode && modeOptions.isNotEmpty)
+                                Expanded(
+                                  child: DropdownButtonFormField<String>(
+                                    key: Key('${keyPrefix}_mode_$i'),
+                                    value: (row.paymentMode != null && modeOptions.contains(row.paymentMode))
+                                        ? row.paymentMode
+                                        : modeOptions.first,
+                                    isExpanded: true,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Mode',
+                                      border: OutlineInputBorder(),
+                                      isDense: true,
+                                      contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    ),
+                                    items: modeOptions
+                                        .map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))))
+                                        .toList(),
+                                    onChanged: readOnly
+                                        ? null
+                                        : (val) {
+                                            row.paymentMode = val;
+                                            onChanged();
+                                          },
+                                  ),
+                                ),
+                              if (showPaymentMode && modeOptions.isNotEmpty && showReference) const SizedBox(width: 8),
+                              if (showReference)
+                                Expanded(
+                                  child: TextFormField(
+                                    key: Key('${keyPrefix}_ref_$i'),
+                                    controller: row.referenceCtrl,
+                                    readOnly: readOnly,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Ref / UTR (Optional)',
+                                      border: OutlineInputBorder(),
+                                      isDense: true,
+                                      contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    ),
+                                    onChanged: (_) => onChanged(),
+                                  ),
+                                ),
+                              if (!readOnly && diff != null && diff > 0.01) ...[
+                                const SizedBox(width: 6),
+                                TextButton(
+                                  key: Key('${keyPrefix}_fill_$i'),
+                                  onPressed: () {
+                                    final nextAmt = row.amount + diff;
+                                    row.amountCtrl.text = nextAmt.toStringAsFixed(2);
+                                    onChanged();
+                                  },
+                                  style: TextButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  child: Text('+${FormatService.currencySymbol}${diff.toStringAsFixed(2)}', style: const TextStyle(fontSize: 11.5)),
+                                ),
+                              ],
+                            ],
                           ),
-                        if (showPaymentMode && modeOptions.isNotEmpty && showReference) const SizedBox(width: 8),
-                        if (showReference)
-                          Expanded(
-                            child: TextFormField(
-                              key: Key('${keyPrefix}_ref_$i'),
-                              controller: row.referenceCtrl,
-                              readOnly: readOnly,
-                              decoration: const InputDecoration(
-                                labelText: 'Ref / UTR (Optional)',
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                                contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                              ),
-                              onChanged: (_) => onChanged(),
-                            ),
-                          ),
-                        if (!readOnly && diff != null && diff > 0.01) ...[
-                          const SizedBox(width: 6),
-                          TextButton(
-                            key: Key('${keyPrefix}_fill_$i'),
-                            onPressed: () {
-                              final nextAmt = row.amount + diff;
-                              row.amountCtrl.text = nextAmt.toStringAsFixed(2);
-                              onChanged();
-                            },
-                            style: TextButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                              minimumSize: Size.zero,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            ),
-                            child: Text('+${FormatService.currencySymbol}${diff.toStringAsFixed(2)}', style: const TextStyle(fontSize: 11.5)),
-                          ),
-                        ],
                       ],
-                    ),
-                  ],
-                ],
+                    ],
+                  );
+                },
               ),
             );
           }),

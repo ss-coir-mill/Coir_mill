@@ -530,7 +530,11 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
                     Expanded(
                       child: Text(
                         parsedDate != null ? FormatService.formatDate(parsedDate) : 'Select Date',
-                        style: TextStyle(color: parsedDate != null ? Colors.black87 : Colors.grey.shade600),
+                        style: TextStyle(
+                          color: parsedDate != null
+                              ? Theme.of(context).colorScheme.onSurface
+                              : Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
                       ),
                     ),
                     if (isFieldExpiry)
@@ -602,7 +606,11 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
               ),
               child: Text(
                 parsedDt != null ? FormatService.formatDateTime(parsedDt) : 'Select Date & Time',
-                style: TextStyle(color: parsedDt != null ? Colors.black87 : Colors.grey.shade600),
+                style: TextStyle(
+                  color: parsedDt != null
+                      ? Theme.of(context).colorScheme.onSurface
+                      : Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
             ),
           ),
@@ -630,7 +638,11 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
               ),
               child: Text(
                 currentVal?.toString() ?? 'Select Time',
-                style: TextStyle(color: currentVal != null ? Colors.black87 : Colors.grey.shade600),
+                style: TextStyle(
+                  color: currentVal != null
+                      ? Theme.of(context).colorScheme.onSurface
+                      : Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
             ),
           ),
@@ -646,13 +658,19 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
           padding: const EdgeInsets.only(bottom: 12),
           child: DropdownButtonFormField<String>(
             value: options.contains(currentVal?.toString()) ? currentVal?.toString() : null,
+            isExpanded: true,
             decoration: InputDecoration(
               labelText: label,
               helperText: help,
               suffixIcon: protectionSuffix,
               border: const OutlineInputBorder(),
             ),
-            items: options.map((opt) => DropdownMenuItem(value: opt, child: Text(opt))).toList(),
+            items: options
+                .map((opt) => DropdownMenuItem(
+                      value: opt,
+                      child: Text(opt, overflow: TextOverflow.ellipsis),
+                    ))
+                .toList(),
             onChanged: (val) => _updateValue(fieldId, val),
             validator: mandatory ? (v) => (v == null || v.isEmpty) ? '$name is required' : null : null,
           ),

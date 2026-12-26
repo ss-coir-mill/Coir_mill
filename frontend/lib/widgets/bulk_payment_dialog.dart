@@ -891,10 +891,14 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text(
-                              '${p['invoice_no'] ?? ''}  |  $invDate',
-                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                            Expanded(
+                              child: Text(
+                                '${p['invoice_no'] ?? ''}  |  $invDate',
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                              ),
                             ),
+                            const SizedBox(width: 8),
                             Chip(
                               label: Text('${inv['status'] ?? ''}', style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold)),
                               visualDensity: VisualDensity.compact,
@@ -925,35 +929,38 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
             ),
           ),
           const Divider(),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: [
-              OutlinedButton.icon(
-                onPressed: () => _printBulkReceipt(receipt),
-                icon: const Icon(Icons.print),
-                label: const Text('Print Summary'),
-              ),
-              const SizedBox(width: 8),
-              OutlinedButton.icon(
-                key: const Key('bulk_next_payment_btn'),
-                onPressed: () async {
-                  final pid = _selectedPartyId;
-                  setState(() {
-                    _receiptResult = null;
-                    _clearPaymentEntryInputs();
-                  });
-                  await _selectParty(pid);
-                },
-                icon: const Icon(Icons.refresh),
-                label: const Text('Next Payment'),
-              ),
-              const SizedBox(width: 8),
-              ElevatedButton(
-                onPressed: () => Navigator.pop(context, true),
-                style: ElevatedButton.styleFrom(backgroundColor: Colors.teal.shade700, foregroundColor: Colors.white),
-                child: const Text('Done'),
-              ),
-            ],
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: () => _printBulkReceipt(receipt),
+                  icon: const Icon(Icons.print),
+                  label: const Text('Print Summary'),
+                ),
+                OutlinedButton.icon(
+                  key: const Key('bulk_next_payment_btn'),
+                  onPressed: () async {
+                    final pid = _selectedPartyId;
+                    setState(() {
+                      _receiptResult = null;
+                      _clearPaymentEntryInputs();
+                    });
+                    await _selectParty(pid);
+                  },
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Next Payment'),
+                ),
+                ElevatedButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  style: ElevatedButton.styleFrom(backgroundColor: Colors.teal.shade700, foregroundColor: Colors.white),
+                  child: const Text('Done'),
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -1836,10 +1843,14 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          '${e['invoice_number'] ?? ''}  |  ${e['invoice_date'] ?? ''}',
-                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                        Expanded(
+                          child: Text(
+                            '${e['invoice_number'] ?? ''}  |  ${e['invoice_date'] ?? ''}',
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                          ),
                         ),
+                        const SizedBox(width: 8),
                         Text(
                           (e['status'] ?? '').toString(),
                           style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueGrey.shade700),

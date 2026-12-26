@@ -1124,6 +1124,7 @@ class FormatService extends ChangeNotifier {
       return ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
         useMaterial3: true,
+        visualDensity: resolvedTableDensity,
         fontFamily: resolvedFontFamily,
         fontFamilyFallback: resolvedFontFallback,
         pageTransitionsTheme: reducedMotion
@@ -1185,7 +1186,6 @@ class FormatService extends ChangeNotifier {
       outline: borderCol,
     );
 
-    final scale = resolvedFontScale;
     final weight = resolvedFontWeight;
     final style = resolvedFontStyle;
     final family = resolvedFontFamily;
@@ -1194,7 +1194,7 @@ class FormatService extends ChangeNotifier {
     TextStyle scaledText(double baseSize, {FontWeight? fw, Color? color}) => TextStyle(
           fontFamily: family,
           fontFamilyFallback: fallbackFonts,
-          fontSize: baseSize * scale,
+          fontSize: baseSize,
           fontWeight: fw ?? weight,
           fontStyle: style,
           color: color ?? textColor,

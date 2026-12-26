@@ -50,8 +50,9 @@ class _ProductionTabState extends State<ProductionTab> {
         title: const Text('Production Entry Details'),
         content: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 420),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
@@ -79,6 +80,7 @@ class _ProductionTabState extends State<ProductionTab> {
             ],
           ),
         ),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
@@ -99,60 +101,73 @@ class _ProductionTabState extends State<ProductionTab> {
   void _showFilterSheet() {
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (context) => StatefulBuilder(
-        builder: (context, setSheetState) => Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    "Filter Production",
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                  ),
-                  IconButton(
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.close),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 20),
-              DropdownButtonFormField<int?>(
-                value: (_selectedProductId != null && _products.any((p) => p['id'] == _selectedProductId))
-                    ? _selectedProductId
-                    : null,
-                decoration: const InputDecoration(
-                  labelText: "Product",
-                  border: OutlineInputBorder(),
-                ),
-                items: [
-                  const DropdownMenuItem(
-                    value: null,
-                    child: Text("All Products"),
-                  ),
-                  ..._products
-                      .where(
-                        (p) =>
-                            p['product_type'] == null ||
-                            !(p['product_type']['name'] ?? '')
-                                    .toString()
-                                    .toLowerCase()
-                                    .contains('raw material'),
-                      )
-                      .map(
-                        (p) => DropdownMenuItem(
-                          value: p['id'] as int?,
-                          child: Text(CalculationService.formatProductDisplayName(p['name'], product: p)),
-                        ),
+        builder: (context, setSheetState) => SafeArea(
+          child: SingleChildScrollView(
+            padding: EdgeInsets.only(
+              left: 20,
+              right: 20,
+              top: 20,
+              bottom: MediaQuery.viewInsetsOf(context).bottom + 20,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        "Filter Production",
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                       ),
-                ],
-                onChanged: (v) {
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                DropdownButtonFormField<int?>(
+                  value: (_selectedProductId != null && _products.any((p) => p['id'] == _selectedProductId))
+                      ? _selectedProductId
+                      : null,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: "Product",
+                    border: OutlineInputBorder(),
+                  ),
+                  items: [
+                    const DropdownMenuItem(
+                      value: null,
+                      child: Text("All Products", overflow: TextOverflow.ellipsis),
+                    ),
+                    ..._products
+                        .where(
+                          (p) =>
+                              p['product_type'] == null ||
+                              !(p['product_type']['name'] ?? '')
+                                      .toString()
+                                      .toLowerCase()
+                                      .contains('raw material'),
+                        )
+                        .map(
+                          (p) => DropdownMenuItem(
+                            value: p['id'] as int?,
+                            child: Text(
+                              CalculationService.formatProductDisplayName(p['name'], product: p),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                  ],
+                  onChanged: (v) {
                   setSheetState(() => _selectedProductId = v);
                   setState(() => _selectedProductId = v);
                 },
@@ -203,6 +218,7 @@ class _ProductionTabState extends State<ProductionTab> {
           ),
         ),
       ),
+      ),
     );
   }
 
@@ -241,9 +257,10 @@ class _ProductionTabState extends State<ProductionTab> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text("New Raw Material Product"),
-        content: Form(
-          key: dlgFormKey,
-          child: Column(
+        content: SingleChildScrollView(
+          child: Form(
+            key: dlgFormKey,
+            child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               TextFormField(
@@ -274,6 +291,7 @@ class _ProductionTabState extends State<ProductionTab> {
               ),
             ],
           ),
+        ),
         ),
         actions: [
           TextButton(
@@ -356,7 +374,9 @@ class _ProductionTabState extends State<ProductionTab> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text("Delete Production Record?"),
-        content: const Text("This will reverse the stock addition. Proceed?"),
+        content: const SingleChildScrollView(
+          child: Text("This will reverse the stock addition. Proceed?"),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -1192,7 +1212,7 @@ class _ProductionAddEditDialogState extends State<ProductionAddEditDialog> {
                         labelText: hasSec ? "Secondary Qty ($sUnit)" : "Secondary Qty",
                         hintText: hasSec ? "0" : "N/A",
                         filled: !hasSec,
-                        fillColor: !hasSec ? Colors.grey.shade100 : null,
+                        fillColor: !hasSec ? Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45) : null,
                         isDense: true,
                         border: const OutlineInputBorder(),
                         contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),

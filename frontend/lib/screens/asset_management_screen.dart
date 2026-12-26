@@ -769,10 +769,10 @@ class _AssetManagementScreenState extends State<AssetManagementScreen>
                               const SizedBox(height: 4),
                               Text(
                                 "$currency${totalAssetExp.toStringAsFixed(2)}",
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 16,
                                   fontWeight: FontWeight.bold,
-                                  color: Colors.black87,
+                                  color: Theme.of(context).colorScheme.onSurface,
                                 ),
                               ),
                             ],

@@ -229,10 +229,12 @@ class _SparePartsTabState extends State<_SparePartsTab> {
       context: context,
       builder: (_) => AlertDialog(
         title: Text(isActive ? 'Deactivate Category?' : 'Reactivate Category?'),
-        content: Text(
-          isActive
-              ? 'Deactivating "${cat['name']}" will also deactivate all spare parts in this category. Historical records will not be affected.'
-              : 'Reactivate "${cat['name']}"? Parts inside will remain inactive and must be reactivated individually.',
+        content: SingleChildScrollView(
+          child: Text(
+            isActive
+                ? 'Deactivating "${cat['name']}" will also deactivate all spare parts in this category. Historical records will not be affected.'
+                : 'Reactivate "${cat['name']}"? Parts inside will remain inactive and must be reactivated individually.',
+          ),
         ),
         actions: [
           TextButton(
@@ -679,13 +681,16 @@ class _PartChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: isActive ? color.withOpacity(0.08) : Colors.grey.shade100,
+        color: isActive
+            ? color.withValues(alpha: 0.08)
+            : (isDark ? Colors.white.withValues(alpha: 0.06) : Colors.grey.shade100),
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: isActive ? color.withOpacity(0.4) : Colors.grey.shade300,
+          color: isActive ? color.withValues(alpha: 0.4) : Theme.of(context).dividerColor,
         ),
       ),
       child: Row(

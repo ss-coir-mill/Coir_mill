@@ -604,8 +604,12 @@ class _CustomScaffoldState extends State<CustomScaffold> {
             fit: BoxFit.cover,
             width: double.infinity,
             height: double.infinity,
-            color: Colors.white.withValues(alpha: 0.65),
-            colorBlendMode: BlendMode.lighten,
+            color: Theme.of(context).brightness == Brightness.dark
+                ? Colors.black.withValues(alpha: 0.78)
+                : Colors.white.withValues(alpha: 0.65),
+            colorBlendMode: Theme.of(context).brightness == Brightness.dark
+                ? BlendMode.darken
+                : BlendMode.lighten,
             errorBuilder: (context, error, stackTrace) => const SizedBox.shrink(),
           ),
           _hasAccessToCurrentScreen(company)
@@ -613,131 +617,134 @@ class _CustomScaffoldState extends State<CustomScaffold> {
               : _buildAccessDeniedView(context, company),
         ],
       ),
-      bottomNavigationBar: BottomAppBar(
-        height: 62,
-        padding: EdgeInsets.zero,
+      bottomNavigationBar: Material(
         color: Theme.of(context).brightness == Brightness.dark
             ? Theme.of(context).appBarTheme.backgroundColor ?? const Color(0xFF0F172A)
             : Theme.of(context).primaryColor,
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-          children: [
-            InkWell(
-              onTap: () {
-                if (widget.title == 'Dashboard') return;
-                Navigator.pushAndRemoveUntil(
-                  context,
-                  MaterialPageRoute(
-                    builder: (context) => const DashboardScreen(),
-                  ),
-                  (route) => false,
-                );
-              },
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 24,
-                  vertical: 8,
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: const [
-                    Icon(Icons.home, color: Colors.white, size: 22),
-                    Text(
-                      'Home',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
+        child: SafeArea(
+          top: false,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 56),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                InkWell(
+                  onTap: () {
+                    if (widget.title == 'Dashboard') return;
+                    Navigator.pushAndRemoveUntil(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => const DashboardScreen(),
                       ),
+                      (route) => false,
+                    );
+                  },
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: 24,
+                      vertical: 8,
                     ),
-                  ],
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.home, color: Colors.white, size: 22),
+                        Text(
+                          'Home',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-              ),
-            ),
-            InkWell(
-              onTap: () async {
-                final api = Provider.of<ApiService>(context, listen: false);
-                await Provider.of<CompanyProvider>(
-                  context,
-                  listen: false,
-                ).fetchCompanyInfo(api);
-                if (widget.onRefresh != null) {
-                  widget.onRefresh!();
-                }
+                InkWell(
+                  onTap: () async {
+                    final api = Provider.of<ApiService>(context, listen: false);
+                    await Provider.of<CompanyProvider>(
+                      context,
+                      listen: false,
+                    ).fetchCompanyInfo(api);
+                    if (widget.onRefresh != null) {
+                      widget.onRefresh!();
+                    }
 
-                if (!context.mounted) return;
+                    if (!context.mounted) return;
 
-                Widget? targetScreen;
-                switch (widget.title) {
-                  case 'HR & Payroll':
-                  case 'HR & Employees':
-                    targetScreen = const HrEmployeesScreen();
-                    break;
-                  case 'Dashboard':
-                    targetScreen = const DashboardScreen();
-                    break;
-                  case 'Inventory Status':
-                    targetScreen = const InventoryScreen();
-                    break;
-                  case 'Asset Management':
-                  case 'Universal Assets':
-                    targetScreen = const UniversalAssetHomeScreen();
-                    break;
-                  case 'Billing & Operations':
-                    targetScreen = const BillingScreen();
-                    break;
+                    Widget? targetScreen;
+                    switch (widget.title) {
+                      case 'HR & Payroll':
+                      case 'HR & Employees':
+                        targetScreen = const HrEmployeesScreen();
+                        break;
+                      case 'Dashboard':
+                        targetScreen = const DashboardScreen();
+                        break;
+                      case 'Inventory Status':
+                        targetScreen = const InventoryScreen();
+                        break;
+                      case 'Asset Management':
+                      case 'Universal Assets':
+                        targetScreen = const UniversalAssetHomeScreen();
+                        break;
+                      case 'Billing & Operations':
+                        targetScreen = const BillingScreen();
+                        break;
 
-                  case 'Settings & Config':
-                    targetScreen = const ConfigScreen();
-                    break;
-                }
+                      case 'Settings & Config':
+                        targetScreen = const ConfigScreen();
+                        break;
+                    }
 
-                if (targetScreen != null) {
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (mounted) {
-                      Navigator.pushReplacement(
-                        context,
-                        PageRouteBuilder(
-                          pageBuilder: (context, anim1, anim2) => targetScreen!,
-                          transitionDuration: Duration.zero,
+                    if (targetScreen != null) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted) {
+                          Navigator.pushReplacement(
+                            context,
+                            PageRouteBuilder(
+                              pageBuilder: (context, anim1, anim2) => targetScreen!,
+                              transitionDuration: Duration.zero,
+                            ),
+                          );
+                        }
+                      });
+                    }
+
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('App refreshed!'),
+                          duration: Duration(seconds: 1),
                         ),
                       );
                     }
-                  });
-                }
-
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('App refreshed!'),
-                      duration: Duration(seconds: 1),
+                  },
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: 24,
+                      vertical: 8,
                     ),
-                  );
-                }
-              },
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 24,
-                  vertical: 8,
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: const [
-                    Icon(Icons.refresh, color: Colors.white, size: 22),
-                    Text(
-                      'Refresh',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                      ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.refresh, color: Colors.white, size: 22),
+                        Text(
+                          'Refresh',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
                     ),
-                  ],
+                  ),
                 ),
-              ),
+              ],
             ),
-
-          ],
+          ),
         ),
       ),
     );
@@ -1347,10 +1354,12 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
                     children: [
                       Text(
                         displayOrg,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 10,
                           fontWeight: FontWeight.bold,
-                          color: Colors.black87,
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? Colors.white
+                              : Colors.black87,
                           height: 1.1,
                         ),
                         overflow: TextOverflow.ellipsis,
@@ -1360,7 +1369,9 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
                         displayCompany,
                         style: TextStyle(
                           fontSize: 9,
-                          color: Colors.grey.shade700,
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? Colors.grey.shade300
+                              : Colors.grey.shade700,
                           height: 1.1,
                         ),
                         overflow: TextOverflow.ellipsis,

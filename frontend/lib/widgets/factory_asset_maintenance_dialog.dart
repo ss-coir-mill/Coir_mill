@@ -432,30 +432,40 @@ class _FactoryAssetMaintenanceDialogState
                               ),
                       ),
                       const SizedBox(height: 16),
-                      Row(
-                        children: [
-                          Expanded(
-                            flex: 2,
-                            child: TextFormField(
-                              controller: _otherDescCtrl,
-                              decoration: const InputDecoration(
-                                labelText: 'Other Expenses Description',
-                              ),
+                      LayoutBuilder(
+                        builder: (ctx, box) {
+                          final descField = TextFormField(
+                            controller: _otherDescCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Other Expenses Description',
                             ),
-                          ),
-                          const SizedBox(width: 16),
-                          Expanded(
-                            child: TextFormField(
-                              controller: _otherAmountCtrl,
-                              decoration: const InputDecoration(
-                                labelText: 'Other Amount',
-                              ),
-                              keyboardType: TextInputType.number,
-                              onChanged: (val) =>
-                                  setState(() => _paid = _totalAmount),
+                          );
+                          final amtField = TextFormField(
+                            controller: _otherAmountCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Other Amount',
                             ),
-                          ),
-                        ],
+                            keyboardType: TextInputType.number,
+                            onChanged: (val) =>
+                                setState(() => _paid = _totalAmount),
+                          );
+                          if (box.maxWidth < 340) {
+                            return Column(
+                              children: [
+                                descField,
+                                const SizedBox(height: 12),
+                                amtField,
+                              ],
+                            );
+                          }
+                          return Row(
+                            children: [
+                              Expanded(flex: 2, child: descField),
+                              const SizedBox(width: 16),
+                              Expanded(child: amtField),
+                            ],
+                          );
+                        },
                       ),
                       const SizedBox(height: 24),
                       Container(

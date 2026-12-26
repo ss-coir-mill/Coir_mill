@@ -326,10 +326,10 @@ class HrPayrollWorkflowSelectionScreen extends StatelessWidget {
               // Title
               Text(
                 title,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
-                  color: Colors.black87,
+                  color: Theme.of(context).colorScheme.onSurface,
                 ),
               ),
               const SizedBox(height: 8),
@@ -339,7 +339,7 @@ class HrPayrollWorkflowSelectionScreen extends StatelessWidget {
                 description,
                 style: TextStyle(
                   fontSize: 13,
-                  color: Colors.grey.shade700,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
                   height: 1.35,
                 ),
               ),
@@ -359,7 +359,7 @@ class HrPayrollWorkflowSelectionScreen extends StatelessWidget {
                       Expanded(
                         child: Text(
                           f,
-                          style: TextStyle(fontSize: 12, color: Colors.grey.shade800),
+                          style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurface),
                         ),
                       ),
                     ],

@@ -774,9 +774,12 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                                     onChanged: (_) => setState(() {}),
                                   ),
                                 ),
-                                const SizedBox(width: 10),
-                                SizedBox(
-                                  width: 120,
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                Expanded(
                                   child: TextFormField(
                                     key: const Key('inv_pay_discount_field'),
                                     controller: _discountCtrl,
@@ -961,6 +964,7 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                             else if (modeClass == 'upi') ...[
                               if (_savedUpis.isNotEmpty) ...[
                                 DropdownButtonFormField<int>(
+                                  isExpanded: true,
                                   decoration: InputDecoration(
                                     labelText: widget.isPurchase ? 'Select Vendor UPI ID' : 'Select Company UPI ID',
                                     border: const OutlineInputBorder(),
@@ -969,7 +973,7 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                                   items: _savedUpis.asMap().entries.map((e) {
                                     return DropdownMenuItem<int>(
                                       value: e.key,
-                                      child: Text('${e.value['label'] ?? 'UPI'} • ${e.value['upi_id']}'),
+                                      child: Text('${e.value['label'] ?? 'UPI'} • ${e.value['upi_id']}', overflow: TextOverflow.ellipsis),
                                     );
                                   }).toList(),
                                   onChanged: (idx) {
@@ -1008,6 +1012,7 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                             ] else ...[
                               if (_savedBanks.isNotEmpty) ...[
                                 DropdownButtonFormField<int>(
+                                  isExpanded: true,
                                   decoration: InputDecoration(
                                     labelText: widget.isPurchase
                                         ? 'Select Vendor Bank Account'
@@ -1019,7 +1024,7 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                                     final b = e.value;
                                     return DropdownMenuItem<int>(
                                       value: e.key,
-                                      child: Text('${b['bank_name'] ?? ''} • ${b['ac_no'] ?? ''}'),
+                                      child: Text('${b['bank_name'] ?? ''} • ${b['ac_no'] ?? ''}', overflow: TextOverflow.ellipsis),
                                     );
                                   }).toList(),
                                   onChanged: (idx) {
@@ -1039,90 +1044,136 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                                 ),
                                 const SizedBox(height: 8),
                               ],
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: TextFormField(
-                                      key: const Key('inv_pay_bank_name_field'),
-                                      controller: _bankNameCtrl,
-                                      decoration: const InputDecoration(
-                                        labelText: 'Bank Name',
-                                        border: OutlineInputBorder(),
-                                        isDense: true,
-                                      ),
+                              LayoutBuilder(
+                                builder: (ctx, box) {
+                                  final bankField = TextFormField(
+                                    key: const Key('inv_pay_bank_name_field'),
+                                    controller: _bankNameCtrl,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Bank Name',
+                                      border: OutlineInputBorder(),
+                                      isDense: true,
                                     ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: TextFormField(
-                                      key: const Key('inv_pay_ac_no_field'),
-                                      controller: _bankAcNoCtrl,
-                                      decoration: const InputDecoration(
-                                        labelText: 'Account Number',
-                                        border: OutlineInputBorder(),
-                                        isDense: true,
-                                      ),
+                                  );
+                                  final acField = TextFormField(
+                                    key: const Key('inv_pay_ac_no_field'),
+                                    controller: _bankAcNoCtrl,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Account Number',
+                                      border: OutlineInputBorder(),
+                                      isDense: true,
                                     ),
-                                  ),
-                                ],
+                                  );
+                                  if (box.maxWidth < 310) {
+                                    return Column(
+                                      children: [
+                                        bankField,
+                                        const SizedBox(height: 8),
+                                        acField,
+                                      ],
+                                    );
+                                  }
+                                  return Row(
+                                    children: [
+                                      Expanded(child: bankField),
+                                      const SizedBox(width: 8),
+                                      Expanded(child: acField),
+                                    ],
+                                  );
+                                },
                               ),
                               const SizedBox(height: 8),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: TextFormField(
-                                      key: const Key('inv_pay_ifsc_field'),
-                                      controller: _bankIfscCtrl,
+                              LayoutBuilder(
+                                builder: (ctx, box) {
+                                  final ifscField = TextFormField(
+                                    key: const Key('inv_pay_ifsc_field'),
+                                    controller: _bankIfscCtrl,
+                                    decoration: const InputDecoration(
+                                      labelText: 'IFSC Code',
+                                      border: OutlineInputBorder(),
+                                      isDense: true,
+                                    ),
+                                  );
+                                  if (modeClass == 'cheque') {
+                                    final chequeNoField = TextFormField(
+                                      key: const Key('inv_pay_cheque_no_field'),
+                                      controller: _chequeNoCtrl,
                                       decoration: const InputDecoration(
-                                        labelText: 'IFSC Code',
+                                        labelText: 'Cheque Number *',
+                                        border: OutlineInputBorder(),
+                                        isDense: true,
+                                      ),
+                                      validator: (v) => (modeClass == 'cheque' && (v == null || v.trim().isEmpty))
+                                          ? 'Cheque No required'
+                                          : null,
+                                    );
+                                    final chequeDateField = TextFormField(
+                                      key: const Key('inv_pay_cheque_date_field'),
+                                      controller: _chequeDateCtrl,
+                                      decoration: InputDecoration(
+                                        labelText: 'Cheque Date (${FormatService.datePlaceholder})',
+                                        hintText: FormatService.datePlaceholder,
+                                        border: const OutlineInputBorder(),
+                                        isDense: true,
+                                      ),
+                                    );
+                                    if (box.maxWidth < 360) {
+                                      return Column(
+                                        children: [
+                                          ifscField,
+                                          const SizedBox(height: 8),
+                                          chequeNoField,
+                                          const SizedBox(height: 8),
+                                          chequeDateField,
+                                        ],
+                                      );
+                                    }
+                                    return Row(
+                                      children: [
+                                        Expanded(child: ifscField),
+                                        const SizedBox(width: 8),
+                                        Expanded(child: chequeNoField),
+                                        const SizedBox(width: 8),
+                                        Expanded(child: chequeDateField),
+                                      ],
+                                    );
+                                  }
+                                  final refField = Expanded(
+                                    child: TextFormField(
+                                      key: const Key('inv_pay_ref_field'),
+                                      controller: _refNoCtrl,
+                                      decoration: const InputDecoration(
+                                        labelText: 'Reference / UTR Number',
                                         border: OutlineInputBorder(),
                                         isDense: true,
                                       ),
                                     ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  if (modeClass == 'cheque') ...[
-                                    Expanded(
-                                      child: TextFormField(
-                                        key: const Key('inv_pay_cheque_no_field'),
-                                        controller: _chequeNoCtrl,
-                                        decoration: const InputDecoration(
-                                          labelText: 'Cheque Number *',
-                                          border: OutlineInputBorder(),
-                                          isDense: true,
+                                  );
+                                  if (box.maxWidth < 310) {
+                                    return Column(
+                                      children: [
+                                        ifscField,
+                                        const SizedBox(height: 8),
+                                        TextFormField(
+                                          key: const Key('inv_pay_ref_field'),
+                                          controller: _refNoCtrl,
+                                          decoration: const InputDecoration(
+                                            labelText: 'Reference / UTR Number',
+                                            border: OutlineInputBorder(),
+                                            isDense: true,
+                                          ),
                                         ),
-                                        validator: (v) => (modeClass == 'cheque' && (v == null || v.trim().isEmpty))
-                                            ? 'Cheque No required'
-                                            : null,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: TextFormField(
-                                        key: const Key('inv_pay_cheque_date_field'),
-                                        controller: _chequeDateCtrl,
-                                        decoration: InputDecoration(
-                                          labelText: 'Cheque Date (${FormatService.datePlaceholder})',
-                                          hintText: FormatService.datePlaceholder,
-                                          border: const OutlineInputBorder(),
-                                          isDense: true,
-                                        ),
-                                      ),
-                                    ),
-                                  ] else ...[
-                                    Expanded(
-                                      child: TextFormField(
-                                        key: const Key('inv_pay_ref_field'),
-                                        controller: _refNoCtrl,
-                                        decoration: const InputDecoration(
-                                          labelText: 'Reference / UTR Number',
-                                          border: OutlineInputBorder(),
-                                          isDense: true,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ],
+                                      ],
+                                    );
+                                  }
+                                  return Row(
+                                    children: [
+                                      Expanded(child: ifscField),
+                                      const SizedBox(width: 8),
+                                      refField,
+                                    ],
+                                  );
+                                },
                               ),
                             ],
                             const SizedBox(height: 10),
@@ -1131,9 +1182,9 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                                 width: double.infinity,
                                 padding: const EdgeInsets.all(10),
                                 decoration: BoxDecoration(
-                                  color: Colors.grey.shade50,
+                                  color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
                                   borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(color: Colors.grey.shade300),
+                                  border: Border.all(color: Theme.of(context).dividerColor),
                                 ),
                                 child: RemarkDisplayWidget(
                                   remarks: widget.invoice['remarks'],

@@ -898,7 +898,7 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
                   margin: const EdgeInsets.only(bottom: 6),
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   decoration: BoxDecoration(
-                    color: Colors.grey.shade50,
+                    color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
                     borderRadius: BorderRadius.circular(6),
                     border: Border.all(color: Colors.teal.shade200),
                   ),
@@ -1104,6 +1104,7 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
                                     if (_isCoreFieldEnabled('status')) ...[
                                       DropdownButtonFormField<String>(
                                         value: _status,
+                                        isExpanded: true,
                                         decoration: InputDecoration(
                                           labelText: 'Lifecycle Status [Core]',
                                           border: const OutlineInputBorder(),
@@ -1112,11 +1113,11 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
                                               : null,
                                         ),
                                         items: const [
-                                          DropdownMenuItem(value: 'Active', child: Text('Active')),
-                                          DropdownMenuItem(value: 'Under Maintenance', child: Text('Under Maintenance')),
-                                          DropdownMenuItem(value: 'Breakdown', child: Text('Breakdown')),
-                                          DropdownMenuItem(value: 'Decommissioned', child: Text('Decommissioned')),
-                                          DropdownMenuItem(value: 'Disposed', child: Text('Disposed')),
+                                          DropdownMenuItem(value: 'Active', child: Text('Active', overflow: TextOverflow.ellipsis)),
+                                          DropdownMenuItem(value: 'Under Maintenance', child: Text('Under Maintenance', overflow: TextOverflow.ellipsis)),
+                                          DropdownMenuItem(value: 'Breakdown', child: Text('Breakdown', overflow: TextOverflow.ellipsis)),
+                                          DropdownMenuItem(value: 'Decommissioned', child: Text('Decommissioned', overflow: TextOverflow.ellipsis)),
+                                          DropdownMenuItem(value: 'Disposed', child: Text('Disposed', overflow: TextOverflow.ellipsis)),
                                         ],
                                         onChanged: (val) => setState(() => _status = val ?? 'Active'),
                                       ),

@@ -28,6 +28,7 @@ class SalesTab extends StatelessWidget {
           Container(
             color: Theme.of(context).primaryColor,
             child: const TabBar(
+              isScrollable: true,
               labelColor: Colors.white,
               unselectedLabelColor: Colors.white70,
               tabs: [
@@ -69,49 +70,59 @@ class _SalesListTabState extends State<SalesListTab> {
   void _showFilterSheet() {
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (context) => StatefulBuilder(
-        builder: (context, setSheetState) => Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    "Filter Sales Orders",
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                  ),
-                  IconButton(
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.close),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 20),
-              DropdownButtonFormField<int?>(
-                value: _selectedClientId,
-                decoration: const InputDecoration(
-                  labelText: "Client",
-                  border: OutlineInputBorder(),
-                ),
-                items: [
-                  const DropdownMenuItem(
-                    value: null,
-                    child: Text("All Clients"),
-                  ),
-                  ..._clients.map(
-                    (c) => DropdownMenuItem(
-                      value: c['id'] as int?,
-                      child: Text(c['company_name']),
+        builder: (context, setSheetState) => SafeArea(
+          child: SingleChildScrollView(
+            padding: EdgeInsets.only(
+              left: 20,
+              right: 20,
+              top: 20,
+              bottom: MediaQuery.viewInsetsOf(context).bottom + 20,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        "Filter Sales Orders",
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                      ),
                     ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                DropdownButtonFormField<int?>(
+                  value: _selectedClientId,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: "Client",
+                    border: OutlineInputBorder(),
                   ),
-                ],
-                onChanged: (v) {
+                  items: [
+                    const DropdownMenuItem(
+                      value: null,
+                      child: Text("All Clients", overflow: TextOverflow.ellipsis),
+                    ),
+                    ..._clients.map(
+                      (c) => DropdownMenuItem(
+                        value: c['id'] as int?,
+                        child: Text(c['company_name']?.toString() ?? '', overflow: TextOverflow.ellipsis),
+                      ),
+                    ),
+                  ],
+                  onChanged: (v) {
                   setSheetState(() => _selectedClientId = v);
                   setState(() => _selectedClientId = v);
                 },
@@ -161,6 +172,7 @@ class _SalesListTabState extends State<SalesListTab> {
             ],
           ),
         ),
+      ),
       ),
     );
   }
@@ -865,8 +877,10 @@ class _SalesListTabState extends State<SalesListTab> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text("Delete Sales Order"),
-        content: const Text(
-          "Are you sure? This will reverse the stock deduction.",
+        content: const SingleChildScrollView(
+          child: Text(
+            "Are you sure? This will reverse the stock deduction.",
+          ),
         ),
         actions: [
           TextButton(
@@ -1585,9 +1599,9 @@ class _SalesInvoicesTabState extends State<SalesInvoicesTab> {
                     margin: const EdgeInsets.only(bottom: 6),
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      color: Colors.grey.shade50,
+                      color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
                       borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: Colors.grey.shade200),
+                      border: Border.all(color: Theme.of(context).dividerColor),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2078,8 +2092,10 @@ class _ClientsTabState extends State<ClientsTab> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text("Delete Client"),
-        content: const Text(
-          "Are you sure? This will not remove their sales history.",
+        content: const SingleChildScrollView(
+          child: Text(
+            "Are you sure? This will not remove their sales history.",
+          ),
         ),
         actions: [
           TextButton(
@@ -3583,10 +3599,11 @@ Future<Map<String, dynamic>?> showQuickClientFormDialog(
                           ),
                           DropdownButtonFormField<String>(
                             value: ['Savings', 'Current'].contains(b['ac_type']) ? b['ac_type'] : 'Savings',
+                            isExpanded: true,
                             decoration: const InputDecoration(labelText: 'A/C Type'),
                             items: const [
-                              DropdownMenuItem(value: 'Savings', child: Text('Savings')),
-                              DropdownMenuItem(value: 'Current', child: Text('Current')),
+                              DropdownMenuItem(value: 'Savings', child: Text('Savings', overflow: TextOverflow.ellipsis)),
+                              DropdownMenuItem(value: 'Current', child: Text('Current', overflow: TextOverflow.ellipsis)),
                             ],
                             onChanged: (v) => setDialogState(() => b['ac_type'] = v ?? 'Savings'),
                           ),

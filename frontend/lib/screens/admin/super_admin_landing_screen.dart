@@ -876,6 +876,8 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
             final isDesktop = constraints.maxWidth >= 720;
             final isTablet = constraints.maxWidth >= 480;
             final crossAxisCount = isDesktop ? 3 : (isTablet ? 2 : 1);
+            final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.45);
+            final baseAspect = isDesktop ? 2.4 : (isTablet ? 2.5 : 2.8);
 
             return GridView.count(
               crossAxisCount: crossAxisCount,
@@ -883,7 +885,7 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
               physics: const NeverScrollableScrollPhysics(),
               mainAxisSpacing: 12,
               crossAxisSpacing: 12,
-              childAspectRatio: isDesktop ? 2.4 : (isTablet ? 2.5 : 2.8),
+              childAspectRatio: (baseAspect / textScale).clamp(1.6, 2.8),
               children: [
                 _buildToolCard(
                   title: 'Organizations Directory',
@@ -2190,15 +2192,6 @@ class _SuperAdminOrganizationsPageState extends State<SuperAdminOrganizationsPag
           style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Colors.white),
         ),
         actions: [
-          TextButton.icon(
-            style: TextButton.styleFrom(
-              foregroundColor: Colors.white70,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-            ),
-            icon: const Icon(Icons.arrow_back, size: 16),
-            label: const Text('Back', style: TextStyle(fontSize: 13)),
-            onPressed: () => Navigator.pop(context),
-          ),
           IconButton(
             tooltip: 'Create Organization',
             icon: const Icon(Icons.add_business, color: Colors.tealAccent),
@@ -2462,7 +2455,7 @@ class _SuperAdminOrganizationsPageState extends State<SuperAdminOrganizationsPag
                                                         '${comps.length} ${comps.length == 1 ? "Company" : "Companies"}',
                                                         style: TextStyle(
                                                           fontSize: 11,
-                                                          color: Colors.teal.shade900,
+                                                          color: isDark ? Colors.tealAccent.shade100 : Colors.teal.shade900,
                                                           fontWeight: FontWeight.bold,
                                                         ),
                                                       ),
@@ -2676,15 +2669,6 @@ class _SuperAdminOrgCompaniesPageState extends State<SuperAdminOrgCompaniesPage>
           ],
         ),
         actions: [
-          TextButton.icon(
-            style: TextButton.styleFrom(
-              foregroundColor: Colors.white70,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-            ),
-            icon: const Icon(Icons.arrow_back, size: 16),
-            label: const Text('Back', style: TextStyle(fontSize: 13)),
-            onPressed: () => Navigator.pop(context),
-          ),
           IconButton(
             tooltip: 'Add Company',
             icon: const Icon(Icons.add_business, color: Colors.tealAccent),
@@ -3196,15 +3180,6 @@ class _SuperAdminCompaniesPageState extends State<SuperAdminCompaniesPage> {
           style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Colors.white),
         ),
         actions: [
-          TextButton.icon(
-            style: TextButton.styleFrom(
-              foregroundColor: Colors.white70,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-            ),
-            icon: const Icon(Icons.arrow_back, size: 16),
-            label: const Text('Back', style: TextStyle(fontSize: 13)),
-            onPressed: () => Navigator.pop(context),
-          ),
           IconButton(
             tooltip: 'Add Company',
             icon: const Icon(Icons.add_business, color: Colors.tealAccent),

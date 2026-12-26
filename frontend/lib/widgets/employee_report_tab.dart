@@ -595,10 +595,10 @@ class _EmployeeReportTabState extends State<EmployeeReportTab> {
                       padding: const EdgeInsets.all(12),
                       children: [
                         GridView.count(
-                          crossAxisCount: MediaQuery.of(context).size.width > 700 ? 4 : 2,
+                          crossAxisCount: MediaQuery.sizeOf(context).width > 700 ? 4 : 2,
                           crossAxisSpacing: 8,
                           mainAxisSpacing: 8,
-                          childAspectRatio: 1.55,
+                          childAspectRatio: (1.55 / MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.5)).clamp(1.0, 1.55),
                           shrinkWrap: true,
                           physics: const NeverScrollableScrollPhysics(),
                           children: [
@@ -711,9 +711,9 @@ class _EmployeeReportTabState extends State<EmployeeReportTab> {
                                 ],
                               ),
                               trailing: Column(
+                                mainAxisSize: MainAxisSize.min,
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 crossAxisAlignment: CrossAxisAlignment.end,
-                                mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Text(
                                     _rs(netPay),
@@ -863,6 +863,7 @@ class _EmployeeReportTabState extends State<EmployeeReportTab> {
                                 ],
                               ),
                               trailing: Column(
+                                mainAxisSize: MainAxisSize.min,
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 crossAxisAlignment: CrossAxisAlignment.end,
                                 children: [

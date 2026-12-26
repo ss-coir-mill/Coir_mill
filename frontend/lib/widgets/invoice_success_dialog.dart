@@ -128,8 +128,11 @@ class _InvoiceSuccessDialogState extends State<InvoiceSuccessDialog> {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         elevation: 6,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 520),
-          child: Padding(
+          constraints: BoxConstraints(
+            maxWidth: 520,
+            maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+          ),
+          child: SingleChildScrollView(
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -184,11 +187,16 @@ class _InvoiceSuccessDialogState extends State<InvoiceSuccessDialog> {
                               fontSize: 13,
                             ),
                           ),
-                          Text(
-                            _invoiceNo,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 13,
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              _invoiceNo,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.right,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                              ),
                             ),
                           ),
                         ],
@@ -204,11 +212,16 @@ class _InvoiceSuccessDialogState extends State<InvoiceSuccessDialog> {
                               fontSize: 13,
                             ),
                           ),
-                          Text(
-                            clientName,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 13,
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              clientName,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.right,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                              ),
                             ),
                           ),
                         ],
@@ -224,9 +237,14 @@ class _InvoiceSuccessDialogState extends State<InvoiceSuccessDialog> {
                               fontSize: 13,
                             ),
                           ),
-                          Text(
-                            '${items.length} product(s)',
-                            style: const TextStyle(fontSize: 13),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              '${items.length} product(s)',
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.right,
+                              style: const TextStyle(fontSize: 13),
+                            ),
                           ),
                         ],
                       ),
@@ -241,12 +259,17 @@ class _InvoiceSuccessDialogState extends State<InvoiceSuccessDialog> {
                               fontSize: 14,
                             ),
                           ),
-                          Text(
-                            '${FormatService.currencySymbol}$totalAmount',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 16,
-                              color: Colors.green.shade800,
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              '${FormatService.currencySymbol}$totalAmount',
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.right,
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 16,
+                                color: Colors.green.shade800,
+                              ),
                             ),
                           ),
                         ],

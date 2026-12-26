@@ -492,11 +492,11 @@ class TransactionService {
     List<dynamic> whereArgs = compId != null ? [compId] : [];
 
     if (fromDate != null && fromDate.isNotEmpty) {
-      where += ' AND t.txn_date >= ?';
+      where += ' AND SUBSTR(t.txn_date, 1, 10) >= ?';
       whereArgs.add(fromDate);
     }
     if (toDate != null && toDate.isNotEmpty) {
-      where += ' AND t.txn_date <= ?';
+      where += ' AND SUBSTR(t.txn_date, 1, 10) <= ?';
       whereArgs.add(toDate);
     }
     if (paymentAccount != null && paymentAccount.isNotEmpty) {

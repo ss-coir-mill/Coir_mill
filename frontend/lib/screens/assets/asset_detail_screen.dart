@@ -597,7 +597,9 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Delete Document?'),
-        content: Text('Are you sure you want to delete "$title"? This action cannot be undone.'),
+        content: SingleChildScrollView(
+          child: Text('Are you sure you want to delete "$title"? This action cannot be undone.'),
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(
@@ -629,8 +631,10 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Decommission Asset?'),
-        content: const Text(
-          'Under Decision 08 Safeguards, historical assets with maintenance or financial records are safely transitioned to "Decommissioned" status to preserve accounting integrity. No historical transactions will be lost.',
+        content: const SingleChildScrollView(
+          child: Text(
+            'Under Decision 08 Safeguards, historical assets with maintenance or financial records are safely transitioned to "Decommissioned" status to preserve accounting integrity. No historical transactions will be lost.',
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
@@ -986,11 +990,12 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
                 final fileSize = int.tryParse(doc['file_size']?.toString() ?? '') ?? 0;
                 final category = (doc['document_category'] ?? 'General').toString();
 
+                final isDark = Theme.of(context).brightness == Brightness.dark;
                 return Container(
                   margin: const EdgeInsets.only(bottom: 8),
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: Colors.grey.shade50,
+                    color: isDark ? Colors.white.withValues(alpha: 0.04) : Colors.grey.shade50,
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(color: isExpired ? Colors.red.shade300 : Colors.teal.shade200),
                   ),

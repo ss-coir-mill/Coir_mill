@@ -261,11 +261,12 @@ class _NotificationProviderDashboardScreenState
                   const SizedBox(height: 12),
                   DropdownButtonFormField<String>(
                     value: channel,
+                    isExpanded: true,
                     decoration: const InputDecoration(labelText: 'Channel *', isDense: true, border: OutlineInputBorder()),
                     items: const [
-                      DropdownMenuItem(value: 'Email', child: Text('Email')),
-                      DropdownMenuItem(value: 'SMS', child: Text('SMS')),
-                      DropdownMenuItem(value: 'Push', child: Text('Push Notifications')),
+                      DropdownMenuItem(value: 'Email', child: Text('Email', overflow: TextOverflow.ellipsis)),
+                      DropdownMenuItem(value: 'SMS', child: Text('SMS', overflow: TextOverflow.ellipsis)),
+                      DropdownMenuItem(value: 'Push', child: Text('Push Notifications', overflow: TextOverflow.ellipsis)),
                     ],
                     onChanged: isEdit ? null : (v) {
                       if (v != null) {
@@ -281,6 +282,7 @@ class _NotificationProviderDashboardScreenState
                   const SizedBox(height: 12),
                   DropdownButtonFormField<String>(
                     value: type,
+                    isExpanded: true,
                     decoration: const InputDecoration(labelText: 'Provider Type *', isDense: true, border: OutlineInputBorder()),
                     items: _getTypeOptionsForChannel(channel),
                     onChanged: (v) => setDlgState(() => type = v!),
@@ -423,13 +425,18 @@ class _NotificationProviderDashboardScreenState
                   size: 20,
                 ),
                 const SizedBox(width: 8),
-                Text('Notification #${details['id']} Details'),
-                const Spacer(),
+                Expanded(
+                  child: Text('Notification #${details['id']} Details', overflow: TextOverflow.ellipsis),
+                ),
+                const SizedBox(width: 8),
                 _buildStatusChip(details['status']),
               ],
             ),
-            content: SizedBox(
-              width: 580,
+            content: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: 580,
+                maxHeight: MediaQuery.sizeOf(context).height * 0.72,
+              ),
               child: SingleChildScrollView(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -446,15 +453,18 @@ class _NotificationProviderDashboardScreenState
                       margin: const EdgeInsets.only(top: 4, bottom: 12),
                       padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
-                        color: Colors.grey.shade100,
+                        color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
                         borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: Colors.grey.shade300),
+                        border: Border.all(color: Theme.of(context).dividerColor),
                       ),
-                      child: Text(details['body'] ?? '', style: const TextStyle(fontSize: 12, fontFamily: 'monospace')),
+                      child: SelectableText(details['body'] ?? '', style: const TextStyle(fontSize: 12, fontFamily: 'monospace')),
                     ),
                     const Divider(),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      runSpacing: 4,
                       children: [
                         const Text('Delivery Attempt Timeline', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
                         Text(
@@ -602,7 +612,7 @@ class _NotificationProviderDashboardScreenState
               value,
               style: TextStyle(
                 fontSize: 12,
-                color: isError ? Colors.red.shade800 : Colors.black87,
+                color: isError ? Colors.red.shade600 : Theme.of(context).colorScheme.onSurface,
                 fontWeight: isError ? FontWeight.w600 : FontWeight.normal,
               ),
             ),
@@ -621,9 +631,11 @@ class _NotificationProviderDashboardScreenState
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Provider Configuration Audit Trail'),
-        content: SizedBox(
-          width: 550,
-          height: 400,
+        content: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 550,
+            maxHeight: MediaQuery.sizeOf(context).height * 0.65,
+          ),
           child: audits.isEmpty
               ? const Center(child: Text('No configuration audit logs found.'))
               : ListView.separated(
@@ -796,36 +808,75 @@ class _NotificationProviderDashboardScreenState
         padding: const EdgeInsets.all(16),
         children: [
           // Metrics Row
-          Row(
-            children: [
-              _buildMetricCard('Total Providers', '${metrics?['total_providers'] ?? _providers.length}', Colors.blueGrey),
-              const SizedBox(width: 8),
-              _buildMetricCard('Active Providers', '${metrics?['active_providers'] ?? 0}', Colors.teal),
-              const SizedBox(width: 8),
-              _buildMetricCard('Active Outages', '${metrics?['current_outages'] ?? 0}', metrics?['current_outages'] != 0 ? Colors.red : Colors.green),
-              const SizedBox(width: 8),
-              _buildMetricCard('Awaiting Recovery', '${metrics?['failed_awaiting_recovery'] ?? 0}', Colors.orange),
-            ],
+          LayoutBuilder(
+            builder: (ctx, box) {
+              final metricsCards = [
+                _buildMetricCard('Total Providers', '${metrics?['total_providers'] ?? _providers.length}', Colors.blueGrey, expand: box.maxWidth >= 560),
+                _buildMetricCard('Active Providers', '${metrics?['active_providers'] ?? 0}', Colors.teal, expand: box.maxWidth >= 560),
+                _buildMetricCard('Active Outages', '${metrics?['current_outages'] ?? 0}', metrics?['current_outages'] != 0 ? Colors.red : Colors.green, expand: box.maxWidth >= 560),
+                _buildMetricCard('Awaiting Recovery', '${metrics?['failed_awaiting_recovery'] ?? 0}', Colors.orange, expand: box.maxWidth >= 560),
+              ];
+              if (box.maxWidth < 560) {
+                return GridView.count(
+                  crossAxisCount: 2,
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  mainAxisSpacing: 8,
+                  crossAxisSpacing: 8,
+                  childAspectRatio: 2.3,
+                  children: metricsCards,
+                );
+              }
+              return Row(
+                children: [
+                  metricsCards[0],
+                  const SizedBox(width: 8),
+                  metricsCards[1],
+                  const SizedBox(width: 8),
+                  metricsCards[2],
+                  const SizedBox(width: 8),
+                  metricsCards[3],
+                ],
+              );
+            },
           ),
           const SizedBox(height: 16),
 
           // Active Channels Overview
           const Text('Active Channel Health Status', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
           const SizedBox(height: 8),
-          Row(
-            children: [
-              _buildChannelHealthCard('Email', channels?['Email']),
-              const SizedBox(width: 12),
-              _buildChannelHealthCard('SMS', channels?['SMS']),
-              const SizedBox(width: 12),
-              _buildChannelHealthCard('Push', channels?['Push']),
-            ],
+          LayoutBuilder(
+            builder: (ctx, box) {
+              if (box.maxWidth < 560) {
+                return Column(
+                  children: [
+                    _buildChannelHealthCard('Email', channels?['Email'], expand: false),
+                    const SizedBox(height: 8),
+                    _buildChannelHealthCard('SMS', channels?['SMS'], expand: false),
+                    const SizedBox(height: 8),
+                    _buildChannelHealthCard('Push', channels?['Push'], expand: false),
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  _buildChannelHealthCard('Email', channels?['Email']),
+                  const SizedBox(width: 12),
+                  _buildChannelHealthCard('SMS', channels?['SMS']),
+                  const SizedBox(width: 12),
+                  _buildChannelHealthCard('Push', channels?['Push']),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 24),
 
           // All Configured Providers
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 8,
             children: [
               const Text('Configured Providers', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
               ElevatedButton.icon(
@@ -851,27 +902,27 @@ class _NotificationProviderDashboardScreenState
     );
   }
 
-  Widget _buildMetricCard(String title, String count, Color color) {
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-        decoration: BoxDecoration(
-          color: color.withOpacity(0.08),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: color.withOpacity(0.2)),
-        ),
-        child: Column(
-          children: [
-            Text(count, style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: color)),
-            const SizedBox(height: 2),
-            Text(title, style: TextStyle(fontSize: 11, color: Colors.grey.shade700), textAlign: TextAlign.center),
-          ],
-        ),
+  Widget _buildMetricCard(String title, String count, Color color, {bool expand = true}) {
+    final card = Container(
+      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: color.withValues(alpha: 0.2)),
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Text(count, style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: color)),
+          const SizedBox(height: 2),
+          Text(title, style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.onSurfaceVariant), textAlign: TextAlign.center, overflow: TextOverflow.ellipsis),
+        ],
       ),
     );
+    return expand ? Expanded(child: card) : card;
   }
 
-  Widget _buildChannelHealthCard(String channelName, dynamic channelData) {
+  Widget _buildChannelHealthCard(String channelName, dynamic channelData, {bool expand = true}) {
     final bool hasActive = channelData != null;
     final String status = hasActive ? (channelData['status'] ?? 'UNKNOWN') : 'UNCONFIGURED';
     final bool inOutage = hasActive && channelData['is_in_outage'] == true;
@@ -882,46 +933,48 @@ class _NotificationProviderDashboardScreenState
     else if (status == 'HEALTHY') badgeColor = Colors.green;
     else badgeColor = Colors.orange;
 
-    return Expanded(
-      child: Card(
-        elevation: 2,
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(channelName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                  Chip(
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    backgroundColor: badgeColor,
-                    label: Text(
-                      hasActive ? status : 'NO ACTIVE PROVIDER',
-                      style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
-                    ),
+    final card = Card(
+      elevation: 2,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: Text(channelName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14), overflow: TextOverflow.ellipsis),
+                ),
+                const SizedBox(width: 6),
+                Chip(
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  backgroundColor: badgeColor,
+                  label: Text(
+                    hasActive ? status : 'NO ACTIVE PROVIDER',
+                    style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
                   ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              if (hasActive) ...[
-                Text('Active: ${channelData['name']}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                Text('Type: ${channelData['type']}', style: const TextStyle(fontSize: 11, color: Colors.grey)),
-                if (inOutage)
-                  Text('Outage Duration: ${channelData['outage_duration_seconds']}s', style: const TextStyle(fontSize: 11, color: Colors.red)),
-              ] else ...[
-                const Text(
-                  'No provider active. Outbound notifications will fail with explicit error.',
-                  style: TextStyle(fontSize: 11, color: Colors.redAccent),
                 ),
               ],
+            ),
+            const SizedBox(height: 6),
+            if (hasActive) ...[
+              Text('Active: ${channelData['name']}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+              Text('Type: ${channelData['type']}', style: const TextStyle(fontSize: 11, color: Colors.grey)),
+              if (inOutage)
+                Text('Outage Duration: ${channelData['outage_duration_seconds']}s', style: const TextStyle(fontSize: 11, color: Colors.red)),
+            ] else ...[
+              const Text(
+                'No provider active. Outbound notifications will fail with explicit error.',
+                style: TextStyle(fontSize: 11, color: Colors.redAccent),
+              ),
             ],
-          ),
+          ],
         ),
       ),
     );
+    return expand ? Expanded(child: card) : SizedBox(width: double.infinity, child: card);
   }
 
   Widget _buildProviderCard(Map<String, dynamic> p) {
@@ -947,11 +1000,13 @@ class _NotificationProviderDashboardScreenState
                   color: Colors.teal,
                 ),
                 const SizedBox(width: 8),
-                Text(p['provider_name'], style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                Expanded(
+                  child: Text(p['provider_name'] ?? '', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold), overflow: TextOverflow.ellipsis),
+                ),
                 const SizedBox(width: 8),
                 _buildStatusChip(p['status']),
-                const Spacer(),
-                if (isActive)
+                if (isActive) ...[
+                  const SizedBox(width: 6),
                   Chip(
                     avatar: Icon(
                       healthStatus == 'HEALTHY' ? Icons.check_circle : Icons.error,
@@ -961,6 +1016,7 @@ class _NotificationProviderDashboardScreenState
                     backgroundColor: healthStatus == 'HEALTHY' ? Colors.green : Colors.red,
                     label: Text(healthStatus, style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold)),
                   ),
+                ],
               ],
             ),
             const SizedBox(height: 6),
@@ -1013,7 +1069,7 @@ class _NotificationProviderDashboardScreenState
         // Filter Header
         Container(
           padding: const EdgeInsets.all(12),
-          color: Colors.grey.shade50,
+          color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
           child: Column(
             children: [
               Row(
@@ -1021,12 +1077,13 @@ class _NotificationProviderDashboardScreenState
                   Expanded(
                     child: DropdownButtonFormField<String>(
                       value: _selectedChannelFilter,
+                      isExpanded: true,
                       decoration: const InputDecoration(labelText: 'Channel', isDense: true, border: OutlineInputBorder()),
                       items: const [
-                        DropdownMenuItem(value: null, child: Text('All Channels')),
-                        DropdownMenuItem(value: 'Email', child: Text('Email')),
-                        DropdownMenuItem(value: 'SMS', child: Text('SMS')),
-                        DropdownMenuItem(value: 'Push', child: Text('Push')),
+                        DropdownMenuItem(value: null, child: Text('All Channels', overflow: TextOverflow.ellipsis)),
+                        DropdownMenuItem(value: 'Email', child: Text('Email', overflow: TextOverflow.ellipsis)),
+                        DropdownMenuItem(value: 'SMS', child: Text('SMS', overflow: TextOverflow.ellipsis)),
+                        DropdownMenuItem(value: 'Push', child: Text('Push', overflow: TextOverflow.ellipsis)),
                       ],
                       onChanged: (v) {
                         setState(() => _selectedChannelFilter = v);
@@ -1038,11 +1095,12 @@ class _NotificationProviderDashboardScreenState
                   Expanded(
                     child: DropdownButtonFormField<String>(
                       value: _selectedStatusFilter,
+                      isExpanded: true,
                       decoration: const InputDecoration(labelText: 'Status', isDense: true, border: OutlineInputBorder()),
                       items: const [
-                        DropdownMenuItem(value: null, child: Text('All Failed Statuses')),
-                        DropdownMenuItem(value: 'Failed', child: Text('Failed (Awaiting Recovery)')),
-                        DropdownMenuItem(value: 'Permanently Failed', child: Text('Permanently Failed')),
+                        DropdownMenuItem(value: null, child: Text('All Failed Statuses', overflow: TextOverflow.ellipsis)),
+                        DropdownMenuItem(value: 'Failed', child: Text('Failed (Awaiting Recovery)', overflow: TextOverflow.ellipsis)),
+                        DropdownMenuItem(value: 'Permanently Failed', child: Text('Permanently Failed', overflow: TextOverflow.ellipsis)),
                       ],
                       onChanged: (v) {
                         setState(() => _selectedStatusFilter = v);
@@ -1093,8 +1151,11 @@ class _NotificationProviderDashboardScreenState
         // Total Counter
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
             children: [
               Text('Total Failed Records: $_failedTotal', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
               const Text('Click any row to inspect timeline and initiate manual resend', style: TextStyle(fontSize: 11, color: Colors.grey)),
@@ -1131,12 +1192,18 @@ class _NotificationProviderDashboardScreenState
                         ),
                         title: Row(
                           children: [
-                            Text('ID #${n['id']} • ${n['channel']}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'ID #${n['id']} • ${n['channel']}',
+                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
                             _buildStatusChip(n['status']),
-                            const Spacer(),
+                            const SizedBox(width: 6),
                             Text(
-                              'Resends: ${n['manual_resend_count']}/3',
+                              '${n['manual_resend_count']}/3',
                               style: TextStyle(
                                 fontSize: 11,
                                 fontWeight: FontWeight.bold,

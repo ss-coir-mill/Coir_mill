@@ -1888,17 +1888,22 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                       Container(
                         padding: const EdgeInsets.all(20),
                         decoration: BoxDecoration(
-                          color: Colors.grey.shade50,
+                          color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
                           borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: Colors.grey.shade300),
+                          border: Border.all(color: Theme.of(context).dividerColor),
                         ),
-                        child: const Center(
+                        child: Center(
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
-                              SizedBox(width: 12),
-                              Text('Loading Central Field Lookup definitions...', style: TextStyle(fontSize: 13, color: Colors.black87)),
+                              const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+                              const SizedBox(width: 12),
+                              Flexible(
+                                child: Text(
+                                  'Loading Central Field Lookup definitions...',
+                                  style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurface),
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -1942,6 +1947,7 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                           final isNarrow = constraints.maxWidth < 600;
                           final categoryDropdown = DropdownButtonFormField<String>(
                             value: _availableLibraryCategories.contains(_selectedLibraryCategory) ? _selectedLibraryCategory : 'All',
+                            isExpanded: true,
                             decoration: InputDecoration(
                               labelText: 'Industry Group Filter',
                               isDense: true,
@@ -2147,8 +2153,9 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                                                   Expanded(
                                                     child: DropdownButtonFormField<String>(
                                                       value: _customFieldType,
+                                                      isExpanded: true,
                                                       decoration: const InputDecoration(labelText: 'Type', isDense: true, border: OutlineInputBorder()),
-                                                      items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                                                      items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(t, overflow: TextOverflow.ellipsis))).toList(),
                                                       onChanged: (v) {
                                                         if (v != null) {
                                                           setState(() {
@@ -2185,8 +2192,9 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                                               flex: 2,
                                               child: DropdownButtonFormField<String>(
                                                 value: _customFieldType,
+                                                isExpanded: true,
                                                 decoration: const InputDecoration(labelText: 'Type', isDense: true, border: OutlineInputBorder()),
-                                                items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                                                items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(t, overflow: TextOverflow.ellipsis))).toList(),
                                                 onChanged: (v) {
                                                   if (v != null) {
                                                     setState(() {
@@ -2906,8 +2914,9 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                                             Expanded(
                                               child: DropdownButtonFormField<String>(
                                                 value: _customMaintFieldType,
+                                                isExpanded: true,
                                                 decoration: const InputDecoration(labelText: 'Type', isDense: true, border: OutlineInputBorder()),
-                                                items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                                                items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(t, overflow: TextOverflow.ellipsis))).toList(),
                                                 onChanged: (v) {
                                                   if (v != null) setState(() => _customMaintFieldType = v);
                                                 },
@@ -2939,8 +2948,9 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                                         flex: 2,
                                         child: DropdownButtonFormField<String>(
                                           value: _customMaintFieldType,
+                                          isExpanded: true,
                                           decoration: const InputDecoration(labelText: 'Type', isDense: true, border: OutlineInputBorder()),
-                                          items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                                          items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(t, overflow: TextOverflow.ellipsis))).toList(),
                                           onChanged: (v) {
                                             if (v != null) {
                                               setState(() {

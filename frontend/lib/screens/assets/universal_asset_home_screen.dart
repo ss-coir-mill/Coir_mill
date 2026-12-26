@@ -300,8 +300,10 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Delete $assetName?'),
-        content: const Text(
-          'Under Decision 08 Safeguards, if this asset has maintenance records or statutory documents, it will be safely transitioned to "Decommissioned" status to preserve accounting and statutory history.\n\nAre you sure you want to proceed?',
+        content: const SingleChildScrollView(
+          child: Text(
+            'Under Decision 08 Safeguards, if this asset has maintenance records or statutory documents, it will be safely transitioned to "Decommissioned" status to preserve accounting and statutory history.\n\nAre you sure you want to proceed?',
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
@@ -351,9 +353,11 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Delete $code?'),
-        content: const Text(
-          'Are you sure you want to permanently delete this maintenance record?\n\n'
-          'Any itemized particulars, attached documents, linked payment vouchers, and Daily Ledger entries for this record will also be removed and payment account balances will be updated.',
+        content: const SingleChildScrollView(
+          child: Text(
+            'Are you sure you want to permanently delete this maintenance record?\n\n'
+            'Any itemized particulars, attached documents, linked payment vouchers, and Daily Ledger entries for this record will also be removed and payment account balances will be updated.',
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
@@ -414,7 +418,9 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                 children: [
                   Row(
                     children: [
-                      Text(detail['maintenance_code'] ?? 'MNT', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                      Flexible(
+                        child: Text(detail['maintenance_code'] ?? 'MNT', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16), overflow: TextOverflow.ellipsis),
+                      ),
                       const SizedBox(width: 8),
                       _buildPaymentStatusBadge(detail['payment_status']),
                     ],
@@ -439,7 +445,10 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                   Expanded(
                     child: Container(
                       padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(color: Colors.grey.shade50, borderRadius: BorderRadius.circular(8)),
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -696,6 +705,7 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
         ],
         bottom: TabBar(
           controller: _tabController,
+          isScrollable: true,
           indicatorColor: Colors.white,
           tabs: const [
             Tab(icon: Icon(Icons.inventory_2), text: 'Asset List'),
@@ -726,7 +736,7 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
         children: [
           // Filter & Search Header (Responsive Wrap)
           Container(
-            color: Colors.grey.shade50,
+            color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
             padding: const EdgeInsets.all(12),
             child: Column(
               children: [
@@ -746,8 +756,6 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                         : null,
                     isDense: true,
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                    fillColor: Colors.white,
-                    filled: true,
                   ),
                   onSubmitted: (_) => _loadAllData(),
                 ),
@@ -774,8 +782,9 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                           const SizedBox(height: 8),
                           DropdownButtonFormField<String>(
                             value: _selectedStatus,
+                            isExpanded: true,
                             decoration: const InputDecoration(labelText: 'Status', isDense: true, border: OutlineInputBorder()),
-                            items: ['All Active', 'Active', 'Under Maintenance', 'Breakdown', 'Decommissioned', 'Disposed'].map((s) => DropdownMenuItem(value: s, child: Text(s))).toList(),
+                            items: ['All Active', 'Active', 'Under Maintenance', 'Breakdown', 'Decommissioned', 'Disposed'].map((s) => DropdownMenuItem(value: s, child: Text(s, overflow: TextOverflow.ellipsis))).toList(),
                             onChanged: (v) {
                               setState(() => _selectedStatus = v ?? 'All');
                               _loadAllData();
@@ -805,8 +814,9 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                         Expanded(
                           child: DropdownButtonFormField<String>(
                             value: _selectedStatus,
+                            isExpanded: true,
                             decoration: const InputDecoration(labelText: 'Status', isDense: true, border: OutlineInputBorder()),
-                            items: ['All Active', 'Active', 'Under Maintenance', 'Breakdown', 'Decommissioned', 'Disposed'].map((s) => DropdownMenuItem(value: s, child: Text(s))).toList(),
+                            items: ['All Active', 'Active', 'Under Maintenance', 'Breakdown', 'Decommissioned', 'Disposed'].map((s) => DropdownMenuItem(value: s, child: Text(s, overflow: TextOverflow.ellipsis))).toList(),
                             onChanged: (v) {
                               setState(() => _selectedStatus = v ?? 'All');
                               _loadAllData();
@@ -1017,7 +1027,7 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
         children: [
           // Filter & Search Header (Responsive Layout)
           Container(
-            color: Colors.grey.shade50,
+            color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
             padding: const EdgeInsets.all(12),
             child: Column(
               children: [
@@ -1037,8 +1047,6 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                         : null,
                     isDense: true,
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                    fillColor: Colors.white,
-                    filled: true,
                   ),
                   onSubmitted: (_) => _loadAllData(),
                 ),
@@ -1131,7 +1139,12 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                         child: Text(
                           _maintFromDate != null ? FormatService.formatDate(_maintFromDate!) : 'Any',
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 13, color: _maintFromDate != null ? Colors.black87 : Colors.grey.shade600),
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: _maintFromDate != null
+                                ? Theme.of(context).colorScheme.onSurface
+                                : Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
                         ),
                       ),
                     );
@@ -1167,7 +1180,12 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                         child: Text(
                           _maintToDate != null ? FormatService.formatDate(_maintToDate!) : 'Any',
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 13, color: _maintToDate != null ? Colors.black87 : Colors.grey.shade600),
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: _maintToDate != null
+                                ? Theme.of(context).colorScheme.onSurface
+                                : Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
                         ),
                       ),
                     );

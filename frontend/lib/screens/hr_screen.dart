@@ -1008,9 +1008,8 @@ class _AttendanceTabState extends State<AttendanceTab> {
         ),
         Padding(
           padding: const EdgeInsets.all(12.0),
-          child: SizedBox(
-            width: double.infinity,
-            height: 48,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: double.infinity, minHeight: 48),
             child: ElevatedButton.icon(
               onPressed: _isSaving? null : _saveAttendance,
               icon: _isSaving
@@ -1134,9 +1133,11 @@ class _WagesTabState extends State<WagesTab> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Verify All Visible Payrolls'),
-        content: Text(
-          'Are you sure you want to verify and seal ${unverified.length} payroll batches? '
-          'Once sealed, they will be locked against deletion or alteration by lower-level users.',
+        content: SingleChildScrollView(
+          child: Text(
+            'Are you sure you want to verify and seal ${unverified.length} payroll batches? '
+            'Once sealed, they will be locked against deletion or alteration by lower-level users.',
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -2082,13 +2083,15 @@ class _WagesTabState extends State<WagesTab> {
                                           context: context,
                                           builder: (ctx) => AlertDialog(
                                             title: const Text('Delete Payroll?'),
-                                            content: Text(
-                                              'This will delete the payroll batch for:\n'
-                                              '$fromDate → $toDate\n\n'
-                                              '• All $empCount employee payroll record(s), payroll payments, advance deductions, and Daily Ledger entries will be removed (Employee Account Ledger will be updated).\n'
-                                              '• Attendance records for this period will be re-opened.\n'
-                                              '• Job work wages and paid employee advances will be unlinked (not deleted).\n\n'
-                                              'This action cannot be undone.',
+                                            content: SingleChildScrollView(
+                                              child: Text(
+                                                'This will delete the payroll batch for:\n'
+                                                '$fromDate → $toDate\n\n'
+                                                '• All $empCount employee payroll record(s), payroll payments, advance deductions, and Daily Ledger entries will be removed (Employee Account Ledger will be updated).\n'
+                                                '• Attendance records for this period will be re-opened.\n'
+                                                '• Job work wages and paid employee advances will be unlinked (not deleted).\n\n'
+                                                'This action cannot be undone.',
+                                              ),
                                             ),
                                             actions: [
                                               TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -2126,14 +2129,13 @@ class _WagesTabState extends State<WagesTab> {
                                 ],
                               ),
                               const SizedBox(height: 8),
-                              Row(
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
                                 children: [
                                   _infoBadge('Employees', '$empCount', Colors.indigo),
-                                  const SizedBox(width: 8),
                                   _infoBadge('Gross', '${FormatService.currencySymbol}${totalGross.toStringAsFixed(0)}', Colors.blue),
-                                  const SizedBox(width: 8),
                                   _infoBadge('Net', '${FormatService.currencySymbol}${totalNet.toStringAsFixed(0)}', Colors.green),
-                                  const SizedBox(width: 8),
                                   _infoBadge('Paid', '${FormatService.currencySymbol}${totalPaid.toStringAsFixed(0)}', Colors.teal),
                                 ],
                               ),
@@ -2964,9 +2966,11 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                     ),
                 ],
               ),
-              content: SizedBox(
-                width: 560,
-                height: 420,
+              content: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: 560,
+                  maxHeight: MediaQuery.sizeOf(context).height * 0.72,
+                ),
                 child: !canView
                     ? Center(
                         child: Text(
@@ -3244,13 +3248,14 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                       if (canManageOrgWide) ...[
                         DropdownButtonFormField<String>(
                           initialValue: selectedScope,
+                          isExpanded: true,
                           decoration: const InputDecoration(
                             labelText: 'Applies To',
                             border: OutlineInputBorder(),
                           ),
                           items: const [
-                            DropdownMenuItem(value: 'company', child: Text('Current Company Only')),
-                            DropdownMenuItem(value: 'organisation', child: Text('All Companies in Organization (Org-Wide)')),
+                            DropdownMenuItem(value: 'company', child: Text('Current Company Only', overflow: TextOverflow.ellipsis)),
+                            DropdownMenuItem(value: 'organisation', child: Text('All Companies in Organization (Org-Wide)', overflow: TextOverflow.ellipsis)),
                           ],
                           onChanged: saving ? null : (v) => setFormState(() => selectedScope = v ?? 'company'),
                         ),
@@ -3443,10 +3448,10 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                           children: [
                             Icon(Icons.lock, color: Colors.amber.shade900, size: 20),
                             const SizedBox(width: 8),
-                            const Expanded(
+                            Expanded(
                               child: Text(
                                 'This record is verified or locked inside a saved payroll. Modification requires Administrator approval.',
-                                style: TextStyle(fontSize: 12, color: Colors.black87),
+                                style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurface),
                               ),
                             ),
                           ],
@@ -3458,9 +3463,9 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                         margin: const EdgeInsets.only(bottom: 10),
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                         decoration: BoxDecoration(
-                          color: Colors.grey.shade100,
+                          color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
                           borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: Colors.grey.shade400),
+                          border: Border.all(color: Theme.of(context).dividerColor),
                         ),
                         child: SwitchListTile(
                           key: Key('att_viewer_confirm_inactive_${emp['id']}'),
@@ -3512,7 +3517,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                                     existingRecord == null
                                         ? 'Holiday / Not Worked. You can record worked attendance if employee worked.'
                                         : 'Recorded attendance reflects holiday status without blocking.',
-                                    style: const TextStyle(fontSize: 11, color: Colors.black87),
+                                    style: TextStyle(fontSize: 11, color: Colors.amber.shade900),
                                   ),
                                 ],
                               ),
@@ -3556,6 +3561,10 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                           }
                         });
                       }
+                      final isDarkDlg = Theme.of(context).brightness == Brightness.dark;
+                      final activeTileColor = isDarkDlg
+                          ? tileColor.withValues(alpha: 0.18)
+                          : tileColor;
                       return GestureDetector(
                         onTap: () => onSelectStatus(s),
                         child: AnimatedContainer(
@@ -3563,9 +3572,11 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                           margin: const EdgeInsets.symmetric(vertical: 3),
                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                           decoration: BoxDecoration(
-                            color: status == s ? tileColor : Colors.grey.shade50,
+                            color: status == s
+                                ? activeTileColor
+                                : Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
                             border: Border.all(
-                              color: status == s ? Colors.teal.shade400 : Colors.grey.shade300,
+                              color: status == s ? Colors.teal.shade400 : Theme.of(context).dividerColor,
                               width: status == s ? 2 : 1,
                             ),
                             borderRadius: BorderRadius.circular(10),
@@ -3580,9 +3591,11 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                                 visualDensity: VisualDensity.compact,
                               ),
                               const SizedBox(width: 6),
-                              Icon(icon, size: 18, color: Colors.black87),
+                              Icon(icon, size: 18, color: Theme.of(context).colorScheme.onSurface),
                               const SizedBox(width: 6),
-                              Text(s, style: TextStyle(fontWeight: status == s ? FontWeight.bold : FontWeight.normal)),
+                              Expanded(
+                                child: Text(s, style: TextStyle(fontWeight: status == s ? FontWeight.bold : FontWeight.normal)),
+                              ),
                             ],
                           ),
                         ),
@@ -4535,8 +4548,10 @@ class _JobWorkTabState extends State<JobWorkTab> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Delete Job Work Entry?'),
-        content: Text(
-          'Delete "$jobType" ($dateStr)?\n\nThis will also remove any linked unpaid employee wage splits for this entry.',
+        content: SingleChildScrollView(
+          child: Text(
+            'Delete "$jobType" ($dateStr)?\n\nThis will also remove any linked unpaid employee wage splits for this entry.',
+          ),
         ),
         actions: [
           TextButton(
@@ -4637,9 +4652,11 @@ class _JobWorkTabState extends State<JobWorkTab> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Verify All Job Work Entries'),
-        content: Text(
-          'Are you sure you want to verify and seal ${unverified.length} Job Work entry/entries?\n\n'
-          'Once sealed, they will be locked against unauthorized modifications by lower-level users.',
+        content: SingleChildScrollView(
+          child: Text(
+            'Are you sure you want to verify and seal ${unverified.length} Job Work entry/entries?\n\n'
+            'Once sealed, they will be locked against unauthorized modifications by lower-level users.',
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -5178,12 +5195,14 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Delete Employee Payroll?'),
-        content: Text(
-          'Delete payroll for $empName?\n\n'
-          '• The payroll record, its payroll payments, advance deductions, and Daily Ledger entries will be removed (Employee Account Ledger will be updated).\n'
-          '• Attendance for this employee in this period will be re-opened.\n'
-          '• Job work wages and paid employee advances will be preserved.\n\n'
-          'This action cannot be undone.',
+        content: SingleChildScrollView(
+          child: Text(
+            'Delete payroll for $empName?\n\n'
+            '• The payroll record, its payroll payments, advance deductions, and Daily Ledger entries will be removed (Employee Account Ledger will be updated).\n'
+            '• Attendance for this employee in this period will be re-opened.\n'
+            '• Job work wages and paid employee advances will be preserved.\n\n'
+            'This action cannot be undone.',
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -6064,7 +6083,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
                       children: [
                         _payslipRow('Wage Type', 0, Colors.transparent, customValue: wageType),
                         _payslipRow('Daily Working Hours', 0, Colors.transparent, customValue: '${dailyWorkingHrs.toStringAsFixed(1)} hrs/day'),
-                        _payslipRow('Conversion Rate', effConvRate, Colors.black87, customValue: '${FormatService.currencySymbol}${effConvRate.toStringAsFixed(2)}/hr'),
+                        _payslipRow('Conversion Rate', effConvRate, Theme.of(context).colorScheme.onSurface, customValue: '${FormatService.currencySymbol}${effConvRate.toStringAsFixed(2)}/hr'),
                         if (eligDays > 0 || actualDays > 0 || actualHrs > 0)
                           _payslipRow(
                             'Eligible / Actual Days & Hours',
@@ -6073,15 +6092,15 @@ class _PayslipScreenState extends State<PayslipScreen> {
                             customValue: '${eligDays.toStringAsFixed(1)}d / ${actualDays.toStringAsFixed(1)}d (${actualHrs.toStringAsFixed(1)} hrs)',
                           ),
                         if (wageType == 'Hourly')
-                          _payslipRow('Hourly Based Salary', hourlyRate, Colors.black87),
+                          _payslipRow('Hourly Based Salary', hourlyRate, Theme.of(context).colorScheme.onSurface),
                         _payslipRow(
                           'Attendance Salary (Before Permission)',
                           preDeductionAttendanceSalary,
-                          Colors.black87,
+                          Theme.of(context).colorScheme.onSurface,
                         ),
                         if (holWorkedDays > 0 || holAddPay > 0)
                           _payslipRow('Holiday Bonus ($holWorkedDays d)', holAddPay, Colors.amber.shade900),
-                        _payslipRow('Other Allowances (Job Work)', jobworkSalary, Colors.black87),
+                        _payslipRow('Other Allowances (Job Work)', jobworkSalary, Theme.of(context).colorScheme.onSurface),
                         if (((bdMap['previous_balance'] as num?)?.toDouble() ??
                                 (((widget.payroll['allowances'] as num?)?.toDouble() ?? 0.0) - jobworkSalary))
                             .abs() > 0.01)
@@ -6773,10 +6792,12 @@ class _PayslipScreenState extends State<PayslipScreen> {
                                             context: context,
                                             builder: (ctx) => AlertDialog(
                                               title: Text(isAdvance ? 'Delete Advance Entry?' : 'Delete Settlement Entry?'),
-                                              content: Text(
-                                                isAdvance
-                                                    ? 'Delete this Advance entry from Account Ledger & Daily Ledger?\n(Blocked if Payroll is Paid/Deducted or Verified/Locked.)'
-                                                    : 'Delete this Payroll $desc settlement from Employee Account Ledger & Daily Ledger and reset Payroll #$pid to Unpaid?\n(Blocked if Payroll is Verified/Locked.)',
+                                              content: SingleChildScrollView(
+                                                child: Text(
+                                                  isAdvance
+                                                      ? 'Delete this Advance entry from Account Ledger & Daily Ledger?\n(Blocked if Payroll is Paid/Deducted or Verified/Locked.)'
+                                                      : 'Delete this Payroll $desc settlement from Employee Account Ledger & Daily Ledger and reset Payroll #$pid to Unpaid?\n(Blocked if Payroll is Verified/Locked.)',
+                                                ),
                                               ),
                                               actions: [
                                                 TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),

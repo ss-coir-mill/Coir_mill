@@ -110,7 +110,7 @@ class _PermissionManagementScreenState extends State<PermissionManagementScreen>
                 child: Icon(isEdit ? Icons.edit : Icons.add_moderator, color: Colors.teal),
               ),
               const SizedBox(width: 10),
-              Text(isEdit ? 'Edit Permission' : 'Add Permission'),
+              Expanded(child: Text(isEdit ? 'Edit Permission' : 'Add Permission')),
             ],
           ),
           content: SingleChildScrollView(
@@ -331,25 +331,23 @@ class _PermissionManagementScreenState extends State<PermissionManagementScreen>
                     // Search & Actions Bar (Responsive)
                     Container(
                       padding: const EdgeInsets.all(12),
-                      color: Colors.grey.shade50,
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? Colors.white.withValues(alpha: 0.04)
+                          : Colors.grey.shade50,
                       child: LayoutBuilder(
                         builder: (context, constraints) {
                           if (constraints.maxWidth < 500) {
                             return Column(
                               children: [
-                                SizedBox(
-                                  height: 40,
-                                  child: TextField(
-                                    decoration: InputDecoration(
-                                      hintText: 'Search page or action...',
-                                      prefixIcon: const Icon(Icons.search, size: 20),
-                                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
-                                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                                      filled: true,
-                                      fillColor: Colors.white,
-                                    ),
-                                    onChanged: (val) => setState(() => _searchQuery = val),
+                                TextField(
+                                  decoration: InputDecoration(
+                                    hintText: 'Search page or action...',
+                                    prefixIcon: const Icon(Icons.search, size: 20),
+                                    isDense: true,
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                                   ),
+                                  onChanged: (val) => setState(() => _searchQuery = val),
                                 ),
                                 const SizedBox(height: 8),
                                 SizedBox(
@@ -372,19 +370,15 @@ class _PermissionManagementScreenState extends State<PermissionManagementScreen>
                           return Row(
                             children: [
                               Expanded(
-                                child: SizedBox(
-                                  height: 40,
-                                  child: TextField(
-                                    decoration: InputDecoration(
-                                      hintText: 'Search page or action...',
-                                      prefixIcon: const Icon(Icons.search, size: 20),
-                                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
-                                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                                      filled: true,
-                                      fillColor: Colors.white,
-                                    ),
-                                    onChanged: (val) => setState(() => _searchQuery = val),
+                                child: TextField(
+                                  decoration: InputDecoration(
+                                    hintText: 'Search page or action...',
+                                    prefixIcon: const Icon(Icons.search, size: 20),
+                                    isDense: true,
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                                   ),
+                                  onChanged: (val) => setState(() => _searchQuery = val),
                                 ),
                               ),
                               const SizedBox(width: 8),

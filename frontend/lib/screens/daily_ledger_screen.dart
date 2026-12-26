@@ -39,7 +39,42 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
   bool _isVerificationEnabled = false;
   bool _canCurrentUserVerify = false;
 
+  bool _showOverviewSummary = true;
   bool _isTrue(dynamic val) => val == true || val == 1 || val == '1' || val == 'true';
+
+  double? _asDouble(dynamic val) {
+    if (val == null) return null;
+    if (val is num) return val.toDouble();
+    return double.tryParse(val.toString().trim());
+  }
+
+  String _sortDateKey(Map<String, dynamic> txn) {
+    final raw = (txn['txn_date'] ?? txn['created_at'] ?? '').toString().trim();
+    if (raw.isEmpty) return '';
+    if (raw.length >= 10 && RegExp(r'^\d{4}-\d{2}-\d{2}').hasMatch(raw)) {
+      return raw.substring(0, 10);
+    }
+    final dmy = RegExp(r'^(\d{1,2})[/-](\d{1,2})[/-](\d{4})').firstMatch(raw);
+    if (dmy != null) {
+      final d = dmy.group(1)!.padLeft(2, '0');
+      final m = dmy.group(2)!.padLeft(2, '0');
+      final y = dmy.group(3)!;
+      return '$y-$m-$d';
+    }
+    return raw;
+  }
+
+  String _sortTimestampKey(Map<String, dynamic> txn) {
+    final raw = (txn['created_at'] ?? '').toString().trim();
+    return raw;
+  }
+
+  int _sortIdVal(Map<String, dynamic> txn) {
+    final id = txn['id'];
+    if (id is int) return id;
+    if (id is num) return id.toInt();
+    return int.tryParse(id?.toString() ?? '') ?? 0;
+  }
   List<Map<String, dynamic>> _transactions = [];
   Map<String, dynamic> _reportData = {};
   List<Map<String, dynamic>> _paymentAccounts = [];
@@ -277,7 +312,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
         api.getAppConfigurations(category: 'Payment Account'),
         _txnService.getAccountsWithBalances(),
         api.getEmployees(),
-        api.getFinancialPeriods().catchError((_) => <dynamic>[]),
+        api.getFinancialPeriods().catchError((_) => <Map<String, dynamic>>[]),
       ]);
       _paymentAccounts = List<Map<String, dynamic>>.from(initResults[0] as List);
       _accountsWithBalances = List<Map<String, dynamic>>.from(initResults[1] as List);
@@ -326,18 +361,28 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
           ? DateFormat('yyyy-MM-dd').format(_toDate!)
           : selectedPeriodObj?['end_date']?.toString();
 
-      final txns = await _txnService.getTransactions(
-        fromDate: fromStr,
-        toDate: toStr,
-        paymentAccount: _filterAccount,
-        txnType: _selectedTxnType,
-        module: _selectedModule == 'Opening Balance' ? null : _selectedModule,
-      );
+      List<Map<String, dynamic>> txns = <Map<String, dynamic>>[];
+      try {
+        txns = await _txnService.getTransactions(
+          fromDate: fromStr,
+          toDate: toStr,
+          paymentAccount: _filterAccount,
+          txnType: _selectedTxnType,
+          module: _selectedModule == 'Opening Balance' ? null : _selectedModule,
+        );
+      } catch (e) {
+        debugPrint('[DailyLedger] getTransactions error: $e');
+      }
 
-      final rData = await _txnService.getFinancialReportData(
-        fromDate: fromStr,
-        toDate: toStr,
-      );
+      Map<String, dynamic> rData = <String, dynamic>{};
+      try {
+        rData = await _txnService.getFinancialReportData(
+          fromDate: fromStr,
+          toDate: toStr,
+        );
+      } catch (e) {
+        debugPrint('[DailyLedger] getFinancialReportData error: $e');
+      }
 
       Map<String, dynamic>? periodLedgerResp;
       List<Map<String, dynamic>> resolvedOpenings = [];
@@ -364,22 +409,36 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
         for (final oe in rawOpenList) {
           if (oe is! Map) continue;
           final m = Map<String, dynamic>.from(oe);
-          final amt = (m['amount'] as num?)?.toDouble() ?? 0.0;
+          final amt = _asDouble(m['amount']) ?? 0.0;
           final src = (m['opening_source_type'] ?? '').toString();
           if (amt.abs() > 0.001 || (src.isNotEmpty && src != 'unconfigured' && src != 'account_opening')) {
             resolvedOpenings.add(m);
           }
         }
-        final Map<dynamic, double> balAfterMap = {};
-        for (final pt in (periodLedgerResp['transactions'] as List?) ?? []) {
-          if (pt is Map && pt['id'] != null && pt['balance_after'] is num) {
-            balAfterMap[pt['id']] = (pt['balance_after'] as num).toDouble();
+        final List<Map<String, dynamic>> periodTxns = ((periodLedgerResp['transactions'] as List?) ?? [])
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+
+        // If raw SQL query returned fewer rows (e.g., timestamp/non-ISO txn_date or proxy failure),
+        // use the normalized period-ledger transactions so all period records remain visible.
+        if (_selectedModule != 'Opening Balance' && periodTxns.length > txns.length) {
+          txns = periodTxns;
+        } else {
+          final Map<dynamic, double> balAfterMap = {};
+          for (final pt in periodTxns) {
+            final balVal = _asDouble(pt['balance_after']);
+            if (pt['id'] != null && balVal != null) {
+              balAfterMap[pt['id']] = balVal;
+            }
           }
-        }
-        for (final tx in txns) {
-          if (tx is Map && tx['id'] != null && balAfterMap.containsKey(tx['id'])) {
-            tx['balance_after'] = balAfterMap[tx['id']];
-          }
+          txns = txns.map((raw) {
+            final tx = Map<String, dynamic>.from(raw);
+            if (tx['id'] != null && balAfterMap.containsKey(tx['id'])) {
+              tx['balance_after'] = balAfterMap[tx['id']];
+            }
+            return tx;
+          }).toList();
         }
       } else {
         // Offline / local fallback: synthesize non-zero account opening balances
@@ -423,9 +482,17 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
           _activePeriod = selectedPeriodObj;
           _periodSummary = pSummary;
           _openingEntries = resolvedOpenings;
-          _transactions = _selectedModule == 'Opening Balance'
+          final sortedTxns = _selectedModule == 'Opening Balance'
               ? <Map<String, dynamic>>[]
-              : txns;
+              : txns.map((e) => Map<String, dynamic>.from(e)).toList()
+            ..sort((a, b) {
+              final cmpDate = _sortDateKey(b).compareTo(_sortDateKey(a));
+              if (cmpDate != 0) return cmpDate;
+              final cmpTs = _sortTimestampKey(b).compareTo(_sortTimestampKey(a));
+              if (cmpTs != 0) return cmpTs;
+              return _sortIdVal(b).compareTo(_sortIdVal(a));
+            });
+          _transactions = sortedTxns;
           _reportData = rData;
           _employeeNames = newEmpNames;
           _isVerificationEnabled = verifReq;
@@ -470,7 +537,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
     double totalCredit = 0;
     
     for (var txn in _transactions) {
-      final amount = (txn['amount'] as num?)?.toDouble() ?? 0.0;
+      final amount = _asDouble(txn['amount']) ?? 0.0;
       if (txn['txn_type'] == 'Debit') totalDebit += amount;
       if (txn['txn_type'] == 'Credit') totalCredit += amount;
     }
@@ -542,184 +609,240 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
               child: TabBarView(
                 children: [
                   // Tab 1: Ledger
-                  Column(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
-                        child: SizedBox(
-                          width: double.infinity,
-                          child: Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            alignment: WrapAlignment.spaceBetween,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 6,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
-                                  ElevatedButton.icon(
-                                    icon: const Icon(Icons.search),
-                                    label: const Text('Search'),
-                                    onPressed: _showSearchDialog,
-                                  ),
-                                  OutlinedButton.icon(
-                                    icon: const Icon(Icons.filter_list),
-                                    label: const Text('Filter'),
-                                    onPressed: _showSearchDialog,
-                                  ),
-                                  OutlinedButton.icon(
-                                    icon: const Icon(Icons.download_rounded),
-                                    label: const Text('Download'),
-                                    onPressed: _showDownloadReportDialog,
-                                  ),
-                                  OutlinedButton.icon(
-                                    icon: const Icon(Icons.date_range_outlined),
-                                    label: const Text('Periods & Balances'),
-                                    onPressed: () {
-                                      Navigator.push(
-                                        context,
-                                        MaterialPageRoute(
-                                          builder: (_) => const FinancialPeriodLedgerScreen(
-                                            initialEntityType: 'payment_account',
+                  CustomScrollView(
+                    key: const Key('daily_ledger_scroll_view'),
+                    slivers: [
+                      SliverToBoxAdapter(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(
+                                  children: [
+                                    ElevatedButton.icon(
+                                      style: ElevatedButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                      ),
+                                      icon: const Icon(Icons.filter_list, size: 16),
+                                      label: const Text('Search & Filter', style: TextStyle(fontSize: 12)),
+                                      onPressed: _showSearchDialog,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    OutlinedButton.icon(
+                                      style: OutlinedButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                      ),
+                                      icon: const Icon(Icons.download_rounded, size: 16),
+                                      label: const Text('Download', style: TextStyle(fontSize: 12)),
+                                      onPressed: _showDownloadReportDialog,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    OutlinedButton.icon(
+                                      style: OutlinedButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                      ),
+                                      icon: const Icon(Icons.date_range_outlined, size: 16),
+                                      label: const Text('Periods', style: TextStyle(fontSize: 12)),
+                                      onPressed: () {
+                                        Navigator.push(
+                                          context,
+                                          MaterialPageRoute(
+                                            builder: (_) => const FinancialPeriodLedgerScreen(
+                                              initialEntityType: 'payment_account',
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                    if (_periods.isNotEmpty) ...[
+                                      const SizedBox(width: 6),
+                                      PopupMenuButton<int>(
+                                        key: const Key('daily_ledger_period_selector'),
+                                        tooltip: 'Filter Daily Ledger by Financial Period',
+                                        onSelected: (pid) {
+                                          setState(() {
+                                            if (pid == -1) {
+                                              _selectedPeriodId = null;
+                                              _userClearedPeriod = true;
+                                              _activePeriod = null;
+                                            } else {
+                                              _selectedPeriodId = pid;
+                                              _userClearedPeriod = false;
+                                            }
+                                          });
+                                          _loadData();
+                                        },
+                                        itemBuilder: (_) => [
+                                          const PopupMenuItem<int>(
+                                            value: -1,
+                                            child: Text('All Dates / All Periods'),
+                                          ),
+                                          ..._periods.map((p) {
+                                            final pid = (p['id'] is num)
+                                                ? (p['id'] as num).toInt()
+                                                : (int.tryParse(p['id']?.toString() ?? '') ?? 0);
+                                            return PopupMenuItem<int>(
+                                              value: pid,
+                                              child: Text(
+                                                '${p['name'] ?? 'Period'} (${p['status'] ?? 'Open'})',
+                                                style: TextStyle(
+                                                  fontWeight: pid == _selectedPeriodId ? FontWeight.bold : FontWeight.normal,
+                                                ),
+                                              ),
+                                            );
+                                          }),
+                                        ],
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                          decoration: BoxDecoration(
+                                            color: Colors.indigo.shade50,
+                                            borderRadius: BorderRadius.circular(8),
+                                            border: Border.all(color: Colors.indigo.shade300),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(Icons.calendar_view_month, size: 14, color: Colors.indigo.shade800),
+                                              const SizedBox(width: 4),
+                                              Text(
+                                                _activePeriod != null
+                                                    ? 'Period: ${_activePeriod!['name'] ?? ''}'
+                                                    : 'Period: All',
+                                                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Colors.indigo.shade900),
+                                              ),
+                                              const Icon(Icons.arrow_drop_down, size: 15),
+                                            ],
                                           ),
                                         ),
-                                      );
-                                    },
-                                  ),
-                                  if (_periods.isNotEmpty)
-                                    PopupMenuButton<int>(
-                                      key: const Key('daily_ledger_period_selector'),
-                                      tooltip: 'Filter Daily Ledger by Financial Period',
-                                      onSelected: (pid) {
-                                        setState(() {
-                                          if (pid == -1) {
-                                            _selectedPeriodId = null;
-                                            _userClearedPeriod = true;
-                                            _activePeriod = null;
-                                          } else {
-                                            _selectedPeriodId = pid;
-                                            _userClearedPeriod = false;
-                                          }
-                                        });
-                                        _loadData();
-                                      },
-                                      itemBuilder: (_) => [
-                                        const PopupMenuItem<int>(
-                                          value: -1,
-                                          child: Text('All Dates / All Periods'),
+                                      ),
+                                    ],
+                                    if (_filterAccount != null && _filterAccount!.isNotEmpty) ...[
+                                      const SizedBox(width: 6),
+                                      Chip(
+                                        avatar: const Icon(Icons.filter_alt, size: 14, color: Colors.teal),
+                                        label: Text('Account: $_filterAccount', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                        deleteIcon: const Icon(Icons.close, size: 14),
+                                        onDeleted: () {
+                                          setState(() => _filterAccount = null);
+                                          _loadData();
+                                        },
+                                        backgroundColor: Colors.teal.shade50,
+                                        visualDensity: VisualDensity.compact,
+                                      ),
+                                    ],
+                                    if (_fromDate != null || _toDate != null || _filterAccount != null || _selectedTxnType != null || _selectedModule != null) ...[
+                                      const SizedBox(width: 4),
+                                      TextButton.icon(
+                                        style: TextButton.styleFrom(
+                                          visualDensity: VisualDensity.compact,
+                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                                         ),
-                                        ..._periods.map((p) {
-                                          final pid = (p['id'] is num)
-                                              ? (p['id'] as num).toInt()
-                                              : (int.tryParse(p['id']?.toString() ?? '') ?? 0);
-                                          return PopupMenuItem<int>(
-                                            value: pid,
-                                            child: Text(
-                                              '${p['name'] ?? 'Period'} (${p['status'] ?? 'Open'})',
-                                              style: TextStyle(
-                                                fontWeight: pid == _selectedPeriodId ? FontWeight.bold : FontWeight.normal,
-                                              ),
-                                            ),
-                                          );
-                                        }),
-                                      ],
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                                        decoration: BoxDecoration(
-                                          color: Colors.indigo.shade50,
-                                          borderRadius: BorderRadius.circular(8),
-                                          border: Border.all(color: Colors.indigo.shade300),
+                                        icon: const Icon(Icons.clear, color: Colors.red, size: 16),
+                                        label: const Text('Clear', style: TextStyle(color: Colors.red, fontSize: 12)),
+                                        onPressed: () {
+                                          setState(() {
+                                            _fromDate = null; _toDate = null; _filterAccount = null; _selectedTxnType = null; _selectedModule = null;
+                                          });
+                                          _loadData();
+                                        },
+                                      ),
+                                    ],
+                                    if (companyProvider.hasPermission('ledger', 'create') ||
+                                        companyProvider.hasPermission('ledger', 'manage')) ...[
+                                      const SizedBox(width: 6),
+                                      ElevatedButton.icon(
+                                        style: ElevatedButton.styleFrom(
+                                          visualDensity: VisualDensity.compact,
+                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                                         ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Icon(Icons.calendar_view_month, size: 15, color: Colors.indigo.shade800),
-                                            const SizedBox(width: 5),
-                                            Text(
-                                              _activePeriod != null
-                                                  ? 'Period: ${_activePeriod!['name'] ?? ''}'
-                                                  : 'Period: All',
-                                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.indigo.shade900),
-                                            ),
-                                            const Icon(Icons.arrow_drop_down, size: 16),
-                                          ],
+                                        icon: const Icon(Icons.add, size: 16),
+                                        label: const Text('Add Transaction', style: TextStyle(fontSize: 12)),
+                                        onPressed: _showAddTransactionDialog,
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ),
+                            // Collapsible Executive Overview Banner
+                            if (_showOverviewSummary)
+                              _buildOverviewBanner(
+                                totalDebit,
+                                totalCredit,
+                                balance,
+                                openingBalance: visibleOpeningSigned,
+                                periodLabel: _activePeriod?['name']?.toString(),
+                              ),
+                            if (!_isLoading)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        'Records: ${_transactions.length} transaction(s)'
+                                        '${visibleOpeningEntries.isNotEmpty ? ' • ${visibleOpeningEntries.length} opening' : ''}',
+                                        style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700, fontWeight: FontWeight.w600),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    InkWell(
+                                      key: const Key('daily_ledger_toggle_summary_btn'),
+                                      onTap: () => setState(() => _showOverviewSummary = !_showOverviewSummary),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                        child: Text(
+                                          _showOverviewSummary ? 'Hide Summary' : 'Show Summary',
+                                          style: TextStyle(fontSize: 11, color: Colors.indigo.shade700, fontWeight: FontWeight.w600),
                                         ),
                                       ),
                                     ),
-                                  if (_filterAccount != null && _filterAccount!.isNotEmpty)
-                                    Chip(
-                                      avatar: const Icon(Icons.filter_alt, size: 14, color: Colors.teal),
-                                      label: Text('Account: $_filterAccount', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-                                      deleteIcon: const Icon(Icons.close, size: 14),
-                                      onDeleted: () {
-                                        setState(() => _filterAccount = null);
-                                        _loadData();
-                                      },
-                                      backgroundColor: Colors.teal.shade50,
-                                      visualDensity: VisualDensity.compact,
-                                    ),
-                                  if (_fromDate != null || _toDate != null || _filterAccount != null || _selectedTxnType != null || _selectedModule != null)
-                                    TextButton.icon(
-                                      icon: const Icon(Icons.clear, color: Colors.red),
-                                      label: const Text('Clear', style: TextStyle(color: Colors.red)),
-                                      onPressed: () {
-                                        setState(() {
-                                          _fromDate = null; _toDate = null; _filterAccount = null; _selectedTxnType = null; _selectedModule = null;
-                                        });
-                                        _loadData();
-                                      },
-                                    ),
-                                ],
-                              ),
-                              if (companyProvider.hasPermission('ledger', 'create') ||
-                                  companyProvider.hasPermission('ledger', 'manage'))
-                                ElevatedButton.icon(
-                                  icon: const Icon(Icons.add),
-                                  label: const Text('Add Transaction'),
-                                  onPressed: _showAddTransactionDialog,
+                                  ],
                                 ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      // Executive Overview Banner
-                      _buildOverviewBanner(
-                        totalDebit,
-                        totalCredit,
-                        balance,
-                        openingBalance: visibleOpeningSigned,
-                        periodLabel: _activePeriod?['name']?.toString(),
-                      ),
-                      // Table Body
-                      Expanded(
-                        child: _isLoading 
-                          ? const Center(child: CircularProgressIndicator())
-                          : ListView.builder(
-                              itemCount: visibleOpeningEntries.length + _transactions.length,
-                              itemBuilder: (context, index) {
-                                if (index < visibleOpeningEntries.length) {
-                                  return _buildOpeningBalanceRow(visibleOpeningEntries[index]);
-                                }
-                                final txnIdx = index - visibleOpeningEntries.length;
-                                final txn = _transactions.reversed.toList()[txnIdx];
-                                return _buildTransactionRow(txn, txnIdx);
-                              },
-                            ),
-                      ),
-                      // Footer Totals
-                      Container(
-                        padding: const EdgeInsets.all(16),
-                        color: Colors.white,
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceAround,
-                          children: [
-                            Expanded(child: _buildTotalBox('Total Debit', totalDebit, Colors.red)),
-                            Expanded(child: _buildTotalBox('Total Credit', totalCredit, Colors.green)),
+                              ),
                           ],
                         ),
-                      )
+                      ),
+                      if (_isLoading)
+                        const SliverFillRemaining(
+                          hasScrollBody: false,
+                          child: Center(child: CircularProgressIndicator()),
+                        )
+                      else
+                        SliverList(
+                          delegate: SliverChildBuilderDelegate(
+                            (context, index) {
+                              if (index < _transactions.length) {
+                                final txn = _transactions[index];
+                                return _buildTransactionRow(txn, index);
+                              }
+                              final openIdx = index - _transactions.length;
+                              return _buildOpeningBalanceRow(visibleOpeningEntries[openIdx]);
+                            },
+                            childCount: _transactions.length + visibleOpeningEntries.length,
+                          ),
+                        ),
+                      if (!_isLoading)
+                        SliverToBoxAdapter(
+                          child: Container(
+                            margin: const EdgeInsets.only(top: 8),
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                            color: Colors.white,
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceAround,
+                              children: [
+                                Expanded(child: _buildTotalBox('Total Debit', totalDebit, Colors.red)),
+                                Expanded(child: _buildTotalBox('Total Credit', totalCredit, Colors.green)),
+                              ],
+                            ),
+                          ),
+                        ),
                     ],
                   ),
                   
@@ -1107,8 +1230,8 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
     final bool showOpening = openingBalance.abs() > 0.001 || (periodLabel != null && periodLabel.isNotEmpty);
     final double closingBalance = openingBalance + balance;
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      padding: const EdgeInsets.all(12),
+      margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
       decoration: BoxDecoration(
         color: Colors.grey.shade50,
         borderRadius: BorderRadius.circular(10),
@@ -1856,14 +1979,14 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
       }
     }
 
-    final advDedAmt = (detailMap?['advance_deduction'] as num?)?.toDouble() ?? 0.0;
-    final payBreakAmt = (detailMap?['payment_amount'] as num?)?.toDouble();
+    final advDedAmt = _asDouble(detailMap?['advance_deduction']) ?? 0.0;
+    final payBreakAmt = _asDouble(detailMap?['payment_amount']);
     final hasAdvanceBreakdown = advDedAmt > 0;
     
-    final amount = (txn['amount'] as num?)?.toDouble() ?? 0.0;
+    final amount = _asDouble(txn['amount']) ?? 0.0;
     final isDebit = txn['txn_type'] == 'Debit';
-    final account = txn['payment_account'] ?? 'Cash';
-    final balanceAfter = (txn['balance_after'] as num?)?.toDouble();
+    final account = txn['payment_account']?.toString() ?? 'Cash';
+    final balanceAfter = _asDouble(txn['balance_after']);
 
     final sourceDef = TransactionSourceRegistry.resolveFromTransaction(txn);
     final isReversed = (txn['description']?.toString().contains('[REVERSED]') ?? false) || txn['source_section'] == 'REVERSAL';
@@ -2145,91 +2268,143 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
               const Divider(height: 16),
               // Sub Row: Account flow and Amount
               if (hasAdvanceBreakdown) ...[
-                if ((payBreakAmt ?? amount) > 0)
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          '$account | $counterparty',
-                          style: const TextStyle(color: Colors.black87, fontWeight: FontWeight.w500, fontSize: 13),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.end,
+                Builder(
+                  builder: (context) {
+                    final paidAmt = payBreakAmt ?? amount;
+                    final totalAmt = paidAmt + advDedAmt;
+                    final finalAmt = (totalAmt - advDedAmt).clamp(0.0, double.infinity);
+                    final sym = FormatService.currencySymbol;
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Wrap(
-                              alignment: WrapAlignment.end,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                if (balanceAfter != null) ...[
+                            Expanded(
+                              flex: 2,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
                                   Text(
-                                    'Bal: ${FormatService.currencySymbol}${balanceAfter.toStringAsFixed(2)}',
-                                    style: TextStyle(fontSize: 11, color: Colors.grey.shade600, fontStyle: FontStyle.italic),
+                                    account.toString(),
+                                    style: const TextStyle(
+                                      color: Colors.black87,
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: 13,
+                                    ),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
                                   ),
-                                  const Text(' | ', style: TextStyle(color: Colors.grey)),
+                                  Text(
+                                    'Payment Account',
+                                    style: TextStyle(fontSize: 10, color: Colors.grey.shade600),
+                                  ),
                                 ],
-                                Text(
-                                  '- ${FormatService.currencySymbol}${(payBreakAmt ?? amount).toStringAsFixed(2)}',
-                                  style: TextStyle(
-                                    color: Colors.red.shade700,
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 14,
-                                  ),
-                                ),
-                              ],
+                              ),
                             ),
-                            Text('Payment Amount', style: TextStyle(fontSize: 10, color: Colors.grey.shade600)),
+                            const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 6),
+                              child: Text('|', style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold)),
+                            ),
+                            Expanded(
+                              flex: 2,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    counterparty,
+                                    style: const TextStyle(
+                                      color: Colors.black87,
+                                      fontWeight: FontWeight.w500,
+                                      fontSize: 13,
+                                    ),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  Text(
+                                    'Employee Name',
+                                    style: TextStyle(fontSize: 10, color: Colors.grey.shade600),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 6),
+                              child: Text('|', style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold)),
+                            ),
+                            Expanded(
+                              flex: 4,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  Text.rich(
+                                    TextSpan(
+                                      children: [
+                                        TextSpan(
+                                          text: '$sym${totalAmt.toStringAsFixed(2)}',
+                                          style: const TextStyle(
+                                            color: Colors.black87,
+                                            fontWeight: FontWeight.w600,
+                                            fontSize: 13,
+                                          ),
+                                        ),
+                                        const TextSpan(
+                                          text: ' - ',
+                                          style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold, fontSize: 13),
+                                        ),
+                                        TextSpan(
+                                          text: '$sym${advDedAmt.toStringAsFixed(2)}',
+                                          style: TextStyle(
+                                            color: Colors.orange.shade800,
+                                            fontWeight: FontWeight.w600,
+                                            fontSize: 13,
+                                          ),
+                                        ),
+                                        const TextSpan(
+                                          text: ' = ',
+                                          style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold, fontSize: 13),
+                                        ),
+                                        TextSpan(
+                                          text: '$sym${finalAmt.toStringAsFixed(2)}',
+                                          style: TextStyle(
+                                            color: Colors.red.shade700,
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 14,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    textAlign: TextAlign.right,
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Wrap(
+                                    alignment: WrapAlignment.end,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    spacing: 6,
+                                    children: [
+                                      Text(
+                                        'Total Amount - Advance = Amount',
+                                        style: TextStyle(fontSize: 10, color: Colors.grey.shade600),
+                                      ),
+                                      if (balanceAfter != null)
+                                        Text(
+                                          'Bal: $sym${balanceAfter.toStringAsFixed(2)}',
+                                          style: TextStyle(
+                                            fontSize: 10.5,
+                                            color: Colors.grey.shade700,
+                                            fontStyle: FontStyle.italic,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
                           ],
                         ),
-                      ),
-                    ],
-                  ),
-                if ((payBreakAmt ?? amount) > 0) const SizedBox(height: 6),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        '$account | $counterparty',
-                        style: const TextStyle(color: Colors.black87, fontWeight: FontWeight.w500, fontSize: 13),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          Wrap(
-                            alignment: WrapAlignment.end,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              if ((payBreakAmt ?? amount) <= 0 && balanceAfter != null) ...[
-                                Text(
-                                  'Bal: ${FormatService.currencySymbol}${balanceAfter.toStringAsFixed(2)}',
-                                  style: TextStyle(fontSize: 11, color: Colors.grey.shade600, fontStyle: FontStyle.italic),
-                                ),
-                                const Text(' | ', style: TextStyle(color: Colors.grey)),
-                              ],
-                              Text(
-                                '- ${FormatService.currencySymbol}${advDedAmt.toStringAsFixed(2)}',
-                                style: TextStyle(
-                                  color: Colors.orange.shade800,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 14,
-                                ),
-                              ),
-                            ],
-                          ),
-                          Text('Advance Deduction', style: TextStyle(fontSize: 10, color: Colors.grey.shade600)),
-                        ],
-                      ),
-                    ),
-                  ],
+                      ],
+                    );
+                  },
                 ),
               ] else
                 Row(
@@ -2440,10 +2615,26 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                                 children: [
                                   if (d.containsKey('advance_deduction')) ...[
                                     if ((d['employee_name']?.toString() ?? '').isNotEmpty)
-                                      _buildDetailRow('Employee', d['employee_name'].toString()),
-                                    _buildDetailRow('Payment Amount', '${FormatService.currencySymbol}${((d['payment_amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}'),
-                                    if (((d['advance_deduction'] as num?)?.toDouble() ?? 0.0) > 0)
-                                      _buildDetailRow('Advance Deduction', '${FormatService.currencySymbol}${((d['advance_deduction'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}'),
+                                      _buildDetailRow('Employee Name', d['employee_name'].toString()),
+                                    Builder(
+                                      builder: (_) {
+                                        final pAmt = _asDouble(d['payment_amount']) ?? 0.0;
+                                        final aAmt = _asDouble(d['advance_deduction']) ?? 0.0;
+                                        final totAmt = pAmt + aAmt;
+                                        final netAmt = (totAmt - aAmt).clamp(0.0, double.infinity);
+                                        if (aAmt > 0) {
+                                          return Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              _buildDetailRow('Total Amount', '${FormatService.currencySymbol}${totAmt.toStringAsFixed(2)}'),
+                                              _buildDetailRow('Advance', '${FormatService.currencySymbol}${aAmt.toStringAsFixed(2)}'),
+                                              _buildDetailRow('Amount (Total - Advance)', '${FormatService.currencySymbol}${netAmt.toStringAsFixed(2)}'),
+                                            ],
+                                          );
+                                        }
+                                        return _buildDetailRow('Payment Amount', '${FormatService.currencySymbol}${pAmt.toStringAsFixed(2)}');
+                                      },
+                                    ),
                                   ],
                                   if (splitList.isNotEmpty) ...[
                                     _buildDetailRow('Payment Splits', '${splitList.length} account(s)'),

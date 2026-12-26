@@ -312,6 +312,7 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
                                         value: v['id'],
                                         child: Text(
                                           "${v['vehicle_number']} ${v['vehicle_name'] ?? ''}",
+                                          overflow: TextOverflow.ellipsis,
                                         ),
                                       ),
                                     )

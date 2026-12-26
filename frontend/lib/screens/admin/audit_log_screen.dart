@@ -90,43 +90,47 @@ class _AuditLogScreenState extends State<AuditLogScreen> {
           children: [
             const Icon(Icons.history_edu, color: Colors.blueGrey),
             const SizedBox(width: 8),
-            Text('Audit Event #${log['id']}'),
+            Expanded(child: Text('Audit Event #${log['id']}')),
           ],
         ),
-        content: Container(
-          constraints: const BoxConstraints(maxWidth: 540),
-          width: MediaQuery.of(ctx).size.width,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  _buildActionBadge(log['action']?.toString() ?? ''),
-                  const SizedBox(width: 8),
-                  Text(
-                    'Entity: ${log['entity_type']} (ID: ${log['entity_id'] ?? 'N/A'})',
-                    style: const TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Performed by: ${log['username'] ?? 'System'} | ${log['created_at'] ?? ''}',
-                style: TextStyle(color: Colors.grey.shade700, fontSize: 13),
-              ),
-              const SizedBox(height: 12),
-              const Text('Event Details (Secrets Scrubbed):', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
-              const SizedBox(height: 6),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.grey.shade900,
-                  borderRadius: BorderRadius.circular(8),
+        content: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 540,
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.75,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    _buildActionBadge(log['action']?.toString() ?? ''),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Entity: ${log['entity_type']} (ID: ${log['entity_id'] ?? 'N/A'})',
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ],
                 ),
-                child: SingleChildScrollView(
-                  child: Text(
+                const SizedBox(height: 8),
+                Text(
+                  'Performed by: ${log['username'] ?? 'System'} | ${log['created_at'] ?? ''}',
+                  style: TextStyle(color: Theme.of(ctx).colorScheme.onSurfaceVariant, fontSize: 13),
+                ),
+                const SizedBox(height: 12),
+                const Text('Event Details (Secrets Scrubbed):', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                const SizedBox(height: 6),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.grey.shade900,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: SelectableText(
                     formattedDetails,
                     style: const TextStyle(
                       fontFamily: 'monospace',
@@ -135,8 +139,8 @@ class _AuditLogScreenState extends State<AuditLogScreen> {
                     ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
         actions: [
@@ -245,7 +249,7 @@ class _AuditLogScreenState extends State<AuditLogScreen> {
                           value: _selectedAction,
                           underline: const SizedBox(),
                           isDense: true,
-                          items: _actions.map((a) => DropdownMenuItem(value: a, child: Text('Action: $a', style: const TextStyle(fontSize: 13)))).toList(),
+                          items: _actions.map((a) => DropdownMenuItem(value: a, child: Text('Action: $a', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)))).toList(),
                           onChanged: (val) {
                             if (val != null) {
                               setState(() => _selectedAction = val);
@@ -257,7 +261,7 @@ class _AuditLogScreenState extends State<AuditLogScreen> {
                           value: _selectedEntityType,
                           underline: const SizedBox(),
                           isDense: true,
-                          items: _entityTypes.map((e) => DropdownMenuItem(value: e, child: Text('Entity: $e', style: const TextStyle(fontSize: 13)))).toList(),
+                          items: _entityTypes.map((e) => DropdownMenuItem(value: e, child: Text('Entity: $e', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)))).toList(),
                           onChanged: (val) {
                             if (val != null) {
                               setState(() => _selectedEntityType = val);

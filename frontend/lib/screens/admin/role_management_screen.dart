@@ -131,20 +131,20 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                         if (isSuperAdmin)
                           const DropdownMenuItem(
                             value: 'system',
-                            child: Text('System Level (Global / Platform-wide)'),
+                            child: Text('System Level (Global / Platform-wide)', overflow: TextOverflow.ellipsis),
                           ),
                         if (hasOrgManage)
                           const DropdownMenuItem(
                             value: 'organisation',
-                            child: Text('Organisation Level (All companies in Org)'),
+                            child: Text('Organisation Level (All companies in Org)', overflow: TextOverflow.ellipsis),
                           ),
                         const DropdownMenuItem(
                           value: 'company',
-                          child: Text('Company Level (Company-specific)'),
+                          child: Text('Company Level (Company-specific)', overflow: TextOverflow.ellipsis),
                         ),
                         const DropdownMenuItem(
                           value: 'read_only',
-                          child: Text('Read Only (View-only access)'),
+                          child: Text('Read Only (View-only access)', overflow: TextOverflow.ellipsis),
                         ),
                       ],
                       onChanged: (val) {
@@ -550,6 +550,7 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                                   ),
                                   const SizedBox(width: 8),
                                   Row(
+                                    mainAxisSize: MainAxisSize.min,
                                     children: [
                                       TextButton(
                                         onPressed: () {
@@ -947,7 +948,9 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                                                     context: context,
                                                     builder: (dCtx) => AlertDialog(
                                                       title: Text('Delete Role "$roleName"?'),
-                                                      content: const Text('This action will delete the role and its permission mappings.'),
+                                                      content: const SingleChildScrollView(
+                                                        child: Text('This action will delete the role and its permission mappings.'),
+                                                      ),
                                                       actions: [
                                                         TextButton(onPressed: () => Navigator.pop(dCtx, false), child: const Text('Cancel')),
                                                         ElevatedButton(

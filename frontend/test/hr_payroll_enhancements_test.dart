@@ -1179,13 +1179,13 @@ void main() {
     expect(find.textContaining('Salary (2026-12-11 to 2026-12-12)'), findsNothing);
     expect(find.textContaining('Salary (2026-12-07 to 2026-12-10)'), findsNothing);
 
-    // Combined Payment & Advance card shows both sub-rows under ONE header card
+    // Combined Payment & Advance card shows single-row equation format under ONE header card
     expect(find.text('₹500.00'), findsOneWidget);
     expect(find.textContaining('Purpose: Payment & Advance'), findsOneWidget);
-    expect(find.text('+ 1500.00'), findsOneWidget);
-    expect(find.text('Payment Amount'), findsOneWidget);
-    expect(find.text('- 500.00'), findsOneWidget);
-    expect(find.text('Advance Deduction'), findsOneWidget);
+    expect(find.text('Payment Account'), findsOneWidget);
+    expect(find.text('Employee Name'), findsOneWidget);
+    expect(find.text('Total Amount - Advance = Amount'), findsOneWidget);
+    expect(find.text('₹2000.00 - ₹500.00 = ₹1500.00', findRichText: true), findsOneWidget);
 
     await api.deletePayroll(11);
     await tester.pumpAndSettle();

@@ -144,12 +144,14 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
               child: CircularProgressIndicator(strokeWidth: 2.5),
             ),
             SizedBox(width: 12),
-            Text("Database Provisioning"),
+            Expanded(child: Text("Database Provisioning")),
           ],
         ),
-        content: Text(
-          "The dedicated database for '${company['name']}' is currently being initialized.\n\n"
-          "Please wait a few moments and pull to refresh.",
+        content: SingleChildScrollView(
+          child: Text(
+            "The dedicated database for '${company['name']}' is currently being initialized.\n\n"
+            "Please wait a few moments and pull to refresh.",
+          ),
         ),
         actions: [
           TextButton(
@@ -179,13 +181,14 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
           children: [
             Icon(Icons.error_outline, color: Colors.red),
             SizedBox(width: 8),
-            Text("Provisioning Failed"),
+            Expanded(child: Text("Provisioning Failed")),
           ],
         ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
             Text(
               "Provisioning for '${company['name']}' encountered an error:\n",
               style: const TextStyle(fontWeight: FontWeight.bold),
@@ -204,6 +207,7 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
             const SizedBox(height: 12),
             const Text("Would you like to retry provisioning now?"),
           ],
+        ),
         ),
         actions: [
           TextButton(
@@ -272,7 +276,7 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
             children: [
               Icon(Icons.dns, color: Colors.teal),
               SizedBox(width: 8),
-              Text("Server & Database Settings"),
+              Expanded(child: Text("Server & Database Settings")),
             ],
           ),
           content: SingleChildScrollView(
@@ -597,7 +601,7 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
               : RefreshIndicator(
                   onRefresh: _loadEntities,
                   child: ListView(
-                    padding: const EdgeInsets.all(16),
+                    padding: EdgeInsets.fromLTRB(16, 16, 16, canAddCompany ? 88 : 16),
                     children: [
                       // Show Super Admin Context Control ONLY for verified system SuperAdmin
                       if (isVerifiedSystemSuperAdmin) ...[
@@ -616,7 +620,7 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
                                   children: [
                                     Icon(Icons.admin_panel_settings, color: Colors.purple, size: 20),
                                     SizedBox(width: 8),
-                                    Text("Super Admin Context Control", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                                    Expanded(child: Text("Super Admin Context Control", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13))),
                                   ],
                                 ),
                                 const SizedBox(height: 4),
@@ -724,7 +728,9 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
                       if (canViewOrgSelector && orgs.isNotEmpty && (orgs.length > 1 || isVerifiedSystemSuperAdmin)) ...[
                         Card(
                           elevation: 0,
-                          color: Colors.teal.shade50,
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? Colors.teal.withValues(alpha: 0.16)
+                              : Colors.teal.shade50,
                           child: Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                             child: Row(
@@ -741,12 +747,12 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
                                       if (isVerifiedSystemSuperAdmin)
                                         const DropdownMenuItem<int?>(
                                           value: null,
-                                          child: Text("All Organisations"),
+                                          child: Text("All Organisations", overflow: TextOverflow.ellipsis),
                                         ),
                                       ...orgs.map((o) {
                                         return DropdownMenuItem<int?>(
                                           value: o['id'] as int,
-                                          child: Text(o['name']?.toString() ?? ''),
+                                          child: Text(o['name']?.toString() ?? '', overflow: TextOverflow.ellipsis),
                                         );
                                       }),
                                     ],

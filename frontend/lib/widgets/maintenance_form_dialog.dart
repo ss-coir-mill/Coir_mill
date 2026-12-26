@@ -1071,12 +1071,13 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
         child: DropdownButtonFormField<String>(
           key: ValueKey('maint_dd_${_selectedAssetId}_$fCode'),
           initialValue: (curStr != null && opts.contains(curStr)) ? curStr : null,
+          isExpanded: true,
           decoration: InputDecoration(
             labelText: label,
             isDense: true,
             border: const OutlineInputBorder(),
           ),
-          items: opts.map((o) => DropdownMenuItem<String>(value: o, child: Text(o))).toList(),
+          items: opts.map((o) => DropdownMenuItem<String>(value: o, child: Text(o, overflow: TextOverflow.ellipsis))).toList(),
           validator: isReq ? (v) => v == null || v.isEmpty ? '$fName is required' : null : null,
           onChanged: (val) {
             setState(() {
@@ -1428,14 +1429,16 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                   );
                                   final statusField = DropdownButtonFormField<String>(
                                     value: _status,
+                                    isExpanded: true,
                                     decoration: const InputDecoration(labelText: 'Status', isDense: true, border: OutlineInputBorder()),
-                                    items: _statuses.map((s) => DropdownMenuItem(value: s, child: Text(s))).toList(),
+                                    items: _statuses.map((s) => DropdownMenuItem(value: s, child: Text(s, overflow: TextOverflow.ellipsis))).toList(),
                                     onChanged: (v) => setState(() => _status = v ?? 'Scheduled'),
                                   );
                                   final priorityField = DropdownButtonFormField<String>(
                                     value: _priority,
+                                    isExpanded: true,
                                     decoration: const InputDecoration(labelText: 'Priority', isDense: true, border: OutlineInputBorder()),
-                                    items: _priorities.map((p) => DropdownMenuItem(value: p, child: Text(p))).toList(),
+                                    items: _priorities.map((p) => DropdownMenuItem(value: p, child: Text(p, overflow: TextOverflow.ellipsis))).toList(),
                                     onChanged: (v) => setState(() => _priority = v ?? 'Medium'),
                                   );
                                   if (hasCatFields) {
@@ -1469,8 +1472,9 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                         const SizedBox(height: 8),
                                         DropdownButtonFormField<String>(
                                           value: _maintType,
+                                          isExpanded: true,
                                           decoration: const InputDecoration(labelText: 'Type', isDense: true, border: OutlineInputBorder()),
-                                          items: _maintTypes.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                                          items: _maintTypes.map((t) => DropdownMenuItem(value: t, child: Text(t, overflow: TextOverflow.ellipsis))).toList(),
                                           onChanged: (v) => setState(() => _maintType = v ?? 'Periodic Service'),
                                         ),
                                         const SizedBox(height: 8),
@@ -1486,8 +1490,9 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                         flex: 3,
                                         child: DropdownButtonFormField<String>(
                                           value: _maintType,
+                                          isExpanded: true,
                                           decoration: const InputDecoration(labelText: 'Type', isDense: true, border: OutlineInputBorder()),
-                                          items: _maintTypes.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                                          items: _maintTypes.map((t) => DropdownMenuItem(value: t, child: Text(t, overflow: TextOverflow.ellipsis))).toList(),
                                           onChanged: (v) => setState(() => _maintType = v ?? 'Periodic Service'),
                                         ),
                                       ),
@@ -1521,8 +1526,9 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                       Expanded(
                                         child: DropdownButtonFormField<String>(
                                           value: _priority,
+                                          isExpanded: true,
                                           decoration: const InputDecoration(labelText: 'Priority', isDense: true, border: OutlineInputBorder()),
-                                          items: _priorities.map((p) => DropdownMenuItem(value: p, child: Text(p))).toList(),
+                                          items: _priorities.map((p) => DropdownMenuItem(value: p, child: Text(p, overflow: TextOverflow.ellipsis))).toList(),
                                           onChanged: (v) => setState(() => _priority = v ?? 'Medium'),
                                         ),
                                       ),
@@ -1755,8 +1761,9 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                                 Expanded(
                                                   child: DropdownButtonFormField<String>(
                                                     value: s['type'],
+                                                    isExpanded: true,
                                                     decoration: const InputDecoration(labelText: 'Type', isDense: true, border: OutlineInputBorder()),
-                                                    items: _serviceItemTypes.map((t) => DropdownMenuItem(value: t, child: Text(t, style: const TextStyle(fontSize: 11)))).toList(),
+                                                    items: _serviceItemTypes.map((t) => DropdownMenuItem(value: t, child: Text(t, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)))).toList(),
                                                     onChanged: (v) => setState(() => s['type'] = v ?? 'Spare Part'),
                                                   ),
                                                 ),
@@ -1907,8 +1914,9 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                                 Expanded(
                                                   child: DropdownButtonFormField<String>(
                                                     value: p['type'],
+                                                    isExpanded: true,
                                                     decoration: const InputDecoration(labelText: 'Type', isDense: true, border: OutlineInputBorder()),
-                                                    items: _particularTypes.map((t) => DropdownMenuItem(value: t, child: Text(t, style: const TextStyle(fontSize: 11)))).toList(),
+                                                    items: _particularTypes.map((t) => DropdownMenuItem(value: t, child: Text(t, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)))).toList(),
                                                     onChanged: (v) => setState(() => p['type'] = v ?? 'Transport'),
                                                   ),
                                                 ),

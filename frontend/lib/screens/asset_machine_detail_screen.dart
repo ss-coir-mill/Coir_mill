@@ -1483,8 +1483,10 @@ class _AssetMachineDetailScreenState extends State<AssetMachineDetailScreen>
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Delete Machine?'),
-        content: Text(
-          'Are you sure you want to delete ${_machine!['name']}?\nAll associated expenses, maintenance logs, and documents will also be permanently deleted.',
+        content: SingleChildScrollView(
+          child: Text(
+            'Are you sure you want to delete ${_machine!['name']}?\nAll associated expenses, maintenance logs, and documents will also be permanently deleted.',
+          ),
         ),
         actions: [
           TextButton(
@@ -1519,8 +1521,10 @@ class _AssetMachineDetailScreenState extends State<AssetMachineDetailScreen>
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Delete Expense?'),
-        content: const Text(
-          'Are you sure you want to delete this expense record?',
+        content: const SingleChildScrollView(
+          child: Text(
+            'Are you sure you want to delete this expense record?',
+          ),
         ),
         actions: [
           TextButton(
@@ -1550,8 +1554,10 @@ class _AssetMachineDetailScreenState extends State<AssetMachineDetailScreen>
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Delete Maintenance Task?'),
-        content: const Text(
-          'Are you sure you want to delete this maintenance record?',
+        content: const SingleChildScrollView(
+          child: Text(
+            'Are you sure you want to delete this maintenance record?',
+          ),
         ),
         actions: [
           TextButton(
@@ -1599,7 +1605,9 @@ class _AssetMachineDetailScreenState extends State<AssetMachineDetailScreen>
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Delete Document?'),
-        content: const Text('Are you sure you want to delete this document?'),
+        content: const SingleChildScrollView(
+          child: Text('Are you sure you want to delete this document?'),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),

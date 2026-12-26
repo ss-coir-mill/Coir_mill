@@ -84,6 +84,7 @@ class CompanyManagementScreen extends StatefulWidget {
                   if (orgs.isNotEmpty && cp.isSuperAdmin && orgs.length > 1) ...[
                     DropdownButtonFormField<int>(
                       value: selectedOrg,
+                      isExpanded: true,
                       decoration: const InputDecoration(
                         labelText: 'Organization *',
                         border: OutlineInputBorder(),
@@ -93,7 +94,7 @@ class CompanyManagementScreen extends StatefulWidget {
                         final oname = o['name']?.toString() ?? 'Organization $oid';
                         return DropdownMenuItem<int>(
                           value: oid,
-                          child: Text(oname),
+                          child: Text(oname, overflow: TextOverflow.ellipsis),
                         );
                       }).toList(),
                       onChanged: isSubmitting
@@ -439,6 +440,7 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                   if (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin) ...[
                     DropdownButtonFormField<int>(
                       value: currentOrg,
+                      isExpanded: true,
                       decoration: const InputDecoration(
                         labelText: 'Organization *',
                         border: OutlineInputBorder(),
@@ -448,7 +450,7 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                         final oname = o['name']?.toString() ?? 'Organization $oid';
                         return DropdownMenuItem<int>(
                           value: oid,
-                          child: Text(oname),
+                          child: Text(oname, overflow: TextOverflow.ellipsis),
                         );
                       }).toList(),
                       onChanged: (val) {
@@ -475,7 +477,13 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                           children: [
                             const Icon(Icons.corporate_fare, size: 16, color: Colors.blueGrey),
                             const SizedBox(width: 8),
-                            Text('Organization: $oname', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                            Expanded(
+                              child: Text(
+                                'Organization: $oname',
+                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
                           ],
                         ),
                       );
@@ -608,13 +616,15 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
           children: [
             Icon(Icons.warning_amber_rounded, color: Colors.red),
             SizedBox(width: 8),
-            Text('Delete Company?'),
+            Expanded(child: Text('Delete Company?')),
           ],
         ),
-        content: Text(
-          'Are you sure you want to delete "$compName"?\n\n'
-          'This will permanently delete "$compName" and automatically remove all associated records (employees, transactions, invoices, inventory, vehicles, and assets).\n\n'
-          'This action cannot be undone.',
+        content: SingleChildScrollView(
+          child: Text(
+            'Are you sure you want to delete "$compName"?\n\n'
+            'This will permanently delete "$compName" and automatically remove all associated records (employees, transactions, invoices, inventory, vehicles, and assets).\n\n'
+            'This action cannot be undone.',
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),

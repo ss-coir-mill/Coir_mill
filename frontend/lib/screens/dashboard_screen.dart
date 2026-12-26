@@ -143,7 +143,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
         builder: (context, constraints) {
           final width = constraints.maxWidth;
           final int crossAxisCount = width > 900 ? 3 : (width > 600 ? 3 : 2);
-          final double childAspectRatio = width > 900 ? 1.4 : (width > 600 ? 1.25 : 1.05);
+          final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.5);
+          final double baseRatio = width > 900 ? 1.4 : (width > 600 ? 1.25 : 1.05);
+          final double childAspectRatio = (baseRatio / textScale).clamp(0.75, 1.4);
 
           return RefreshIndicator(
             onRefresh: _loadExpiryNotifications,
@@ -373,7 +375,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         fontWeight: FontWeight.bold,
                         fontSize: 12.5,
                       ),
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
                     const SizedBox(height: 2),

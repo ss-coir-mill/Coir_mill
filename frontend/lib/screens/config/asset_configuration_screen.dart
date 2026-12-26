@@ -225,15 +225,16 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
               ),
             ],
           ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Are you sure you want to remove Admin Protection from "$name"?\n\n'
-                'Once removed from protected defaults, users will be able to remove or omit this core field from asset categories.',
-                style: const TextStyle(fontSize: 13, height: 1.4),
-              ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Are you sure you want to remove Admin Protection from "$name"?\n\n'
+                  'Once removed from protected defaults, users will be able to remove or omit this core field from asset categories.',
+                  style: const TextStyle(fontSize: 13, height: 1.4),
+                ),
               const SizedBox(height: 12),
               Container(
                 padding: const EdgeInsets.all(8),
@@ -257,7 +258,8 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
               ),
             ],
           ),
-          actions: [
+        ),
+        actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
               child: const Text('Cancel'),
@@ -284,15 +286,16 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
               ),
             ],
           ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Designating "$name" as an Admin-Protected Default will make it permanently mandatory for all users across all asset categories.\n\n'
-                'No user will be able to remove or alter its data type in any category configuration.',
-                style: const TextStyle(fontSize: 13, height: 1.4),
-              ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Designating "$name" as an Admin-Protected Default will make it permanently mandatory for all users across all asset categories.\n\n'
+                  'No user will be able to remove or alter its data type in any category configuration.',
+                  style: const TextStyle(fontSize: 13, height: 1.4),
+                ),
               const SizedBox(height: 12),
               Container(
                 padding: const EdgeInsets.all(8),
@@ -316,7 +319,8 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
               ),
             ],
           ),
-          actions: [
+        ),
+        actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
               child: const Text('Cancel'),
@@ -1175,6 +1179,7 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
         appBar: AppBar(
           title: const Text('Asset Configuration'),
           bottom: const TabBar(
+            isScrollable: true,
             tabs: [
               Tab(icon: Icon(Icons.category_outlined), text: 'Asset Category Configuration'),
               Tab(icon: Icon(Icons.tune), text: 'Field Lookup'),
@@ -1221,7 +1226,7 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                     children: [
                       // Top Info & Search Header
                       Container(
-                        color: Colors.grey.shade50,
+                        color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
                         child: Column(
                           children: [
@@ -1242,14 +1247,16 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                               ],
                             ),
                             const SizedBox(height: 10),
-                            Row(
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
                               children: [
                                 ChoiceChip(
                                   label: Text('Active Categories ($activeCount)'),
                                   selected: _statusFilter == 'active',
                                   selectedColor: Colors.teal.shade100,
                                   labelStyle: TextStyle(
-                                    color: _statusFilter == 'active' ? Colors.teal.shade900 : Colors.black87,
+                                    color: _statusFilter == 'active' ? Colors.teal.shade900 : Theme.of(context).colorScheme.onSurface,
                                     fontWeight: _statusFilter == 'active' ? FontWeight.bold : FontWeight.normal,
                                     fontSize: 12,
                                   ),
@@ -1257,13 +1264,12 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                                     if (val) setState(() => _statusFilter = 'active');
                                   },
                                 ),
-                                const SizedBox(width: 8),
                                 ChoiceChip(
                                   label: Text('Archived ($archivedCount)'),
                                   selected: _statusFilter == 'archived',
                                   selectedColor: Colors.amber.shade100,
                                   labelStyle: TextStyle(
-                                    color: _statusFilter == 'archived' ? Colors.brown.shade900 : Colors.black87,
+                                    color: _statusFilter == 'archived' ? Colors.brown.shade900 : Theme.of(context).colorScheme.onSurface,
                                     fontWeight: _statusFilter == 'archived' ? FontWeight.bold : FontWeight.normal,
                                     fontSize: 12,
                                   ),
@@ -1568,15 +1574,18 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
               children: [
                 Icon(Icons.add_circle_outline, color: Colors.teal.shade800),
                 const SizedBox(width: 8),
-                Text(
-                  isCore ? 'Add Core Configuration Field' : 'Add Field / Suggestion',
-                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                Expanded(
+                  child: Text(
+                    isCore ? 'Add Core Configuration Field' : 'Add Field / Suggestion',
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
               ],
             ),
             content: SingleChildScrollView(
-              child: SizedBox(
-                width: 480,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 480),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1874,8 +1883,8 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
               ],
             ),
             content: SingleChildScrollView(
-              child: SizedBox(
-                width: 480,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 480),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -2379,13 +2388,14 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
               Expanded(
                 child: DropdownButtonFormField<String>(
                   value: _selectedIndustryGroupFilter,
+                  isExpanded: true,
                   decoration: InputDecoration(
                     isDense: true,
                     contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                   ),
                   items: _industryGroups
-                      .map((g) => DropdownMenuItem(value: g, child: Text(g, style: const TextStyle(fontSize: 12))))
+                      .map((g) => DropdownMenuItem(value: g, child: Text(g, style: const TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis)))
                       .toList(),
                   onChanged: (v) => setState(() => _selectedIndustryGroupFilter = v ?? 'All'),
                 ),

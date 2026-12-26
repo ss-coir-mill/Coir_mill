@@ -31,6 +31,7 @@ class PurchaseTab extends StatelessWidget {
           Container(
             color: Theme.of(context).primaryColor,
             child: const TabBar(
+              isScrollable: true,
               labelColor: Colors.white,
               unselectedLabelColor: Colors.white70,
               tabs: [
@@ -107,8 +108,10 @@ Future<bool> _confirmAndDeletePurchase(BuildContext context, int id) async {
     context: context,
     builder: (context) => AlertDialog(
       title: const Text("Confirm Delete"),
-      content: const Text(
-        "Are you sure? This will reverse stock and remove any linked purchase invoices and ledger entries.",
+      content: const SingleChildScrollView(
+        child: Text(
+          "Are you sure? This will reverse stock and remove any linked purchase invoices and ledger entries.",
+        ),
       ),
       actions: [
         TextButton(
@@ -190,49 +193,59 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
   void _showFilterSheet() {
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (context) => StatefulBuilder(
-        builder: (context, setSheetState) => Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    "Filter Purchases",
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                  ),
-                  IconButton(
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.close),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 20),
-              DropdownButtonFormField<int?>(
-                value: _selectedVendorId,
-                decoration: const InputDecoration(
-                  labelText: "Vendor",
-                  border: OutlineInputBorder(),
-                ),
-                items: [
-                  const DropdownMenuItem(
-                    value: null,
-                    child: Text("All Vendors"),
-                  ),
-                  ..._vendors.map(
-                    (v) => DropdownMenuItem(
-                      value: v['id'] as int?,
-                      child: Text(v['name']),
+        builder: (context, setSheetState) => SafeArea(
+          child: SingleChildScrollView(
+            padding: EdgeInsets.only(
+              left: 20,
+              right: 20,
+              top: 20,
+              bottom: MediaQuery.viewInsetsOf(context).bottom + 20,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        "Filter Purchases",
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                      ),
                     ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                DropdownButtonFormField<int?>(
+                  value: _selectedVendorId,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: "Vendor",
+                    border: OutlineInputBorder(),
                   ),
-                ],
-                onChanged: (v) {
+                  items: [
+                    const DropdownMenuItem(
+                      value: null,
+                      child: Text("All Vendors", overflow: TextOverflow.ellipsis),
+                    ),
+                    ..._vendors.map(
+                      (v) => DropdownMenuItem(
+                        value: v['id'] as int?,
+                        child: Text(v['name']?.toString() ?? '', overflow: TextOverflow.ellipsis),
+                      ),
+                    ),
+                  ],
+                  onChanged: (v) {
                   setSheetState(() => _selectedVendorId = v);
                   setState(() => _selectedVendorId = v);
                 },
@@ -282,6 +295,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
             ],
           ),
         ),
+      ),
       ),
     );
   }
@@ -799,12 +813,12 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                             if (vendorName.isNotEmpty)
                               Text(
                                 "Vendor: $vendorName",
-                                style: const TextStyle(fontSize: 10, color: Colors.black87),
+                                style: TextStyle(fontSize: 10, color: Theme.of(context).colorScheme.onSurface),
                                 overflow: TextOverflow.ellipsis,
                               ),
                             Text(
                               "By: ${emp['name']}",
-                              style: const TextStyle(fontSize: 10, color: Colors.blueGrey),
+                              style: TextStyle(fontSize: 10, color: Theme.of(context).colorScheme.onSurfaceVariant),
                             ),
                           ],
                         ),
@@ -813,10 +827,10 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                         flex: 2,
                         child: Text(
                           _formatPurchaseQuantity(itemWithResolvedProd, includeEquivalent: true),
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
-                            color: Colors.black87,
+                            color: Theme.of(context).colorScheme.onSurface,
                           ),
                         ),
                       ),
@@ -1101,7 +1115,9 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('Delete Purchase Invoice?'),
-        content: const Text('This deletes the invoice and reverses its ledger payment entry without altering purchase stock.'),
+        content: const SingleChildScrollView(
+          child: Text('This deletes the invoice and reverses its ledger payment entry without altering purchase stock.'),
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
           TextButton(
@@ -1846,8 +1862,10 @@ class _VendorsTabState extends State<VendorsTab> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text("Delete Vendor"),
-        content: const Text(
-          "Are you sure? This will not remove their purchase history.",
+        content: const SingleChildScrollView(
+          child: Text(
+            "Are you sure? This will not remove their purchase history.",
+          ),
         ),
         actions: [
           TextButton(
@@ -3021,7 +3039,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                                   labelText: hasSec ? 'Quantity ($sUnitDisplay)' : 'Quantity ($pUnit)',
                                   hintText: hasSec ? '0' : 'N/A',
                                   filled: !hasSec,
-                                  fillColor: !hasSec ? Colors.grey.shade100 : null,
+                                  fillColor: !hasSec ? Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45) : null,
                                   isDense: true,
                                   border: const OutlineInputBorder(),
                                   contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
@@ -3091,7 +3109,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                                   prefixText: hasSec ? '${FormatService.currencySymbol} ' : '',
                                   hintText: hasSec ? '0.00' : 'N/A',
                                   filled: !hasSec,
-                                  fillColor: !hasSec ? Colors.grey.shade100 : null,
+                                  fillColor: !hasSec ? Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45) : null,
                                   isDense: true,
                                   border: const OutlineInputBorder(),
                                   contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
@@ -3444,10 +3462,11 @@ Future<Map<String, dynamic>?> showQuickVendorFormDialog(
                           ),
                           DropdownButtonFormField<String>(
                             value: ['Savings', 'Current'].contains(b['ac_type']) ? b['ac_type'] : 'Savings',
+                            isExpanded: true,
                             decoration: const InputDecoration(labelText: 'A/C Type'),
                             items: const [
-                              DropdownMenuItem(value: 'Savings', child: Text('Savings')),
-                              DropdownMenuItem(value: 'Current', child: Text('Current')),
+                              DropdownMenuItem(value: 'Savings', child: Text('Savings', overflow: TextOverflow.ellipsis)),
+                              DropdownMenuItem(value: 'Current', child: Text('Current', overflow: TextOverflow.ellipsis)),
                             ],
                             onChanged: (v) => setDialogState(() => b['ac_type'] = v ?? 'Savings'),
                           ),

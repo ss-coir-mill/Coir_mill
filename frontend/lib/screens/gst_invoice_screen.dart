@@ -92,7 +92,9 @@ class _GstInvoiceListTabState extends State<GstInvoiceListTab> {
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('Delete Invoice?'),
-        content: const Text('This cannot be undone.'),
+        content: const SingleChildScrollView(
+          child: Text('This cannot be undone.'),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -771,10 +773,6 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         _customerPeriodName ??= pb['period_name']?.toString();
       }
       _resolveCustomerPeriodBalance();
-      if (FormatService.isSalesTotalEditable && grandTotVal > 0) {
-        _manualGrandTotal = grandTotVal;
-        _manualGrandTotalCtrl.text = grandTotVal.toStringAsFixed(grandTotVal == grandTotVal.roundToDouble() ? 0 : 2);
-      }
       final bAmt = (inv['balance_amount'] as num?)?.toDouble() ?? (grandTotVal - pAmt - dAmt).clamp(0.0, double.infinity);
       _balanceAmountCtrl.text = bAmt > 0 ? bAmt.toStringAsFixed(2) : '0';
       _declarationCtrl.text = (inv['declaration'] ?? '').toString();
@@ -810,17 +808,42 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
           final String secUnitStr = (it['secondary_unit'] ?? matchedProd?['secondary_unit'] ?? '').toString();
           final double priP = double.tryParse((it['rate'] ?? it['price_per_primary'] ?? 0).toString()) ?? 0.0;
           final dynamic rawSecP = it['sec_rate'] ?? it['price_per_secondary'];
+          final double priQ = double.tryParse((it['qty'] ?? 0).toString()) ?? 0.0;
+          final String rawSecQtyStr = (it['secondary_quantity'] ?? '').toString().trim();
+          final double? parsedSecQ = double.tryParse(rawSecQtyStr);
+          final double savedLineAmt = (it['amount'] as num?)?.toDouble() ?? 0.0;
+
+          String secQtyText = rawSecQtyStr;
+          if (secQtyText.isEmpty && isAuto && secUnitStr.trim().isNotEmpty && prodConv > 0 && priQ > 0) {
+            secQtyText = CalculationService.formatStockQuantity(priQ / prodConv);
+          }
+
           String secRateText = '';
+          String inferredQtySource = (it['qty_source'] ?? '').toString().trim();
+          String inferredPriceSource = (it['price_source'] ?? '').toString().trim();
           if (rawSecP != null && rawSecP.toString().trim().isNotEmpty) {
             secRateText = rawSecP.toString();
           } else if (isAuto && secUnitStr.trim().isNotEmpty && prodConv > 0 && priP > 0) {
             secRateText = CalculationService.formatStockQuantity(
               CalculationService.convertPrimaryPriceToSecondary(priP, prodConv),
             );
+          } else if (!isAuto &&
+              secUnitStr.trim().isNotEmpty &&
+              parsedSecQ != null &&
+              parsedSecQ > 0 &&
+              savedLineAmt > 0 &&
+              (priQ * priP - savedLineAmt).abs() > 0.05) {
+            secRateText = CalculationService.formatStockQuantity(savedLineAmt / parsedSecQ);
+            if (inferredQtySource.isEmpty) inferredQtySource = 'secondary';
+            if (inferredPriceSource.isEmpty) inferredPriceSource = 'secondary';
           }
           final double? parsedSecP = double.tryParse(secRateText.trim());
-          final double priQ = double.tryParse((it['qty'] ?? 0).toString()) ?? 0.0;
-          final double? parsedSecQ = double.tryParse((it['secondary_quantity'] ?? '').toString().trim());
+          if (inferredQtySource.isEmpty) {
+            inferredQtySource = (priQ <= 0 && parsedSecQ != null && parsedSecQ > 0) ? 'secondary' : 'primary';
+          }
+          if (inferredPriceSource.isEmpty) {
+            inferredPriceSource = (priP <= 0 && parsedSecP != null && parsedSecP > 0) ? 'secondary' : 'primary';
+          }
           _items.add({
             'product_id': _toIntVal(it['product_id']) ?? _toIntVal(matchedProd?['id']),
             'sub_type_id': _toIntVal(it['sub_type_id']) ?? _toIntVal(matchedProd?['sub_type_id']),
@@ -828,19 +851,19 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
             'desc': TextEditingController(text: (it['description'] ?? '').toString()),
             'hsn': TextEditingController(text: (it['hsn'] ?? '').toString()),
             'qty': TextEditingController(text: (it['qty'] ?? 1).toString()),
-            'sec_qty': TextEditingController(text: (it['secondary_quantity'] ?? '').toString()),
+            'sec_qty': TextEditingController(text: secQtyText),
             'rate': TextEditingController(text: (it['rate'] ?? 0).toString()),
             'sec_rate': TextEditingController(text: secRateText),
             'gst_rate': TextEditingController(text: itemGst.toString()),
             'discount': TextEditingController(text: (it['discount'] ?? 0.0).toString()),
             'unit': TextEditingController(text: (it['unit'] ?? '').toString()),
             'unit_type': (it['unit_type'] ?? '').toString(),
-            'secondary_quantity': (it['secondary_quantity'] ?? '').toString(),
+            'secondary_quantity': secQtyText,
             'secondary_unit': secUnitStr,
             'conversion_factor': prodConv > 0 ? prodConv : 1.0,
             'auto_convert': isAuto,
-            'qty_source': it['qty_source']?.toString() ?? ((priQ <= 0 && parsedSecQ != null && parsedSecQ > 0) ? 'secondary' : 'primary'),
-            'price_source': it['price_source']?.toString() ?? ((priP <= 0 && parsedSecP != null && parsedSecP > 0) ? 'secondary' : 'primary'),
+            'qty_source': inferredQtySource,
+            'price_source': inferredPriceSource,
           });
         }
       } else {
@@ -877,6 +900,15 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         _parseSavedBankFields(inv['bank_details'].toString());
       } else {
         _updateBankDetailsText();
+      }
+      _manualGrandTotal = null;
+      _manualGrandTotalCtrl.clear();
+      final double autoGrand = _gst['grand_total'] ?? 0.0;
+      if (FormatService.isSalesTotalEditable &&
+          grandTotVal > 0 &&
+          (grandTotVal - autoGrand).abs() > 0.01) {
+        _manualGrandTotal = grandTotVal;
+        _manualGrandTotalCtrl.text = grandTotVal.toStringAsFixed(grandTotVal == grandTotVal.roundToDouble() ? 0 : 2);
       }
       if (_saleId != null) {
         await _loadPreviousPayments(
@@ -2551,8 +2583,8 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
                               decoration: InputDecoration(
                                 labelText: hasSec
-                                    ? 'Price / $priUnitLabel (${FormatService.currencySymbol})'
-                                    : 'Rate ${FormatService.currencySymbol}',
+                                    ? 'Unit Price / $priUnitLabel (${FormatService.currencySymbol})'
+                                    : 'Unit Price (${FormatService.currencySymbol})',
                                 border: const OutlineInputBorder(),
                                 isDense: true,
                                 contentPadding: const EdgeInsets.symmetric(
@@ -2585,7 +2617,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                                 controller: it['sec_rate'],
                                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                 decoration: InputDecoration(
-                                  labelText: 'Price / $secUnitLabel (${FormatService.currencySymbol})',
+                                  labelText: 'Unit Price / $secUnitLabel (${FormatService.currencySymbol})',
                                   border: const OutlineInputBorder(),
                                   isDense: true,
                                   contentPadding: const EdgeInsets.symmetric(
@@ -2613,7 +2645,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                           ],
                           const SizedBox(width: 6),
                           SizedBox(
-                            width: 60,
+                            width: 68,
                             child: TextFormField(
                               key: Key('gst_item_${i}_gst_rate'),
                               controller: it['gst_rate'],
@@ -2627,25 +2659,44 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                               onChanged: (_) => setState(() => _recalculateBalanceFromInputs(clearManualTotal: true)),
                             ),
                           ),
-                          const SizedBox(width: 6),
-                          SizedBox(
-                            width: 90,
-                            child: InputDecorator(
-                              decoration: const InputDecoration(
-                                labelText: 'Amount',
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                                contentPadding: EdgeInsets.all(10),
-                              ),
-                              child: Text(
-                                '${FormatService.currencySymbol}${lineAmt.toStringAsFixed(2)}',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: Theme.of(context).dividerColor),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.lock_outline, size: 13, color: Colors.blueGrey),
+                                SizedBox(width: 4),
+                                Text(
+                                  'Item Amount (Auto-Calculated)',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.blueGrey,
+                                  ),
                                 ),
+                              ],
+                            ),
+                            Text(
+                              '${FormatService.currencySymbol}${lineAmt.toStringAsFixed(2)}',
+                              key: Key('gst_item_${i}_amount'),
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                color: Colors.green.shade900,
                               ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ],
                   ),
@@ -2847,7 +2898,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                 padding: const EdgeInsets.all(12),
                 child: Column(
                   children: [
-                    _sumRow('Sub Total', _subtotal),
+                    _sumRow('Subtotal (Auto)', _subtotal),
                     if (_freightPaidBy != 'None') ...[
                       _sumRow(
                         _freightPaidBy == 'Buyer' ? 'Less: Loading (Buyer)' : 'Loading Charges (Seller)',
@@ -2862,12 +2913,12 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                             : (double.tryParse(_freightCtrl.text) ?? 0),
                       ),
                     ],
-                    _sumRow('Taxable Amount', gstResult['taxable_amount']!),
+                    _sumRow('Taxable Amount (Auto)', gstResult['taxable_amount']!),
                     if (gstResult['igst']! > 0)
-                      _sumRow('IGST', gstResult['igst']!)
+                      _sumRow('Tax / IGST (Auto)', gstResult['igst']!)
                     else ...[
-                      _sumRow('CGST', gstResult['cgst']!),
-                      _sumRow('SGST', gstResult['sgst']!),
+                      _sumRow('Tax / CGST (Auto)', gstResult['cgst']!),
+                      _sumRow('Tax / SGST (Auto)', gstResult['sgst']!),
                     ],
                     if ((gstResult['round_off'] ?? 0).abs() > 0.001)
                       _sumRow('Round Off', gstResult['round_off']!),
@@ -2876,7 +2927,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         const Text(
-                          'GRAND TOTAL',
+                          'Grand Total (Auto)',
                           style: TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 16,
@@ -3298,13 +3349,13 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                             width: double.infinity,
                             padding: const EdgeInsets.all(10),
                             decoration: BoxDecoration(
-                              color: Colors.grey.shade100,
+                              color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
                               borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: Colors.grey.shade300),
+                              border: Border.all(color: Theme.of(context).dividerColor),
                             ),
-                            child: const Text(
+                            child: Text(
                               'Cash Payment Mode selected — seller bank/UPI/cheque details are hidden.',
-                              style: TextStyle(fontSize: 12, color: Colors.black54),
+                              style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
                             ),
                           );
                         }

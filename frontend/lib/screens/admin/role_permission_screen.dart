@@ -1204,12 +1204,12 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                   ButtonSegment<String>(
                     value: 'role',
                     icon: Icon(Icons.shield_outlined, size: 16),
-                    label: Text('Role Only', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                    label: Text('Role Only', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13), overflow: TextOverflow.ellipsis),
                   ),
                   ButtonSegment<String>(
                     value: 'user',
                     icon: Icon(Icons.person, size: 16),
-                    label: Text('User with Role', style: TextStyle(fontSize: 13)),
+                    label: Text('User with Role', style: TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis),
                   ),
                 ],
                 selected: {_selectorMode},
@@ -1419,12 +1419,12 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                   ButtonSegment<String>(
                     value: 'role',
                     icon: Icon(Icons.shield_outlined, size: 15),
-                    label: Text('Role Only', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                    label: Text('Role Only', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12), overflow: TextOverflow.ellipsis),
                   ),
                   ButtonSegment<String>(
                     value: 'user',
                     icon: Icon(Icons.person, size: 15),
-                    label: Text('User with Role', style: TextStyle(fontSize: 12)),
+                    label: Text('User with Role', style: TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
                   ),
                 ],
                 selected: {_selectorMode},
@@ -3993,9 +3993,12 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
           children: [
             Icon(Icons.auto_fix_high, size: 16, color: Theme.of(context).primaryColor),
             const SizedBox(width: 6),
-            Text(
-              'Load Preset Template',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Theme.of(context).primaryColor),
+            Flexible(
+              child: Text(
+                'Load Preset Template',
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Theme.of(context).primaryColor),
+              ),
             ),
             const Icon(Icons.arrow_drop_down, size: 18),
           ],

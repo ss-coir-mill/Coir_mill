@@ -593,7 +593,7 @@ class GeneralTransactionsLookupScreen extends StatelessWidget {
       child: Scaffold(
         appBar: AppBar(
           title: const Text('General Transactions'),
-          bottom: TabBar(tabs: tabs),
+          bottom: TabBar(isScrollable: true, tabs: tabs),
         ),
         body: TabBarView(children: views),
       ),
@@ -826,12 +826,13 @@ class _AppConfigListState extends State<AppConfigList> {
                   DropdownButtonFormField<String>(
                     key: const Key('pm_mode_type_dropdown'),
                     initialValue: selectedModeType,
+                    isExpanded: true,
                     decoration: const InputDecoration(
                       labelText: 'Mode Category *',
                       border: OutlineInputBorder(),
                     ),
                     items: _paymentModeCategories
-                        .map((m) => DropdownMenuItem(value: m, child: Text(m)))
+                        .map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis)))
                         .toList(),
                     onChanged: isSaving
                         ? null
@@ -1697,6 +1698,7 @@ class _ProductionRatiosTabState extends State<ProductionRatiosTab> {
                       Expanded(
                         child: DropdownButtonFormField<String>(
                           value: fgUnit,
+                          isExpanded: true,
                           items: fgUnits.map((u) {
                             String label = u;
                             if (u == 'Primary')
@@ -1705,7 +1707,7 @@ class _ProductionRatiosTabState extends State<ProductionRatiosTab> {
                               label = fg?['secondary_unit'] ?? 'Secondary';
                             return DropdownMenuItem(
                               value: u,
-                              child: Text(label),
+                              child: Text(label, overflow: TextOverflow.ellipsis),
                             );
                           }).toList(),
                           onChanged: (v) => setDialogState(() => fgUnit = v!),
@@ -1749,6 +1751,7 @@ class _ProductionRatiosTabState extends State<ProductionRatiosTab> {
                       Expanded(
                         child: DropdownButtonFormField<String>(
                           value: rmUnit,
+                          isExpanded: true,
                           items: rmUnits.map((u) {
                             String label = u;
                             if (u == 'Primary')
@@ -1757,7 +1760,7 @@ class _ProductionRatiosTabState extends State<ProductionRatiosTab> {
                               label = rm?['secondary_unit'] ?? 'Secondary';
                             return DropdownMenuItem(
                               value: u,
-                              child: Text(label),
+                              child: Text(label, overflow: TextOverflow.ellipsis),
                             );
                           }).toList(),
                           onChanged: (v) => setDialogState(() => rmUnit = v!),
@@ -1986,7 +1989,8 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
           title: Text(isEdit ? "Edit Product Type" : "Add Product Type"),
-          content: Column(
+          content: SingleChildScrollView(
+            child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -2026,7 +2030,8 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
               ),
             ],
           ),
-          actions: [
+        ),
+        actions: [
             TextButton(
               onPressed: isSaving ? null : () => Navigator.pop(ctx, null),
               child: const Text("Cancel"),
@@ -2131,7 +2136,8 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
               builder: (fCtx) => StatefulBuilder(
                 builder: (fCtx, setFormState) => AlertDialog(
                   title: Text(isEdit ? 'Edit Sub-Type ($typeName)' : 'Add Sub-Type ($typeName)'),
-                  content: Column(
+                  content: SingleChildScrollView(
+                    child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       if (formErr != null)
@@ -2167,7 +2173,8 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
                       ),
                     ],
                   ),
-                  actions: [
+                ),
+                actions: [
                     TextButton(
                       onPressed: saving ? null : () => Navigator.pop(fCtx),
                       child: const Text('Cancel'),
@@ -2226,9 +2233,13 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
                 ),
               ],
             ),
-            content: SizedBox(
-              width: 460,
-              child: Column(
+            content: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: 460,
+                maxHeight: MediaQuery.sizeOf(context).height * 0.72,
+              ),
+              child: SingleChildScrollView(
+                child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (errorMsg != null)
@@ -2290,6 +2301,7 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
                     ),
                 ],
               ),
+            ),
             ),
             actions: [
               TextButton(
@@ -2949,7 +2961,8 @@ class _CloudSyncTabState extends State<CloudSyncTab> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text("Change Cloud Server URL"),
-        content: Column(
+        content: SingleChildScrollView(
+          child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -2976,6 +2989,7 @@ class _CloudSyncTabState extends State<CloudSyncTab> {
               ],
             ),
           ],
+        ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text("Cancel")),
@@ -3252,17 +3266,28 @@ class _CloudSyncTabState extends State<CloudSyncTab> {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SizedBox(
-          width: 130,
+        Flexible(
+          flex: 2,
+          fit: FlexFit.tight,
           child: Text(
             label,
-            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Colors.black87),
+            style: TextStyle(
+              fontWeight: FontWeight.w600,
+              fontSize: 13,
+              color: Theme.of(context).colorScheme.onSurface,
+            ),
           ),
         ),
-        Expanded(
+        const SizedBox(width: 8),
+        Flexible(
+          flex: 3,
+          fit: FlexFit.tight,
           child: Text(
             value,
-            style: TextStyle(fontSize: 13, color: Colors.grey.shade800),
+            style: TextStyle(
+              fontSize: 13,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
           ),
         ),
       ],

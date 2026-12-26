@@ -888,8 +888,8 @@ class _IntercompanyTransferScreenState
                         ),
                         const SizedBox(height: 20),
 
-                        SizedBox(
-                          height: 48,
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(minHeight: 48),
                           child: ElevatedButton.icon(
                             onPressed: (_isSaving ||
                                     _sourceAccounts.isEmpty ||

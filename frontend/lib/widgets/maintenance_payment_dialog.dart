@@ -380,8 +380,9 @@ class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
                                   Expanded(
                                     child: DropdownButtonFormField<String>(
                                       initialValue: effectiveType,
+                                      isExpanded: true,
                                       decoration: const InputDecoration(labelText: 'Voucher Type', border: OutlineInputBorder()),
-                                      items: uniqueTypes.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                                      items: uniqueTypes.map((t) => DropdownMenuItem(value: t, child: Text(t, overflow: TextOverflow.ellipsis))).toList(),
                                       onChanged: (val) {
                                         setState(() {
                                           _paymentType = val ?? _paymentType;
@@ -396,8 +397,9 @@ class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
                                   Expanded(
                                     child: DropdownButtonFormField<String>(
                                       initialValue: effectiveMode,
+                                      isExpanded: true,
                                       decoration: const InputDecoration(labelText: 'Payment Mode', border: OutlineInputBorder()),
-                                      items: uniqueModes.map((m) => DropdownMenuItem(value: m, child: Text(m))).toList(),
+                                      items: uniqueModes.map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis))).toList(),
                                       onChanged: (val) => setState(() => _paymentMode = val ?? _paymentMode),
                                     ),
                                   ),
@@ -657,7 +659,7 @@ class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
               decoration: BoxDecoration(
-                color: Colors.grey.shade100,
+                color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
                 borderRadius: const BorderRadius.vertical(bottom: Radius.circular(16)),
               ),
               child: Row(

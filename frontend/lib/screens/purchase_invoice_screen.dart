@@ -25,8 +25,8 @@ class _PurchaseInvoiceItemDraft {
   String secondaryUnit;
   double conversionFactor;
   bool autoConvert;
-  String qtySource = 'primary';
-  String priceSource = 'primary';
+  String qtySource;
+  String priceSource;
   bool isUpdating = false;
 
   final TextEditingController descCtrl;
@@ -47,6 +47,8 @@ class _PurchaseInvoiceItemDraft {
     this.secondaryUnit = '',
     this.conversionFactor = 1.0,
     this.autoConvert = false,
+    this.qtySource = 'primary',
+    this.priceSource = 'primary',
     String initialPriQty = '1',
     String initialSecQty = '',
     String initialPriPrice = '0',
@@ -883,10 +885,6 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
     _transporterCtrl.text = (inv['transporter'] ?? '').toString();
 
     final savedGrand = (inv['grand_total'] as num?)?.toDouble();
-    if (FormatService.isPurchaseTotalEditable && savedGrand != null) {
-      _manualGrandTotal = savedGrand;
-      _manualGrandTotalCtrl.text = savedGrand.toStringAsFixed(savedGrand == savedGrand.roundToDouble() ? 0 : 2);
-    }
     _previousPaid = (inv['previous_paid'] as num?)?.toDouble() ?? 0.0;
     final pVal = (inv['paid_amount'] as num?)?.toDouble() ?? 0.0;
     final dVal = (inv['discount'] as num?)?.toDouble() ?? 0.0;
@@ -977,6 +975,55 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
         final pid = _toInt(it['product_id']);
         final prod = _findProduct(pid);
         final conv = (it['conversion_factor'] as num?)?.toDouble() ?? 1.0;
+        final convFactor = conv > 0 ? conv : 1.0;
+        final pUnit = (it['primary_unit'] ?? 'KG').toString();
+        final sUnit = (it['secondary_unit'] ?? '').toString();
+        final hasSec = CalculationService.hasSecondaryUnit(sUnit) &&
+            pUnit.trim().toLowerCase() != sUnit.trim().toLowerCase();
+        final isAuto = _isProductAutoConvert(prod);
+        final pqVal = (it['primary_qty'] as num?)?.toDouble() ?? 0.0;
+        final sqVal = (it['secondary_qty'] as num?)?.toDouble();
+        final ppVal = (it['price_per_primary'] as num?)?.toDouble() ?? 0.0;
+        final spVal = (it['price_per_secondary'] as num?)?.toDouble();
+        final savedAmt = (it['amount'] as num?)?.toDouble();
+
+        String secQtyText = sqVal != null ? CalculationService.formatStockQuantity(sqVal) : '';
+        if (secQtyText.isEmpty && isAuto && hasSec && pqVal > 0) {
+          secQtyText = CalculationService.formatStockQuantity(
+            CalculationService.convertPrimaryToSecondary(pqVal, convFactor),
+          );
+        }
+        String secPriceText = spVal != null ? CalculationService.formatStockQuantity(spVal) : '';
+        if (secPriceText.isEmpty && isAuto && hasSec && ppVal > 0) {
+          secPriceText = CalculationService.formatStockQuantity(
+            CalculationService.convertPrimaryPriceToSecondary(ppVal, convFactor),
+          );
+        }
+
+        String resolvedQtySource = (it['qty_source'] ?? '').toString().trim();
+        if (resolvedQtySource.isEmpty) {
+          resolvedQtySource = (pqVal <= 0 && sqVal != null && sqVal > 0) ? 'secondary' : 'primary';
+        }
+        String resolvedPriceSource = (it['price_source'] ?? '').toString().trim();
+        if (resolvedPriceSource.isEmpty) {
+          if (ppVal <= 0 && spVal != null && spVal > 0) {
+            resolvedPriceSource = 'secondary';
+          } else if (hasSec &&
+              savedAmt != null &&
+              savedAmt > 0 &&
+              sqVal != null &&
+              sqVal > 0 &&
+              spVal != null &&
+              spVal > 0 &&
+              (sqVal * spVal - savedAmt).abs() <= 0.05 &&
+              (pqVal * ppVal - savedAmt).abs() > 0.05) {
+            resolvedQtySource = 'secondary';
+            resolvedPriceSource = 'secondary';
+          } else {
+            resolvedPriceSource = 'primary';
+          }
+        }
+
         _items.add(
           _PurchaseInvoiceItemDraft(
             productId: pid,
@@ -984,18 +1031,16 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
             subTypeName: it['sub_type_name']?.toString() ?? prod?['sub_type']?['name']?.toString(),
             description: (it['description'] ?? '').toString(),
             hsn: (it['hsn'] ?? '').toString(),
-            primaryUnit: (it['primary_unit'] ?? 'KG').toString(),
-            secondaryUnit: (it['secondary_unit'] ?? '').toString(),
-            conversionFactor: conv > 0 ? conv : 1.0,
-            autoConvert: _isProductAutoConvert(prod),
-            initialPriQty: CalculationService.formatStockQuantity((it['primary_qty'] as num?)?.toDouble() ?? 0.0),
-            initialSecQty: it['secondary_qty'] != null
-                ? CalculationService.formatStockQuantity((it['secondary_qty'] as num).toDouble())
-                : '',
-            initialPriPrice: CalculationService.formatStockQuantity((it['price_per_primary'] as num?)?.toDouble() ?? 0.0),
-            initialSecPrice: it['price_per_secondary'] != null
-                ? CalculationService.formatStockQuantity((it['price_per_secondary'] as num).toDouble())
-                : '',
+            primaryUnit: pUnit,
+            secondaryUnit: sUnit,
+            conversionFactor: convFactor,
+            autoConvert: isAuto,
+            qtySource: resolvedQtySource,
+            priceSource: resolvedPriceSource,
+            initialPriQty: CalculationService.formatStockQuantity(pqVal),
+            initialSecQty: secQtyText,
+            initialPriPrice: CalculationService.formatStockQuantity(ppVal),
+            initialSecPrice: secPriceText,
             initialGstRate: CalculationService.formatStockQuantity((it['gst_rate'] as num?)?.toDouble() ?? 0.0),
           ),
         );
@@ -1018,6 +1063,16 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
     } else {
       _items.clear();
       _addStandaloneItem();
+    }
+
+    _manualGrandTotal = null;
+    _manualGrandTotalCtrl.clear();
+    final double autoGrand = _summary['grand_total'] ?? 0.0;
+    if (FormatService.isPurchaseTotalEditable &&
+        savedGrand != null &&
+        (savedGrand - autoGrand).abs() > 0.01) {
+      _manualGrandTotal = savedGrand;
+      _manualGrandTotalCtrl.text = savedGrand.toStringAsFixed(savedGrand == savedGrand.roundToDouble() ? 0 : 2);
     }
 
     if (_linkedPurchaseId != null) {
@@ -2322,7 +2377,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                     controller: it.priPriceCtrl,
                                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                     decoration: InputDecoration(
-                                      labelText: 'Price / ${it.primaryUnit} (${FormatService.currencySymbol})',
+                                      labelText: 'Unit Price / ${it.primaryUnit} (${FormatService.currencySymbol})',
                                       border: const OutlineInputBorder(),
                                       isDense: true,
                                     ),
@@ -2340,7 +2395,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                     readOnly: !hasSec,
                                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                     decoration: InputDecoration(
-                                      labelText: hasSec ? 'Price / ${it.secondaryUnit} (${FormatService.currencySymbol})' : 'Price / Sec',
+                                      labelText: hasSec ? 'Unit Price / ${it.secondaryUnit} (${FormatService.currencySymbol})' : 'Unit Price / Sec',
                                       hintText: hasSec ? '0' : 'N/A',
                                       filled: !hasSec,
                                       fillColor: !hasSec ? Colors.grey.shade100 : null,
@@ -2376,13 +2431,21 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                               decoration: BoxDecoration(
-                                color: Colors.teal.withValues(alpha: 0.06),
+                                color: Colors.grey.shade100,
                                 borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: Colors.grey.shade300),
                               ),
                               child: Row(
                                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                 children: [
-                                  const Text('Item Amount', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                                  const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.lock_outline, size: 13, color: Colors.blueGrey),
+                                      SizedBox(width: 4),
+                                      Text('Item Amount (Auto-Calculated)', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.blueGrey)),
+                                    ],
+                                  ),
                                   Text('${FormatService.currencySymbol}${amt.toStringAsFixed(2)}', key: Key('pinv_item_${i}_amount'), style: TextStyle(fontWeight: FontWeight.bold, color: Colors.teal.shade900)),
                                 ],
                               ),
@@ -2631,7 +2694,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                       padding: const EdgeInsets.all(12),
                       child: Column(
                         children: [
-                          _sumRow('Item Subtotal', _subtotal),
+                          _sumRow('Subtotal (Auto)', _subtotal),
                           if (_freightPaidBy != 'None') ...[
                             _sumRow(
                               _freightPaidBy == 'Seller' ? 'Less: Loading (Seller)' : 'Loading Charges (Buyer)',
@@ -2646,12 +2709,12 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                   : (double.tryParse(_freightCtrl.text) ?? 0),
                             ),
                           ],
-                          _sumRow('Taxable Amount', summary['taxable_amount'] ?? 0, bold: true),
+                          _sumRow('Taxable Amount (Auto)', summary['taxable_amount'] ?? 0, bold: true),
                           if ((summary['igst'] ?? 0) > 0)
-                            _sumRow('IGST', summary['igst'] ?? 0)
+                            _sumRow('Tax / IGST (Auto)', summary['igst'] ?? 0)
                           else ...[
-                            _sumRow('CGST', summary['cgst'] ?? 0),
-                            _sumRow('SGST', summary['sgst'] ?? 0),
+                            _sumRow('Tax / CGST (Auto)', summary['cgst'] ?? 0),
+                            _sumRow('Tax / SGST (Auto)', summary['sgst'] ?? 0),
                           ],
                           if ((summary['round_off'] ?? 0).abs() > 0.001)
                             _sumRow('Round-Off', summary['round_off'] ?? 0),
@@ -2659,7 +2722,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              const Text('Grand Total', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                              const Text('Grand Total (Auto)', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                               Text(
                                 '${FormatService.currencySymbol}${(summary['grand_total'] ?? 0).toStringAsFixed(2)}',
                                 key: const Key('pinv_grand_total_text'),
@@ -3031,13 +3094,13 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                           width: double.infinity,
                           padding: const EdgeInsets.all(10),
                           decoration: BoxDecoration(
-                            color: Colors.grey.shade100,
+                            color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
                             borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: Colors.grey.shade300),
+                            border: Border.all(color: Theme.of(context).dividerColor),
                           ),
-                          child: const Text(
+                          child: Text(
                             'Cash Payment Mode selected — vendor bank/UPI/cheque details are not required.',
-                            style: TextStyle(fontSize: 12, color: Colors.black54),
+                            style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
                           ),
                         );
                       }
@@ -3048,12 +3111,13 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                             if (_vendorSavedUpis.isNotEmpty) ...[
                               DropdownButtonFormField<int>(
                                 key: const Key('pinv_vendor_upi_select'),
+                                isExpanded: true,
                                 decoration: const InputDecoration(labelText: 'Select Vendor UPI ID', border: OutlineInputBorder(), isDense: true),
                                 items: _vendorSavedUpis.asMap().entries.map((e) {
                                   final u = e.value;
                                   return DropdownMenuItem<int>(
                                     value: e.key,
-                                    child: Text('${u['label'] ?? 'UPI'} • ${u['upi_id'] ?? ''}'),
+                                    child: Text('${u['label'] ?? 'UPI'} • ${u['upi_id'] ?? ''}', overflow: TextOverflow.ellipsis),
                                   );
                                 }).toList(),
                                 onChanged: (idx) {
@@ -3089,12 +3153,13 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                         children: [
                           if (_vendorSavedBanks.isNotEmpty) ...[
                             DropdownButtonFormField<int>(
+                              isExpanded: true,
                               decoration: const InputDecoration(labelText: 'Select Vendor Bank Account', border: OutlineInputBorder(), isDense: true),
                               items: _vendorSavedBanks.asMap().entries.map((e) {
                                 final b = e.value;
                                 return DropdownMenuItem<int>(
                                   value: e.key,
-                                  child: Text('${b['bank_name'] ?? ''} • ${b['ac_no'] ?? ''}'),
+                                  child: Text('${b['bank_name'] ?? ''} • ${b['ac_no'] ?? ''}', overflow: TextOverflow.ellipsis),
                                 );
                               }).toList(),
                               onChanged: (idx) {
@@ -3136,10 +3201,11 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                               Expanded(
                                 child: DropdownButtonFormField<String>(
                                   value: _bankAcType,
+                                  isExpanded: true,
                                   decoration: const InputDecoration(labelText: 'Account Type', border: OutlineInputBorder(), isDense: true),
                                   items: const [
-                                    DropdownMenuItem(value: 'Savings', child: Text('Savings')),
-                                    DropdownMenuItem(value: 'Current', child: Text('Current')),
+                                    DropdownMenuItem(value: 'Savings', child: Text('Savings', overflow: TextOverflow.ellipsis)),
+                                    DropdownMenuItem(value: 'Current', child: Text('Current', overflow: TextOverflow.ellipsis)),
                                   ],
                                   onChanged: (v) => setState(() => _bankAcType = v ?? 'Savings'),
                                 ),

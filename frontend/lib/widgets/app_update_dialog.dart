@@ -311,12 +311,14 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Confirm Hostinger VPS Update'),
-        content: Text(
-          'Deploy Hostinger release ($targetRef / ${_vpsStatus?.tag ?? _currentUpdate.tag}) on this VPS?\n\n'
-          '• Creates pre-deployment backup snapshot\n'
-          '• Preserves /etc/ssms/ssms.env, database records & uploads\n'
-          '• Rebuilds Flutter Web with https://api.am.veininfotech.com\n'
-          '• Runs offline from GitHub/Render and automatically rolls back on failure',
+        content: SingleChildScrollView(
+          child: Text(
+            'Deploy Hostinger release ($targetRef / ${_vpsStatus?.tag ?? _currentUpdate.tag}) on this VPS?\n\n'
+            '• Creates pre-deployment backup snapshot\n'
+            '• Preserves /etc/ssms/ssms.env, database records & uploads\n'
+            '• Rebuilds Flutter Web with https://api.am.veininfotech.com\n'
+            '• Runs offline from GitHub/Render and automatically rolls back on failure',
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -366,9 +368,11 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Roll Back to Previous Version?'),
-        content: Text(
-          'Restore the previous verified backend & Flutter Web snapshot ($snapLabel)?\n\n'
-          'Existing database records, /etc/ssms/ssms.env, and uploads remain preserved.',
+        content: SingleChildScrollView(
+          child: Text(
+            'Restore the previous verified backend & Flutter Web snapshot ($snapLabel)?\n\n'
+            'Existing database records, /etc/ssms/ssms.env, and uploads remain preserved.',
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -418,9 +422,11 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Unsaved Work Detected'),
-        content: Text(
-          'You currently have unsaved changes ($scopes).\n\n'
-          'Save or submit your open form before updating so no entered data is lost or duplicated.',
+        content: SingleChildScrollView(
+          child: Text(
+            'You currently have unsaved changes ($scopes).\n\n'
+            'Save or submit your open form before updating so no entered data is lost or duplicated.',
+          ),
         ),
         actions: [
           TextButton(
@@ -684,13 +690,23 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                     width: double.infinity,
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      color: Colors.grey.shade100,
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? Colors.white.withValues(alpha: 0.06)
+                          : Colors.grey.shade100,
                       borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: Colors.grey.shade300),
+                      border: Border.all(
+                        color: Theme.of(context).brightness == Brightness.dark
+                            ? Colors.grey.shade700
+                            : Colors.grey.shade300,
+                      ),
                     ),
                     child: Text(
                       update.releaseNotes,
-                      style: const TextStyle(fontSize: 12.5, height: 1.4),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        height: 1.4,
+                        color: Theme.of(context).colorScheme.onSurface,
+                      ),
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -757,7 +773,9 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                     width: double.infinity,
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
-                      color: Colors.grey.shade50,
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? Colors.white.withValues(alpha: 0.05)
+                          : Colors.grey.shade50,
                       borderRadius: BorderRadius.circular(8),
                       border: Border.all(color: Colors.grey.shade300),
                     ),

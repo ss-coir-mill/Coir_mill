@@ -315,13 +315,13 @@ class _EmployeeAdvanceDialogState extends State<EmployeeAdvanceDialog> {
                                   'Record Employee Advance',
                                   style: Theme.of(context).textTheme.titleLarge?.copyWith(
                                         fontWeight: FontWeight.bold,
-                                        color: Colors.grey.shade900,
+                                        color: Theme.of(context).colorScheme.onSurface,
                                       ),
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
                                   'Direct cash/bank advance prior to regular payroll settlement',
-                                  style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                                  style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
                                 ),
                               ],
                             ),
@@ -409,27 +409,35 @@ class _EmployeeAdvanceDialogState extends State<EmployeeAdvanceDialog> {
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                           decoration: BoxDecoration(
-                            color: Colors.grey.shade100,
+                            color: Theme.of(context).brightness == Brightness.dark
+                                ? Colors.white.withValues(alpha: 0.06)
+                                : Colors.grey.shade100,
                             borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: Colors.grey.shade300),
+                            border: Border.all(
+                              color: Theme.of(context).brightness == Brightness.dark
+                                  ? Colors.grey.shade700
+                                  : Colors.grey.shade300,
+                            ),
                           ),
                           child: Row(
                             children: [
                               Icon(
                                 Icons.history,
                                 size: 18,
-                                color: _currentAdvanceBalance > 0 ? Colors.orange.shade800 : Colors.grey.shade600,
+                                color: _currentAdvanceBalance > 0 ? Colors.orange.shade800 : Theme.of(context).colorScheme.onSurfaceVariant,
                               ),
                               const SizedBox(width: 8),
-                              Text(
-                                'Current Outstanding Advance:',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w500,
-                                  color: Colors.grey.shade700,
+                              Expanded(
+                                child: Text(
+                                  'Current Outstanding Advance:',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w500,
+                                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                  ),
                                 ),
                               ),
-                              const Spacer(),
+                              const SizedBox(width: 8),
                               if (_isLoadingBalance)
                                 const SizedBox(
                                   width: 14,
@@ -442,7 +450,7 @@ class _EmployeeAdvanceDialogState extends State<EmployeeAdvanceDialog> {
                                   style: TextStyle(
                                     fontSize: 14,
                                     fontWeight: FontWeight.bold,
-                                    color: _currentAdvanceBalance > 0 ? Colors.orange.shade900 : Colors.green.shade800,
+                                    color: _currentAdvanceBalance > 0 ? Colors.orange.shade800 : Colors.green.shade700,
                                   ),
                                 ),
                             ],
@@ -450,61 +458,71 @@ class _EmployeeAdvanceDialogState extends State<EmployeeAdvanceDialog> {
                         ),
                       const SizedBox(height: 16),
 
-                      // Date and Amount Row
-                      Row(
-                        children: [
-                          // Advance Date
-                          Expanded(
-                            child: InkWell(
-                              onTap: _pickDate,
-                              borderRadius: BorderRadius.circular(8),
-                              child: InputDecorator(
-                                decoration: InputDecoration(
-                                  labelText: 'Advance Date *',
-                                  prefixIcon: const Icon(Icons.calendar_today, size: 20),
-                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                                ),
-                                child: Text(
-                                  FormatService.formatDate(_selectedDate),
-                                  style: const TextStyle(fontSize: 14),
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-
-                          // Advance Amount
-                          Expanded(
-                            child: TextFormField(
-                              controller: _amountController,
-                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      // Date and Amount Row (stacks cleanly on narrow dialogs)
+                      LayoutBuilder(
+                        builder: (ctx, box) {
+                          final dateField = InkWell(
+                            onTap: _pickDate,
+                            borderRadius: BorderRadius.circular(8),
+                            child: InputDecorator(
                               decoration: InputDecoration(
-                                labelText: 'Advance Amount *',
-                                prefixText: '${FormatService.currencySymbol} ',
+                                labelText: 'Advance Date *',
+                                prefixIcon: const Icon(Icons.calendar_today, size: 20),
                                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                                 contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                               ),
-                              onChanged: (val) {
-                                final parsed = double.tryParse(val.trim()) ?? 0.0;
-                                if (_splitEntries.length == 1) {
-                                  _splitEntries.first.amountCtrl.text = parsed > 0 ? parsed.toStringAsFixed(2) : '';
-                                }
-                                setState(() {});
-                              },
-                              validator: (val) {
-                                if (val == null || val.trim().isEmpty) {
-                                  return 'Enter amount';
-                                }
-                                final num = double.tryParse(val.trim());
-                                if (num == null || num <= 0) {
-                                  return 'Must be > 0';
-                                }
-                                return null;
-                              },
+                              child: Text(
+                                FormatService.formatDate(_selectedDate),
+                                style: const TextStyle(fontSize: 14),
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
-                          ),
-                        ],
+                          );
+                          final amtField = TextFormField(
+                            controller: _amountController,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: InputDecoration(
+                              labelText: 'Advance Amount *',
+                              prefixText: '${FormatService.currencySymbol} ',
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                            ),
+                            onChanged: (val) {
+                              final parsed = double.tryParse(val.trim()) ?? 0.0;
+                              if (_splitEntries.length == 1) {
+                                _splitEntries.first.amountCtrl.text = parsed > 0 ? parsed.toStringAsFixed(2) : '';
+                              }
+                              setState(() {});
+                            },
+                            validator: (val) {
+                              if (val == null || val.trim().isEmpty) {
+                                return 'Enter amount';
+                              }
+                              final num = double.tryParse(val.trim());
+                              if (num == null || num <= 0) {
+                                return 'Must be > 0';
+                              }
+                              return null;
+                            },
+                          );
+                          if (box.maxWidth < 340) {
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                dateField,
+                                const SizedBox(height: 12),
+                                amtField,
+                              ],
+                            );
+                          }
+                          return Row(
+                            children: [
+                              Expanded(child: dateField),
+                              const SizedBox(width: 12),
+                              Expanded(child: amtField),
+                            ],
+                          );
+                        },
                       ),
                       const SizedBox(height: 16),
 
@@ -583,35 +601,39 @@ class _EmployeeAdvanceDialogState extends State<EmployeeAdvanceDialog> {
                       const SizedBox(height: 24),
 
                       // Action Buttons
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          OutlinedButton(
-                            onPressed: _isSaving ? null : () => Navigator.pop(context, false),
-                            style: OutlinedButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                      SizedBox(
+                        width: double.infinity,
+                        child: Wrap(
+                          alignment: WrapAlignment.end,
+                          spacing: 12,
+                          runSpacing: 8,
+                          children: [
+                            OutlinedButton(
+                              onPressed: _isSaving ? null : () => Navigator.pop(context, false),
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                              ),
+                              child: const Text('Cancel'),
                             ),
-                            child: const Text('Cancel'),
-                          ),
-                          const SizedBox(width: 12),
-                          ElevatedButton.icon(
-                            onPressed: _isSaving ? null : _submitAdvance,
-                            icon: _isSaving
-                                ? const SizedBox(
-                                    width: 18,
-                                    height: 18,
-                                    child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
-                                  )
-                                : const Icon(Icons.check, size: 18),
-                            label: Text(_isSaving ? 'Recording...' : 'Record Advance'),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.amber.shade800,
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                              elevation: 0,
+                            ElevatedButton.icon(
+                              onPressed: _isSaving ? null : _submitAdvance,
+                              icon: _isSaving
+                                  ? const SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                                    )
+                                  : const Icon(Icons.check, size: 18),
+                              label: Text(_isSaving ? 'Recording...' : 'Record Advance'),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.amber.shade800,
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                                elevation: 0,
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ],
                   ),

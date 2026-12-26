@@ -267,8 +267,9 @@ class _MaintenanceDocumentDialogState extends State<MaintenanceDocumentDialog> {
                                 flex: 2,
                                 child: DropdownButtonFormField<String>(
                                   value: _category,
+                                  isExpanded: true,
                                   decoration: const InputDecoration(labelText: 'Category', border: OutlineInputBorder()),
-                                  items: _categories.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(),
+                                  items: _categories.map((c) => DropdownMenuItem(value: c, child: Text(c, overflow: TextOverflow.ellipsis))).toList(),
                                   onChanged: (val) => setState(() => _category = val ?? _category),
                                 ),
                               ),
@@ -281,10 +282,12 @@ class _MaintenanceDocumentDialogState extends State<MaintenanceDocumentDialog> {
                             width: double.infinity,
                             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
                             decoration: BoxDecoration(
-                              color: Colors.blue.shade50.withOpacity(0.5),
+                              color: theme.brightness == Brightness.dark
+                                  ? Colors.blue.withValues(alpha: 0.12)
+                                  : Colors.blue.shade50.withValues(alpha: 0.5),
                               borderRadius: BorderRadius.circular(8),
                               border: Border.all(
-                                color: _pickedFileName != null ? Colors.green : Colors.blue.shade200,
+                                color: _pickedFileName != null ? Colors.green : Colors.blue.shade300,
                                 width: _pickedFileName != null ? 1.5 : 1,
                               ),
                             ),
@@ -312,7 +315,9 @@ class _MaintenanceDocumentDialogState extends State<MaintenanceDocumentDialog> {
                                       : 'Choose a file or capture a photo with camera (Max 10 MB)',
                                   style: TextStyle(
                                     fontWeight: _pickedFileName != null ? FontWeight.bold : FontWeight.normal,
-                                    color: _pickedFileName != null ? Colors.green.shade900 : Colors.blue.shade900,
+                                    color: _pickedFileName != null
+                                        ? (theme.brightness == Brightness.dark ? Colors.greenAccent.shade100 : Colors.green.shade900)
+                                        : (theme.brightness == Brightness.dark ? Colors.blue.shade200 : Colors.blue.shade900),
                                     fontSize: 13,
                                   ),
                                   textAlign: TextAlign.center,

@@ -628,31 +628,33 @@ class _FinancialPeriodLedgerScreenState
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) => AlertDialog(
           title: Text('Close "${period['name']}" & Carry Forward'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Closing this financial period will lock its transactions and automatically carry forward Closing Balances across Employee Advance, Clients, Vendors, Other Parties, and Payment Accounts into the next period.',
-                style: TextStyle(fontSize: 13),
-              ),
-              const SizedBox(height: 10),
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                value: createNext,
-                title: const Text('Create next financial period automatically if missing', style: TextStyle(fontSize: 13)),
-                onChanged: (v) => setDlg(() => createNext = v ?? true),
-              ),
-              if (createNext)
-                TextField(
-                  controller: nextNameCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Next Period Name (leave blank for auto)',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Closing this financial period will lock its transactions and automatically carry forward Closing Balances across Employee Advance, Clients, Vendors, Other Parties, and Payment Accounts into the next period.',
+                  style: TextStyle(fontSize: 13),
                 ),
-            ],
+                const SizedBox(height: 10),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: createNext,
+                  title: const Text('Create next financial period automatically if missing', style: TextStyle(fontSize: 13)),
+                  onChanged: (v) => setDlg(() => createNext = v ?? true),
+                ),
+                if (createNext)
+                  TextField(
+                    controller: nextNameCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Next Period Name (leave blank for auto)',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+              ],
+            ),
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -699,20 +701,22 @@ class _FinancialPeriodLedgerScreenState
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Reopen "${period['name']}"'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('Reopening allows authorized corrections and updates downstream period carry-forwards cleanly.'),
-            const SizedBox(height: 10),
-            TextField(
-              controller: reasonCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Reason for Reopening *',
-                border: OutlineInputBorder(),
-                isDense: true,
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('Reopening allows authorized corrections and updates downstream period carry-forwards cleanly.'),
+              const SizedBox(height: 10),
+              TextField(
+                controller: reasonCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Reason for Reopening *',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -852,6 +856,8 @@ class _FinancialPeriodLedgerScreenState
           final st = Map<String, dynamic>.from(detail['statement'] as Map);
           final txns = (st['transactions'] as List<dynamic>? ?? [])
               .map((e) => Map<String, dynamic>.from(e as Map))
+              .toList()
+              .reversed
               .toList();
           final audits = (detail['opening_audits'] as List<dynamic>? ?? [])
               .map((e) => Map<String, dynamic>.from(e as Map))
@@ -870,9 +876,11 @@ class _FinancialPeriodLedgerScreenState
                 ),
               ],
             ),
-            content: SizedBox(
-              width: 720,
-              height: 480,
+            content: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: 720,
+                maxHeight: MediaQuery.sizeOf(context).height * 0.72,
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [

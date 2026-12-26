@@ -802,8 +802,10 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
                                               title: const Text(
                                                 'Delete Document',
                                               ),
-                                              content: const Text(
-                                                'Are you sure you want to delete this document?',
+                                              content: const SingleChildScrollView(
+                                                child: Text(
+                                                  'Are you sure you want to delete this document?',
+                                                ),
                                               ),
                                               actions: [
                                                 TextButton(
@@ -878,8 +880,10 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text("Delete Vehicle"),
-        content: Text(
-          "Are you sure you want to delete vehicle ${(v['vehicle_number'] ?? '').toString().toUpperCase()}?\nAll associated expenses, maintenance, and documents will be deleted.",
+        content: SingleChildScrollView(
+          child: Text(
+            "Are you sure you want to delete vehicle ${(v['vehicle_number'] ?? '').toString().toUpperCase()}?\nAll associated expenses, maintenance, and documents will be deleted.",
+          ),
         ),
         actions: [
           TextButton(
@@ -1079,7 +1083,9 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
                                     context: context,
                                     builder: (ctx) => AlertDialog(
                                       title: const Text("Delete"),
-                                      content: const Text("Are you sure?"),
+                                      content: const SingleChildScrollView(
+                                        child: Text("Are you sure?"),
+                                      ),
                                       actions: [
                                         TextButton(
                                           onPressed: () =>

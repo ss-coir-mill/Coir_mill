@@ -903,70 +903,84 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
 
                     const Text('Validity Period', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                     const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: InkWell(
-                            onTap: () async {
-                              final picked = await showDatePicker(
-                                context: context,
-                                initialDate: startDate,
-                                firstDate: DateTime(2020),
-                                lastDate: DateTime(2040),
-                              );
-                              if (picked != null) {
-                                setDlgState(() => startDate = picked);
-                              }
-                            },
-                            child: InputDecorator(
-                              decoration: const InputDecoration(
-                                labelText: 'Start Date *',
-                                prefixIcon: Icon(Icons.calendar_today, size: 18),
-                                border: OutlineInputBorder(),
-                                contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                    LayoutBuilder(
+                      builder: (ctx, box) {
+                        final startField = InkWell(
+                          onTap: () async {
+                            final picked = await showDatePicker(
+                              context: context,
+                              initialDate: startDate,
+                              firstDate: DateTime(2020),
+                              lastDate: DateTime(2040),
+                            );
+                            if (picked != null) {
+                              setDlgState(() => startDate = picked);
+                            }
+                          },
+                          child: InputDecorator(
+                            decoration: const InputDecoration(
+                              labelText: 'Start Date *',
+                              prefixIcon: Icon(Icons.calendar_today, size: 18),
+                              border: OutlineInputBorder(),
+                              contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                            ),
+                            child: Text(FormatService.formatDate(startDate), style: const TextStyle(fontSize: 13)),
+                          ),
+                        );
+                        final endField = InkWell(
+                          onTap: () async {
+                            final picked = await showDatePicker(
+                              context: context,
+                              initialDate: endDate ?? startDate.add(const Duration(days: 365)),
+                              firstDate: DateTime(2020),
+                              lastDate: DateTime(2040),
+                            );
+                            if (picked != null) {
+                              setDlgState(() => endDate = picked);
+                            }
+                          },
+                          child: InputDecorator(
+                            decoration: InputDecoration(
+                              labelText: 'End Date (Optional)',
+                              prefixIcon: const Icon(Icons.event, size: 18),
+                              suffixIcon: endDate != null
+                                  ? IconButton(
+                                      icon: const Icon(Icons.clear, size: 16),
+                                      onPressed: () => setDlgState(() => endDate = null),
+                                    )
+                                  : null,
+                              border: const OutlineInputBorder(),
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                            ),
+                            child: Text(
+                              endDate != null ? FormatService.formatDate(endDate!) : 'Indefinite',
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: endDate != null
+                                    ? Theme.of(context).colorScheme.onSurface
+                                    : Theme.of(context).colorScheme.onSurfaceVariant,
                               ),
-                              child: Text(FormatService.formatDate(startDate), style: const TextStyle(fontSize: 13)),
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: InkWell(
-                            onTap: () async {
-                              final picked = await showDatePicker(
-                                context: context,
-                                initialDate: endDate ?? startDate.add(const Duration(days: 365)),
-                                firstDate: DateTime(2020),
-                                lastDate: DateTime(2040),
-                              );
-                              if (picked != null) {
-                                setDlgState(() => endDate = picked);
-                              }
-                            },
-                            child: InputDecorator(
-                              decoration: InputDecoration(
-                                labelText: 'End Date (Optional)',
-                                prefixIcon: const Icon(Icons.event, size: 18),
-                                suffixIcon: endDate != null
-                                    ? IconButton(
-                                        icon: const Icon(Icons.clear, size: 16),
-                                        onPressed: () => setDlgState(() => endDate = null),
-                                      )
-                                    : null,
-                                border: const OutlineInputBorder(),
-                                contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                              ),
-                              child: Text(
-                                endDate != null ? FormatService.formatDate(endDate!) : 'Indefinite',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  color: endDate != null ? Colors.black87 : Colors.grey.shade600,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
+                        );
+                        if (box.maxWidth < 320) {
+                          return Column(
+                            children: [
+                              startField,
+                              const SizedBox(height: 8),
+                              endField,
+                            ],
+                          );
+                        }
+                        return Row(
+                          children: [
+                            Expanded(child: startField),
+                            const SizedBox(width: 8),
+                            Expanded(child: endField),
+                          ],
+                        );
+                      },
                     ),
                     const SizedBox(height: 12),
 
@@ -1139,7 +1153,9 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Revoke Company Assignment'),
-        content: Text('Are you sure you want to revoke assignment to "$cname" from user "$uname"?'),
+        content: SingleChildScrollView(
+          child: Text('Are you sure you want to revoke assignment to "$cname" from user "$uname"?'),
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           ElevatedButton(

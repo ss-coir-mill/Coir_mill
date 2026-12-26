@@ -141,8 +141,10 @@ class _EmployeesTabState extends State<EmployeesTab> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Remove Employee'),
-        content: Text(
-          'Are you sure you want to remove "$empName"? This action cannot be undone.',
+        content: SingleChildScrollView(
+          child: Text(
+            'Are you sure you want to remove "$empName"? This action cannot be undone.',
+          ),
         ),
         actions: [
           TextButton(
@@ -231,9 +233,11 @@ class _EmployeesTabState extends State<EmployeesTab> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Verify All Employees'),
-        content: Text(
-          'Are you sure you want to verify and seal ${unverifiedIds.length} employee records? '
-          'Once sealed, they will be locked for lower-level users.',
+        content: SingleChildScrollView(
+          child: Text(
+            'Are you sure you want to verify and seal ${unverifiedIds.length} employee records? '
+            'Once sealed, they will be locked for lower-level users.',
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -885,7 +889,11 @@ class _EmployeesTabState extends State<EmployeesTab> {
           vertical: 5,
         ),
         elevation: 1,
-        color: isInactiveCard ? Colors.grey.shade50 : null,
+        color: isInactiveCard
+            ? (Theme.of(context).brightness == Brightness.dark
+                ? Colors.white.withValues(alpha: 0.04)
+                : Colors.grey.shade50)
+            : null,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(10),
         ),
@@ -1630,10 +1638,12 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
           context: context,
           builder: (ctx) => AlertDialog(
             title: const Text('Update Conversion Rate?'),
-            content: Text(
-              'Salary or Daily Working Hours changed while Conversion Rate is manually overridden '
-              '(${FormatService.currencySymbol}${_permissionRateCtrl.text}/hr).\n\n'
-              'Would you like to update it to the new Auto-Calculated rate (${FormatService.currencySymbol}${_autoCalculatedRate.toStringAsFixed(2)}/hr) or keep your manual override?',
+            content: SingleChildScrollView(
+              child: Text(
+                'Salary or Daily Working Hours changed while Conversion Rate is manually overridden '
+                '(${FormatService.currencySymbol}${_permissionRateCtrl.text}/hr).\n\n'
+                'Would you like to update it to the new Auto-Calculated rate (${FormatService.currencySymbol}${_autoCalculatedRate.toStringAsFixed(2)}/hr) or keep your manual override?',
+              ),
             ),
             actions: [
               TextButton(
@@ -1918,12 +1928,13 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                 else ...[
                   DropdownButtonFormField<String>(
                     value: selectedAccount,
+                    isExpanded: true,
                     decoration: const InputDecoration(
                       labelText: 'Payment Account',
                       border: OutlineInputBorder(),
                     ),
                     items: accountNames
-                        .map((a) => DropdownMenuItem(value: a, child: Text(a)))
+                        .map((a) => DropdownMenuItem(value: a, child: Text(a, overflow: TextOverflow.ellipsis)))
                         .toList(),
                     onChanged: (v) {
                       if (v != null) setDlgState(() => selectedAccount = v);
@@ -2045,10 +2056,12 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Delete Employee Advance?'),
-        content: Text(
-          'Delete Advance of ${FormatService.currencySymbol}${amount.toStringAsFixed(2)} dated $date?\n\n'
-          '• This advance entry will be removed from Employee Account Ledger.\n'
-          '• The linked Daily Ledger transaction will also be removed and payment account balance recalculated.',
+        content: SingleChildScrollView(
+          child: Text(
+            'Delete Advance of ${FormatService.currencySymbol}${amount.toStringAsFixed(2)} dated $date?\n\n'
+            '• This advance entry will be removed from Employee Account Ledger.\n'
+            '• The linked Daily Ledger transaction will also be removed and payment account balance recalculated.',
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -2101,11 +2114,13 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Delete $purpose Entry?'),
-        content: Text(
-          'Delete Account Ledger $purpose entry for Payroll #$pid dated $date?\n\n'
-          '• The payroll settlement and linked Daily Ledger transaction will be removed.\n'
-          '• Employee Advance balance & Payment Account balance will be recalculated.\n'
-          '• Payroll #$pid will return to Unpaid (blocked if Verified/Locked).',
+        content: SingleChildScrollView(
+          child: Text(
+            'Delete Account Ledger $purpose entry for Payroll #$pid dated $date?\n\n'
+            '• The payroll settlement and linked Daily Ledger transaction will be removed.\n'
+            '• Employee Advance balance & Payment Account balance will be recalculated.\n'
+            '• Payroll #$pid will return to Unpaid (blocked if Verified/Locked).',
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -2283,8 +2298,11 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                           cp.hasPermission('hr', 'update') ||
                           cp.hasPermission('hr', 'manage') ||
                           cp.hasPermission('hr.employees', 'edit'));
+                  final isDark = Theme.of(context).brightness == Brightness.dark;
                   return Material(
-                    color: _isActive ? Colors.green.shade50 : Colors.grey.shade100,
+                    color: _isActive
+                        ? (isDark ? Colors.green.withValues(alpha: 0.14) : Colors.green.shade50)
+                        : (isDark ? Colors.white.withValues(alpha: 0.05) : Colors.grey.shade100),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(10),
                       side: BorderSide(
@@ -2617,6 +2635,19 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     return s.split('T').first.split(' ').first;
   }
 
+  String _sortLedgerDateKey(dynamic raw) {
+    final s = _cleanLedgerDate(raw);
+    if (s.isEmpty) return '';
+    if (s.length >= 10 && RegExp(r'^\d{4}-\d{2}-\d{2}').hasMatch(s)) {
+      return s.substring(0, 10);
+    }
+    final dmy = RegExp(r'^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$').firstMatch(s);
+    if (dmy != null) {
+      return '${dmy.group(3)}-${dmy.group(2)!.padLeft(2, '0')}-${dmy.group(1)!.padLeft(2, '0')}';
+    }
+    return s;
+  }
+
   Widget _buildAdvanceTab() {
     // Account Ledger (only actual Advance disbursements & Payroll settlements — NOT payroll creation)
     final List<Map<String, dynamic>> advanceHistory = [];
@@ -2634,9 +2665,15 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       final date = _cleanLedgerDate(acc['date']);
       final accountName = (acc['payment_account'] ?? acc['payroll_payment_account'] ?? 'Company').toString();
       final itemRemarks = (acc['remarks'] ?? acc['txn_remarks'] ?? '').toString().trim();
+      final rawId = (acc['id'] as num?)?.toInt() ?? 0;
+      final sortId = rawId >= 0
+          ? rawId
+          : ((acc['source_record_id'] as num?)?.toInt() ?? rawId.abs());
+      final sortTs = (acc['created_at'] ?? acc['payment_txn_date'] ?? acc['date'] ?? '').toString().trim();
       advanceHistory.add({
         'date': date,
-        'sort_id': (acc['id'] as num?)?.toInt() ?? 0,
+        'sort_id': sortId,
+        'sort_ts': sortTs,
         'wage_id': (acc['id'] as num?)?.toInt(),
         'payroll_id': pid,
         'amount': amount,
@@ -2664,6 +2701,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       String date = '';
       String accountName = '';
       String? batchRemarks;
+      String sortTs = '';
       int sortId = 0;
 
       for (final r in rows) {
@@ -2671,6 +2709,8 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         final amt = (r['amount'] as num?)?.toDouble() ?? 0.0;
         final rid = (r['id'] as num?)?.toInt() ?? 0;
         if (rid > sortId) sortId = rid;
+        final tsCandidate = (r['created_at'] ?? r['payment_txn_date'] ?? r['date'] ?? '').toString().trim();
+        if (tsCandidate.compareTo(sortTs) > 0) sortTs = tsCandidate;
         batchRemarks = appendRemarkText(batchRemarks, r['remarks'] ?? r['payroll_remarks']);
         if (desc == 'Payment') {
           payAmt += amt;
@@ -2715,15 +2755,23 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         purpose = 'Advance Deduction';
       }
 
+      final double totalAmt = payAmt + advDedAmt;
+      final double finalAmt = (totalAmt - advDedAmt).clamp(0.0, double.infinity);
+
       advanceHistory.add({
         'date': date,
         'sort_id': sortId,
+        'sort_ts': sortTs,
         'payroll_id': entry.key,
         'can_delete_settlement': true,
         'description': purpose,
         'remarks': batchRemarks ?? '',
         'advance_delta': -advDedAmt,
         'balance': 0.0,
+        'payment_account': accountName,
+        'total_amount': totalAmt,
+        'advance_amount': advDedAmt,
+        'final_amount': finalAmt,
         'sub_rows': subRows,
       });
     }
@@ -2744,10 +2792,12 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         (_advanceLedgerPeriod?['opening_direction_label'] ?? (periodOpeningSigned >= 0 ? 'Dr (Recoverable)' : 'Cr (Owed)'))
             .toString();
 
-    // Sort by date ascending (then record id) to calculate running Advance balance
+    // Sort by date ascending (then timestamp / record id) to calculate running Advance balance
     advanceHistory.sort((a, b) {
-      final dc = (a['date'] as String).compareTo(b['date'] as String);
+      final dc = _sortLedgerDateKey(a['date']).compareTo(_sortLedgerDateKey(b['date']));
       if (dc != 0) return dc;
+      final tc = (a['sort_ts']?.toString() ?? '').compareTo(b['sort_ts']?.toString() ?? '');
+      if (tc != 0) return tc;
       return ((a['sort_id'] as int?) ?? 0).compareTo((b['sort_id'] as int?) ?? 0);
     });
 
@@ -2891,10 +2941,10 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                     children: [
                       Icon(Icons.lock_outline, color: Colors.amber.shade800, size: 20),
                       const SizedBox(width: 10),
-                      const Expanded(
+                      Expanded(
                         child: Text(
                           'You do not have permission to disburse employee advances.',
-                          style: TextStyle(fontSize: 13, color: Colors.black87),
+                          style: TextStyle(fontSize: 13, color: Theme.of(context).brightness == Brightness.dark ? Colors.amber.shade100 : Colors.black87),
                         ),
                       ),
                     ],
@@ -3236,6 +3286,111 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                                 ],
                               ),
                               const Divider(),
+                              if (purpose == 'Payment & Advance' &&
+                                  item['total_amount'] != null &&
+                                  item['advance_amount'] != null)
+                                Builder(
+                                  builder: (context) {
+                                    final sym = FormatService.currencySymbol;
+                                    final payAcc = (item['payment_account']?.toString().trim().isNotEmpty ?? false)
+                                        ? item['payment_account'].toString().trim()
+                                        : (subRows.isNotEmpty ? (subRows.first['account']?.toString() ?? 'Cash') : 'Cash');
+                                    final totalAmt = (item['total_amount'] as num).toDouble();
+                                    final advAmt = (item['advance_amount'] as num).toDouble();
+                                    final netAmt = ((item['final_amount'] as num?)?.toDouble() ?? (totalAmt - advAmt))
+                                        .clamp(0.0, double.infinity);
+                                    return Row(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Expanded(
+                                          flex: 2,
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                payAcc,
+                                                style: const TextStyle(fontWeight: FontWeight.w600),
+                                              ),
+                                              Text(
+                                                'Payment Account',
+                                                style: TextStyle(fontSize: 10, color: Colors.grey.shade600),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        const Padding(
+                                          padding: EdgeInsets.symmetric(horizontal: 4),
+                                          child: Text('|', style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold)),
+                                        ),
+                                        Expanded(
+                                          flex: 2,
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                counterparty.toString(),
+                                                style: TextStyle(
+                                                  color: Theme.of(context).colorScheme.onSurface,
+                                                  fontWeight: FontWeight.w500,
+                                                ),
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                              Text(
+                                                'Employee Name',
+                                                style: TextStyle(fontSize: 10, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        const Padding(
+                                          padding: EdgeInsets.symmetric(horizontal: 4),
+                                          child: Text('|', style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold)),
+                                        ),
+                                        Expanded(
+                                          flex: 4,
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.end,
+                                            children: [
+                                              Text.rich(
+                                                TextSpan(
+                                                  children: [
+                                                    TextSpan(
+                                                      text: '$sym${totalAmt.toStringAsFixed(2)}',
+                                                      style: TextStyle(fontWeight: FontWeight.w600, color: Theme.of(context).colorScheme.onSurface),
+                                                    ),
+                                                    const TextSpan(
+                                                      text: ' - ',
+                                                      style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold),
+                                                    ),
+                                                    TextSpan(
+                                                      text: '$sym${advAmt.toStringAsFixed(2)}',
+                                                      style: TextStyle(fontWeight: FontWeight.w600, color: Colors.orange.shade800),
+                                                    ),
+                                                    const TextSpan(
+                                                      text: ' = ',
+                                                      style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold),
+                                                    ),
+                                                    TextSpan(
+                                                      text: '$sym${netAmt.toStringAsFixed(2)}',
+                                                      style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green),
+                                                    ),
+                                                  ],
+                                                ),
+                                                textAlign: TextAlign.right,
+                                              ),
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                'Total Amount - Advance = Amount',
+                                                style: TextStyle(fontSize: 10, color: Colors.grey.shade600),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    );
+                                  },
+                                )
+                              else
                               for (int rIdx = 0; rIdx < subRows.length; rIdx++) ...[
                                 if (rIdx > 0) const SizedBox(height: 6),
                                 Row(
@@ -3250,7 +3405,8 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                                     Expanded(
                                       child: Text(
                                         counterparty.toString(),
-                                        style: const TextStyle(color: Colors.black87),
+                                        style: TextStyle(color: Theme.of(context).colorScheme.onSurface),
+                                        overflow: TextOverflow.ellipsis,
                                       ),
                                     ),
                                     const Text(' | ', style: TextStyle(color: Colors.grey)),
@@ -3356,8 +3512,10 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Remove Employee'),
-        content: const Text(
-          'Are you sure you want to remove this employee? This action cannot be undone.',
+        content: const SingleChildScrollView(
+          child: Text(
+            'Are you sure you want to remove this employee? This action cannot be undone.',
+          ),
         ),
         actions: [
           TextButton(
@@ -3443,7 +3601,8 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Reject Employee Record'),
-        content: Column(
+        content: SingleChildScrollView(
+          child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -3458,6 +3617,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
               maxLines: 2,
             ),
           ],
+        ),
         ),
         actions: [
           TextButton(
@@ -4036,8 +4196,8 @@ class _EmployeePayrollDetailScreenState
                       ),
                       childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
                       children: [
-                        _summaryRow('Attendance Salary (Before Permission)', preDeductionAttendanceSalary, Colors.black87),
-                        _summaryRow('Job Work Salary', jobworkSalary, Colors.black87),
+                        _summaryRow('Attendance Salary (Before Permission)', preDeductionAttendanceSalary, Theme.of(context).colorScheme.onSurface),
+                        _summaryRow('Job Work Salary', jobworkSalary, Theme.of(context).colorScheme.onSurface),
                         const Divider(height: 12),
                         _summaryRow('Gross Salary', preDeductionGrossSalary, Colors.blue.shade800, isBold: true),
                       ],

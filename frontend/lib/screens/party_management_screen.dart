@@ -432,7 +432,9 @@ class _OtherPartiesTabState extends State<OtherPartiesTab> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Delete Other Party?'),
-        content: Text('Delete "${party['name']}"? Parties with existing ledger transactions cannot be deleted.'),
+        content: SingleChildScrollView(
+          child: Text('Delete "${party['name']}"? Parties with existing ledger transactions cannot be deleted.'),
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(
@@ -491,8 +493,11 @@ class _OtherPartiesTabState extends State<OtherPartiesTab> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(party['name']?.toString() ?? 'Other Party'),
-        content: SizedBox(
-          width: 480,
+        content: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 480,
+            maxHeight: MediaQuery.sizeOf(context).height * 0.72,
+          ),
           child: SingleChildScrollView(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,

@@ -189,7 +189,8 @@ class _ProductScreenState extends State<ProductScreen> {
                   title: Text(isEditSub ? 'Edit Sub-Type ($typeName)' : 'Add Sub-Type ($typeName)'),
                   content: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 380),
-                    child: Column(
+                    child: SingleChildScrollView(
+                      child: Column(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -208,6 +209,7 @@ class _ProductScreenState extends State<ProductScreen> {
                           ),
                         ),
                       ],
+                    ),
                     ),
                   ),
                   actions: [
@@ -271,10 +273,14 @@ class _ProductScreenState extends State<ProductScreen> {
               ],
             ),
             content: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
-              child: SizedBox(
-                width: double.maxFinite,
-                child: loading
+              constraints: BoxConstraints(
+                maxWidth: 420,
+                maxHeight: MediaQuery.sizeOf(context).height * 0.72,
+              ),
+              child: SingleChildScrollView(
+                child: SizedBox(
+                  width: double.maxFinite,
+                  child: loading
                     ? const Center(child: Padding(padding: EdgeInsets.all(20), child: CircularProgressIndicator()))
                     : Column(
                         mainAxisSize: MainAxisSize.min,
@@ -337,6 +343,7 @@ class _ProductScreenState extends State<ProductScreen> {
                         ],
                       ),
               ),
+            ),
             ),
             actions: [
               TextButton(
@@ -781,8 +788,10 @@ class _ProductScreenState extends State<ProductScreen> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text("Delete Product"),
-        content: const Text(
-          "Are you sure? This will remove the configuration. Existing production records will remain but may cause issues if the product is missing.",
+        content: const SingleChildScrollView(
+          child: Text(
+            "Are you sure? This will remove the configuration. Existing production records will remain but may cause issues if the product is missing.",
+          ),
         ),
         actions: [
           TextButton(

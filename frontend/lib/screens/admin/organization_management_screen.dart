@@ -147,8 +147,8 @@ class OrganizationManagementScreen extends StatefulWidget {
             ],
           ),
           content: SingleChildScrollView(
-            child: SizedBox(
-              width: 500,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 500),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -270,30 +270,41 @@ class OrganizationManagementScreen extends StatefulWidget {
                   ),
                   const SizedBox(height: 12),
 
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: phoneCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'Phone',
-                            prefixIcon: Icon(Icons.phone_outlined),
-                            border: OutlineInputBorder(),
-                          ),
+                  LayoutBuilder(
+                    builder: (ctx, box) {
+                      final phoneField = TextField(
+                        controller: phoneCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Phone',
+                          prefixIcon: Icon(Icons.phone_outlined),
+                          border: OutlineInputBorder(),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextField(
-                          controller: emailCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'Email',
-                            prefixIcon: Icon(Icons.email_outlined),
-                            border: OutlineInputBorder(),
-                          ),
+                      );
+                      final emailField = TextField(
+                        controller: emailCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Email',
+                          prefixIcon: Icon(Icons.email_outlined),
+                          border: OutlineInputBorder(),
                         ),
-                      ),
-                    ],
+                      );
+                      if (box.maxWidth < 340) {
+                        return Column(
+                          children: [
+                            phoneField,
+                            const SizedBox(height: 12),
+                            emailField,
+                          ],
+                        );
+                      }
+                      return Row(
+                        children: [
+                          Expanded(child: phoneField),
+                          const SizedBox(width: 8),
+                          Expanded(child: emailField),
+                        ],
+                      );
+                    },
                   ),
                   const SizedBox(height: 12),
 
@@ -531,13 +542,15 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
           children: [
             Icon(Icons.warning_amber_rounded, color: Colors.red),
             SizedBox(width: 8),
-            Text('Delete Organisation?'),
+            Expanded(child: Text('Delete Organisation?')),
           ],
         ),
-        content: Text(
-          'Are you sure you want to delete "$orgName"?\n\n'
-          'This will permanently delete this organisation, all associated companies, and all related records (employees, transactions, invoices, inventory, and history).\n\n'
-          'This action cannot be undone.',
+        content: SingleChildScrollView(
+          child: Text(
+            'Are you sure you want to delete "$orgName"?\n\n'
+            'This will permanently delete this organisation, all associated companies, and all related records (employees, transactions, invoices, inventory, and history).\n\n'
+            'This action cannot be undone.',
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),

@@ -353,10 +353,11 @@ class _ExpiryNotificationTile extends StatelessWidget {
         ? expDateStr
         : FormatService.formatDate(expDateStr);
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
       margin: const EdgeInsets.only(bottom: 6),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: isDark ? Theme.of(context).colorScheme.surface : Colors.white,
         borderRadius: BorderRadius.circular(8),
         border: Border.all(color: meta.color.withValues(alpha: 0.25)),
       ),
@@ -477,10 +478,14 @@ class _ExpiryNotificationsDialogState extends State<_ExpiryNotificationsDialog> 
           ),
         ],
       ),
-      content: SizedBox(
-        width: 560,
-        height: 440,
-        child: Column(
+      content: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: 560,
+          maxHeight: MediaQuery.sizeOf(context).height * 0.72,
+        ),
+        child: SizedBox(
+          width: double.maxFinite,
+          child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             SingleChildScrollView(
@@ -560,6 +565,7 @@ class _ExpiryNotificationsDialogState extends State<_ExpiryNotificationsDialog> 
                     ),
             ),
           ],
+        ),
         ),
       ),
       actions: [

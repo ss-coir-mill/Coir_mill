@@ -218,9 +218,11 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Delete Payment Account'),
-        content: Text(
-          'Are you sure you want to delete "${item['name']}"?\n\n'
-          'Existing transactions, invoices, payrolls, and ledger history for this account will NOT be deleted.',
+        content: SingleChildScrollView(
+          child: Text(
+            'Are you sure you want to delete "${item['name']}"?\n\n'
+            'Existing transactions, invoices, payrolls, and ledger history for this account will NOT be deleted.',
+          ),
         ),
         actions: [
           TextButton(
@@ -891,7 +893,8 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
             DropdownButtonFormField<String>(
               key: const Key('pa_type_dropdown'),
               initialValue: _accType,
-              items: _availableTypes.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+              isExpanded: true,
+              items: _availableTypes.map((e) => DropdownMenuItem(value: e, child: Text(e, overflow: TextOverflow.ellipsis))).toList(),
               onChanged: (val) => setState(() {
                 _accType = val ?? _accType;
                 _dialogError = null;
