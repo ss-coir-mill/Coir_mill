@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../providers/company_provider.dart';
 import '../../services/api_service.dart';
 import '../../widgets/custom_scaffold.dart';
+import '../../widgets/form_validation_helper.dart';
 
 class RoleManagementScreen extends StatefulWidget {
   const RoleManagementScreen({Key? key}) : super(key: key);
@@ -70,8 +71,9 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
         ? (_organisations.first['id'] is int ? _organisations.first['id'] as int : int.tryParse(_organisations.first['id'].toString()))
         : cp.currentOrgId;
     bool isActive = true;
+    final coordinator = FormValidationCoordinator();
 
-    showDialog(
+    showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
@@ -102,130 +104,143 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
             content: SizedBox(
               width: dialogWidth,
               child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    TextField(
-                      controller: nameCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Role Name *',
-                        hintText: 'e.g. Sales Manager, Quality Auditor',
-                        prefixIcon: Icon(Icons.badge_outlined),
-                        border: OutlineInputBorder(),
-                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    // Scope Selection Dropdown (includes System, Organisation, and Company)
-                    DropdownButtonFormField<String>(
-                      value: selectedScope,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Scope *',
-                        prefixIcon: Icon(Icons.layers_outlined, color: Colors.teal),
-                        border: OutlineInputBorder(),
-                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                      ),
-                      items: [
-                        if (isSuperAdmin)
-                          const DropdownMenuItem(
-                            value: 'system',
-                            child: Text('System Level (Global / Platform-wide)', overflow: TextOverflow.ellipsis),
-                          ),
-                        if (hasOrgManage)
-                          const DropdownMenuItem(
-                            value: 'organisation',
-                            child: Text('Organisation Level (All companies in Org)', overflow: TextOverflow.ellipsis),
-                          ),
-                        const DropdownMenuItem(
-                          value: 'company',
-                          child: Text('Company Level (Company-specific)', overflow: TextOverflow.ellipsis),
+                child: Form(
+                  key: coordinator.formKey,
+                  autovalidateMode: coordinator.autovalidateMode,
+                  onChanged: coordinator.onFormChanged,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const AppRequiredLegend(),
+                      const SizedBox(height: 8),
+                      ValidationSummaryBanner(coordinator: coordinator),
+                      TextFormField(
+                        controller: nameCtrl,
+                        decoration: appInputDecoration(
+                          label: 'Role Name',
+                          required: true,
+                          hintText: 'e.g. Sales Manager, Quality Auditor',
+                          prefixIcon: const Icon(Icons.badge_outlined),
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                         ),
-                        const DropdownMenuItem(
-                          value: 'read_only',
-                          child: Text('Read Only (View-only access)', overflow: TextOverflow.ellipsis),
+                        validator: (v) => (v == null || v.trim().isEmpty) ? 'Role Name is required.' : null,
+                      ),
+                      const SizedBox(height: 12),
+                      // Scope Selection Dropdown (includes System, Organisation, and Company)
+                      DropdownButtonFormField<String>(
+                        value: selectedScope,
+                        isExpanded: true,
+                        decoration: appInputDecoration(
+                          label: 'Scope',
+                          required: true,
+                          prefixIcon: const Icon(Icons.layers_outlined, color: Colors.teal),
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                         ),
-                      ],
-                      onChanged: (val) {
-                        if (val != null) {
-                          setDialogState(() {
-                            selectedScope = val;
-                            if (val != 'system' && selectedOrgId == null && _organisations.isNotEmpty) {
-                              selectedOrgId = _organisations.first['id'] is int
-                                  ? _organisations.first['id'] as int
-                                  : int.tryParse(_organisations.first['id'].toString());
-                            }
-                          });
-                        }
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                    if (hasOrgManage && selectedScope != 'system') ...[
-                      if (_organisations.isEmpty)
-                        Container(
-                          padding: const EdgeInsets.all(10),
-                          margin: const EdgeInsets.only(bottom: 12),
-                          decoration: BoxDecoration(
-                            color: Colors.amber.shade50,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: Colors.amber.shade300),
+                        items: [
+                          if (isSuperAdmin)
+                            const DropdownMenuItem(
+                              value: 'system',
+                              child: Text('System Level (Global / Platform-wide)', overflow: TextOverflow.ellipsis),
+                            ),
+                          if (hasOrgManage)
+                            const DropdownMenuItem(
+                              value: 'organisation',
+                              child: Text('Organisation Level (All companies in Org)', overflow: TextOverflow.ellipsis),
+                            ),
+                          const DropdownMenuItem(
+                            value: 'company',
+                            child: Text('Company Level (Company-specific)', overflow: TextOverflow.ellipsis),
                           ),
-                          child: const Row(
-                            children: [
-                              Icon(Icons.warning_amber_rounded, color: Colors.orange, size: 20),
-                              SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  'No organizations found. Please select System Level scope or create an Organization first.',
-                                  style: TextStyle(fontSize: 12, color: Colors.black87),
+                          const DropdownMenuItem(
+                            value: 'read_only',
+                            child: Text('Read Only (View-only access)', overflow: TextOverflow.ellipsis),
+                          ),
+                        ],
+                        validator: (v) => AppValidators.requiredDropdown(v, 'Scope'),
+                        onChanged: (val) {
+                          if (val != null) {
+                            setDialogState(() {
+                              selectedScope = val;
+                              if (val != 'system' && selectedOrgId == null && _organisations.isNotEmpty) {
+                                selectedOrgId = _organisations.first['id'] is int
+                                    ? _organisations.first['id'] as int
+                                    : int.tryParse(_organisations.first['id'].toString());
+                              }
+                            });
+                            coordinator.onFormChanged();
+                          }
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      if (hasOrgManage && selectedScope != 'system') ...[
+                        if (_organisations.isEmpty)
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            margin: const EdgeInsets.only(bottom: 12),
+                            decoration: BoxDecoration(
+                              color: Colors.amber.shade50,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: Colors.amber.shade300),
+                            ),
+                            child: const Row(
+                              children: [
+                                Icon(Icons.warning_amber_rounded, color: Colors.orange, size: 20),
+                                SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'No organizations found. Please select System Level scope or create an Organization first.',
+                                    style: TextStyle(fontSize: 12, color: Colors.black87),
+                                  ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
+                          )
+                        else ...[
+                          DropdownButtonFormField<int>(
+                            value: _organisations.any((o) => (o['id'] is int ? o['id'] : int.tryParse(o['id'].toString())) == selectedOrgId)
+                                ? selectedOrgId
+                                : (_organisations.first['id'] is int
+                                    ? _organisations.first['id'] as int
+                                    : int.tryParse(_organisations.first['id'].toString())),
+                            isExpanded: true,
+                            decoration: appInputDecoration(
+                              label: 'Organization',
+                              required: true,
+                              prefixIcon: const Icon(Icons.corporate_fare, color: Colors.teal),
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                            ),
+                            items: _organisations.map((org) {
+                              final id = org['id'] is int ? org['id'] as int : int.parse(org['id'].toString());
+                              return DropdownMenuItem<int>(
+                                value: id,
+                                child: Text(
+                                  org['name']?.toString() ?? 'Org #$id',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              );
+                            }).toList(),
+                            validator: (v) => AppValidators.requiredDropdown(v, 'Organization'),
+                            onChanged: (val) {
+                              if (val != null) {
+                                setDialogState(() => selectedOrgId = val);
+                                coordinator.onFormChanged();
+                              }
+                            },
                           ),
-                        )
-                      else ...[
-                        DropdownButtonFormField<int>(
-                          value: _organisations.any((o) => (o['id'] is int ? o['id'] : int.tryParse(o['id'].toString())) == selectedOrgId)
-                              ? selectedOrgId
-                              : (_organisations.first['id'] is int
-                                  ? _organisations.first['id'] as int
-                                  : int.tryParse(_organisations.first['id'].toString())),
-                          isExpanded: true,
-                          decoration: const InputDecoration(
-                            labelText: 'Organization *',
-                            prefixIcon: Icon(Icons.corporate_fare, color: Colors.teal),
-                            border: OutlineInputBorder(),
-                            contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                          ),
-                          items: _organisations.map((org) {
-                            final id = org['id'] is int ? org['id'] as int : int.parse(org['id'].toString());
-                            return DropdownMenuItem<int>(
-                              value: id,
-                              child: Text(
-                                org['name']?.toString() ?? 'Org #$id',
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            );
-                          }).toList(),
-                          onChanged: (val) {
-                            if (val != null) {
-                              setDialogState(() => selectedOrgId = val);
-                            }
-                          },
-                        ),
-                        const SizedBox(height: 12),
+                          const SizedBox(height: 12),
+                        ],
                       ],
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Is Active', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                        subtitle: const Text('Enable or disable this role for assignments', style: TextStyle(fontSize: 12)),
+                        value: isActive,
+                        activeColor: Colors.teal,
+                        onChanged: (val) => setDialogState(() => isActive = val),
+                      ),
                     ],
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Is Active', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                      subtitle: const Text('Enable or disable this role for assignments', style: TextStyle(fontSize: 12)),
-                      value: isActive,
-                      activeColor: Colors.teal,
-                      onChanged: (val) => setDialogState(() => isActive = val),
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ),
@@ -233,13 +248,11 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
               TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
               ElevatedButton(
                 onPressed: () async {
-                  final name = nameCtrl.text.trim();
-                  if (name.isEmpty) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Role Name is required.')),
-                    );
+                  if (!await coordinator.validateAndFocus()) {
+                    setDialogState(() {});
                     return;
                   }
+                  final name = nameCtrl.text.trim();
                   if (selectedScope != 'system') {
                     if (_organisations.isEmpty) {
                       ScaffoldMessenger.of(context).showSnackBar(
@@ -298,7 +311,10 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
           );
         },
       ),
-    );
+    ).whenComplete(() {
+      coordinator.dispose();
+      nameCtrl.dispose();
+    });
   }
 
   void _showEditRoleDialog(Map<String, dynamic> role) async {
@@ -321,9 +337,13 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
 
     bool isActive = (role['is_active'] != false && role['isactive'] != false);
 
-    if (!mounted) return;
+    if (!mounted) {
+      nameCtrl.dispose();
+      return;
+    }
+    final coordinator = FormValidationCoordinator();
 
-    showDialog(
+    showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
@@ -344,61 +364,73 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
             content: SizedBox(
               width: dialogWidth,
               child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (hasOrgManage && _organisations.isNotEmpty && role['scope'] != 'system') ...[
-                      DropdownButtonFormField<int>(
-                        value: _organisations.any((o) => (o['id'] is int ? o['id'] : int.tryParse(o['id'].toString())) == selectedOrgId)
-                            ? selectedOrgId
-                            : (_organisations.first['id'] is int
-                                ? _organisations.first['id'] as int
-                                : int.tryParse(_organisations.first['id'].toString())),
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Organization *',
-                          prefixIcon: Icon(Icons.corporate_fare, color: Colors.teal),
-                          border: OutlineInputBorder(),
-                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                child: Form(
+                  key: coordinator.formKey,
+                  autovalidateMode: coordinator.autovalidateMode,
+                  onChanged: coordinator.onFormChanged,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const AppRequiredLegend(),
+                      const SizedBox(height: 8),
+                      ValidationSummaryBanner(coordinator: coordinator),
+                      if (hasOrgManage && _organisations.isNotEmpty && role['scope'] != 'system') ...[
+                        DropdownButtonFormField<int>(
+                          value: _organisations.any((o) => (o['id'] is int ? o['id'] : int.tryParse(o['id'].toString())) == selectedOrgId)
+                              ? selectedOrgId
+                              : (_organisations.first['id'] is int
+                                  ? _organisations.first['id'] as int
+                                  : int.tryParse(_organisations.first['id'].toString())),
+                          isExpanded: true,
+                          decoration: appInputDecoration(
+                            label: 'Organization',
+                            required: true,
+                            prefixIcon: const Icon(Icons.corporate_fare, color: Colors.teal),
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                          ),
+                          items: _organisations.map((org) {
+                            final id = org['id'] is int ? org['id'] as int : int.parse(org['id'].toString());
+                            return DropdownMenuItem<int>(
+                              value: id,
+                              child: Text(
+                                org['name']?.toString() ?? 'Org #$id',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            );
+                          }).toList(),
+                          validator: (v) => AppValidators.requiredDropdown(v, 'Organization'),
+                          onChanged: (val) {
+                            if (val != null) {
+                              setDialogState(() => selectedOrgId = val);
+                              coordinator.onFormChanged();
+                            }
+                          },
                         ),
-                        items: _organisations.map((org) {
-                          final id = org['id'] is int ? org['id'] as int : int.parse(org['id'].toString());
-                          return DropdownMenuItem<int>(
-                            value: id,
-                            child: Text(
-                              org['name']?.toString() ?? 'Org #$id',
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          );
-                        }).toList(),
-                        onChanged: (val) {
-                          if (val != null) {
-                            setDialogState(() => selectedOrgId = val);
-                          }
-                        },
+                        const SizedBox(height: 12),
+                      ],
+                      TextFormField(
+                        controller: nameCtrl,
+                        decoration: appInputDecoration(
+                          label: 'Role Name',
+                          required: true,
+                          hintText: 'Enter role name',
+                          prefixIcon: const Icon(Icons.badge_outlined),
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                        ),
+                        validator: (v) => (v == null || v.trim().isEmpty) ? 'Role Name is required.' : null,
                       ),
                       const SizedBox(height: 12),
-                    ],
-                    TextField(
-                      controller: nameCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Role Name *',
-                        prefixIcon: Icon(Icons.badge_outlined),
-                        border: OutlineInputBorder(),
-                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Is Active', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                        subtitle: const Text('Enable or disable this role for assignments', style: TextStyle(fontSize: 12)),
+                        value: isActive,
+                        activeColor: Colors.teal,
+                        onChanged: (val) => setDialogState(() => isActive = val),
                       ),
-                    ),
-                    const SizedBox(height: 12),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Is Active', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                      subtitle: const Text('Enable or disable this role for assignments', style: TextStyle(fontSize: 12)),
-                      value: isActive,
-                      activeColor: Colors.teal,
-                      onChanged: (val) => setDialogState(() => isActive = val),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -406,14 +438,12 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
               TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
               ElevatedButton(
                 onPressed: () async {
-                  final name = nameCtrl.text.trim();
-                  if (name.isEmpty) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Role Name is required.')),
-                    );
+                  if (!await coordinator.validateAndFocus()) {
+                    setDialogState(() {});
                     return;
                   }
-                  if (selectedOrgId == null) {
+                  final name = nameCtrl.text.trim();
+                  if (selectedOrgId == null && role['scope'] != 'system') {
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(content: Text('Please select an organization.')),
                     );

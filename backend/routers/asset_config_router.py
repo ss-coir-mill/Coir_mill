@@ -15,12 +15,13 @@ Provides REST API endpoints for:
 
 import json
 import logging
+import re
 from typing import List, Optional, Any, Dict
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Header, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
-from sqlalchemy import or_, and_
+from sqlalchemy import or_, and_, func
 
 import database
 import auth
@@ -51,11 +52,79 @@ DEFAULT_CORE_FIELDS = [
     {"field_name": "Physical Location / Shed", "field_code": "location", "field_type": "text", "is_required": False, "description": "Plant location, department, shed or yard location"},
     {"field_name": "Lifecycle Status", "field_code": "status", "field_type": "dropdown", "is_required": True, "description": "Current operating condition (Active, Maintenance, Breakdown, etc.)"},
     {"field_name": "Purchase / Acquisition Date", "field_code": "purchase_date", "field_type": "date", "is_required": False, "description": "Date when the asset was acquired or capitalized"},
-    {"field_name": "Purchase Cost", "field_code": "purchase_cost", "field_type": "currency", "unit": "₹", "is_required": False, "description": "Original acquisition or invoice purchase cost"},
-    {"field_name": "Salvage / Residual Value", "field_code": "salvage_value", "field_type": "currency", "unit": "₹", "is_required": False, "description": "Estimated residual or scrap recovery value"},
+    {"field_name": "Asset Purchase Cost", "field_code": "purchase_cost", "field_type": "currency", "unit": "₹", "is_required": False, "description": "Original acquisition price used for Asset Valuation & TCO (NOT maintenance expense)"},
+    {"field_name": "Salvage / Residual Value", "field_code": "salvage_value", "field_type": "currency", "unit": "₹", "is_required": False, "description": "Estimated residual or scrap recovery value at end of asset life"},
     {"field_name": "Assigned Custodian", "field_code": "assigned_to_id", "field_type": "employee_lookup", "is_required": False, "description": "Employee or technician assigned as custodian"},
     {"field_name": "Notes / Remarks", "field_code": "notes", "field_type": "textarea", "is_required": False, "description": "General remarks, technical notes, or operational comments"},
 ]
+
+
+def _validate_unified_category_items(payload: "UnifiedCategoryCreate") -> None:
+    """Validate that a unified category payload has no duplicate field names/codes or document rules."""
+    seen_all_codes: set[str] = set()
+    if payload.core_fields:
+        for cf in payload.core_fields:
+            cf_name = (cf.get("field_name") or cf.get("field_code") or "").strip()
+            cf_code = (cf.get("field_code") or re.sub(r"[^A-Za-z0-9]+", "_", cf_name)).strip("_").lower()
+            if cf_code:
+                seen_all_codes.add(cf_code)
+
+    seen_asset_names: set[str] = set()
+    for f in payload.fields:
+        f_name = (f.field_name or "").strip()
+        if not f_name:
+            continue
+        f_code = (f.field_code.strip().lower() if f.field_code and f.field_code.strip()
+                  else re.sub(r"[^A-Za-z0-9]+", "_", f_name).strip("_").lower())
+        if f_name.lower() in seen_asset_names:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Duplicate asset field '{f_name}'. Each field name in a category must be unique.",
+            )
+        if f_code in seen_all_codes:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Duplicate field '{f_name}' ({f_code}). This field already exists in the category.",
+            )
+        seen_asset_names.add(f_name.lower())
+        seen_all_codes.add(f_code)
+
+    if payload.is_maintenance_enabled:
+        seen_maint_names: set[str] = set()
+        for mf in payload.maintenance_fields:
+            mf_name = (mf.field_name or "").strip()
+            if not mf_name:
+                continue
+            mf_code = (mf.field_code.strip().lower() if mf.field_code and mf.field_code.strip()
+                       else re.sub(r"[^A-Za-z0-9]+", "_", mf_name).strip("_").lower())
+            if mf_name.lower() in seen_maint_names:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Duplicate maintenance field '{mf_name}'. Each maintenance field must be unique.",
+                )
+            if mf_code in seen_all_codes:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Duplicate field key '{mf_code}' for '{mf_name}'. Please rename or remove the duplicate.",
+                )
+            seen_maint_names.add(mf_name.lower())
+            seen_all_codes.add(mf_code)
+
+    seen_doc_codes: set[str] = set()
+    seen_doc_names: set[str] = set()
+    for dr in payload.document_requirements:
+        d_name = (dr.document_name or "").strip()
+        if not d_name:
+            continue
+        d_code = (dr.document_code.strip().lower() if dr.document_code and dr.document_code.strip()
+                  else re.sub(r"[^A-Za-z0-9]+", "_", d_name).strip("_").lower())
+        if d_name.lower() in seen_doc_names or d_code in seen_doc_codes:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Duplicate document requirement '{d_name}'. Each document requirement must be unique.",
+            )
+        seen_doc_names.add(d_name.lower())
+        seen_doc_codes.add(d_code)
 
 
 def _extract_is_expiry_date(validation_rules: Optional[str]) -> bool:
@@ -1029,24 +1098,26 @@ def create_unified_asset_category(
     if not clean_name:
         raise HTTPException(status_code=400, detail="Category name cannot be empty.")
 
-    import re
     if payload.code and payload.code.strip():
         clean_code = payload.code.strip().upper()
     else:
         clean_code = re.sub(r'[^A-Za-z0-9]+', '_', clean_name).strip('_').upper()
 
+    _validate_unified_category_items(payload)
+
     existing = db.query(AssetType).filter(
         AssetType.scope == "organization",
         AssetType.organization_id == org_id,
+        AssetType.is_active == True,
         or_(
-            AssetType.code == clean_code,
-            AssetType.name == clean_name
+            func.lower(AssetType.code) == clean_code.lower(),
+            func.lower(AssetType.name) == clean_name.lower()
         )
     ).first()
     if existing:
         raise HTTPException(
             status_code=400,
-            detail=f"An asset category with name '{clean_name}' or code '{clean_code}' already exists in this organization."
+            detail=f"An asset category named '{existing.name}' ({existing.code}) already exists."
         )
 
     try:
@@ -1392,9 +1463,18 @@ def create_asset_type(
         target_company_id = company_id
         target_org_id = org_id
 
-    # Check duplicate code in target scope
+    # Check duplicate name among active categories, or duplicate code across all records in scope (to satisfy unique constraint)
+    clean_name = payload.name.strip()
     clean_code = payload.code.strip().upper()
-    existing_q = db.query(AssetType).filter(AssetType.code == clean_code)
+    existing_q = db.query(AssetType).filter(
+        or_(
+            func.lower(AssetType.code) == clean_code.lower(),
+            and_(
+                AssetType.is_active == True,
+                func.lower(AssetType.name) == clean_name.lower(),
+            ),
+        )
+    )
     if target_scope == "organization":
         existing = existing_q.filter(
             AssetType.scope == "organization",
@@ -1407,7 +1487,10 @@ def create_asset_type(
         ).first()
 
     if existing:
-        raise HTTPException(status_code=400, detail=f"Asset category with code '{clean_code}' already exists in this {target_scope}.")
+        raise HTTPException(
+            status_code=400,
+            detail=f"Asset category '{existing.name}' ({existing.code}) already exists in this {target_scope}."
+        )
 
     new_type = AssetType(
         organization_id=target_org_id,
@@ -1458,6 +1541,21 @@ def update_asset_type(
         raise HTTPException(status_code=403, detail="Cannot modify category belonging to another company.")
 
     update_dict = payload.dict(exclude_unset=True)
+    if "name" in update_dict and update_dict["name"]:
+        cand_name = update_dict["name"].strip()
+        dup_name = db.query(AssetType).filter(
+            AssetType.id != type_id,
+            AssetType.is_active == True,
+            AssetType.scope == target.scope,
+            func.lower(AssetType.name) == cand_name.lower(),
+        )
+        if target.scope == "organization":
+            dup_name = dup_name.filter(AssetType.organization_id == target.organization_id)
+        else:
+            dup_name = dup_name.filter(AssetType.company_id == target.company_id)
+        if dup_name.first():
+            raise HTTPException(status_code=400, detail=f"An active asset category named '{cand_name}' already exists.")
+        update_dict["name"] = cand_name
     for k, v in update_dict.items():
         setattr(target, k, v)
     target.updated_at = datetime.utcnow()
@@ -1790,17 +1888,20 @@ def create_field(
         target_scope = "company"
         target_company_id = company_id
 
+    clean_name = payload.field_name.strip()
     clean_code = payload.field_code.strip().lower()
     existing = db.query(AssetFieldDefinition).filter(
         AssetFieldDefinition.asset_type_id == type_id,
-        AssetFieldDefinition.field_code == clean_code,
         or_(
-            AssetFieldDefinition.scope == target_scope,
-            AssetFieldDefinition.company_id == target_company_id
-        )
+            func.lower(AssetFieldDefinition.field_code) == clean_code,
+            and_(
+                AssetFieldDefinition.is_active == True,
+                func.lower(AssetFieldDefinition.field_name) == clean_name.lower(),
+            ),
+        ),
     ).first()
     if existing:
-        raise HTTPException(status_code=400, detail=f"Field with code '{clean_code}' already exists for this asset type.")
+        raise HTTPException(status_code=400, detail=f"Field '{existing.field_name}' ({existing.field_code}) already exists in this category.")
 
     new_field = AssetFieldDefinition(
         asset_type_id=type_id,
@@ -2262,8 +2363,19 @@ def create_lookup_field(
             f_company_id = company_id
             f_org_id = getattr(current_user, "organization_id", None)
 
+    clean_field_name = payload.field_name.strip()
+    clean_display_label = payload.display_label.strip()
     existing = db.query(AssetLookupField).filter(
-        AssetLookupField.field_code == code,
+        or_(
+            func.lower(AssetLookupField.field_code) == code,
+            and_(
+                AssetLookupField.is_active == True,
+                or_(
+                    func.lower(AssetLookupField.field_name) == clean_field_name.lower(),
+                    func.lower(AssetLookupField.display_label) == clean_display_label.lower(),
+                ),
+            ),
+        ),
         or_(
             AssetLookupField.scope == "system",
             AssetLookupField.company_id == f_company_id,
@@ -2271,7 +2383,10 @@ def create_lookup_field(
         )
     ).first()
     if existing:
-        raise HTTPException(status_code=400, detail=f"Lookup field '{code}' already exists.")
+        raise HTTPException(
+            status_code=400,
+            detail=f"A field named '{existing.display_label or existing.field_name}' ({existing.field_code}) already exists in Field Lookup."
+        )
 
     is_prot = bool(payload.is_admin_protected)
     if is_prot:
@@ -2383,8 +2498,27 @@ def update_lookup_field(
     else:
         # Suggestion / custom fields
         if payload.display_label is not None:
-            field.display_label = payload.display_label.strip()
-            field.field_name = payload.display_label.strip()
+            cand_label = payload.display_label.strip()
+            dup_label = db.query(AssetLookupField).filter(
+                AssetLookupField.id != field_id,
+                AssetLookupField.is_active == True,
+                or_(
+                    func.lower(AssetLookupField.display_label) == cand_label.lower(),
+                    func.lower(AssetLookupField.field_name) == cand_label.lower(),
+                ),
+                or_(
+                    AssetLookupField.scope == "system",
+                    AssetLookupField.company_id == field.company_id,
+                    AssetLookupField.organization_id == field.organization_id,
+                ),
+            ).first()
+            if dup_label:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Another active lookup field named '{dup_label.display_label or dup_label.field_name}' already exists."
+                )
+            field.display_label = cand_label
+            field.field_name = cand_label
         if payload.description is not None:
             field.description = payload.description.strip()
         if payload.category is not None:
@@ -4083,10 +4217,27 @@ def update_unified_asset_category(
     if not asset_type:
         raise HTTPException(status_code=404, detail="Asset Category not found.")
 
-    import re
     clean_name = payload.name.strip()
     if not clean_name:
         raise HTTPException(status_code=400, detail="Category name cannot be empty.")
+
+    _validate_unified_category_items(payload)
+
+    dup_q = db.query(AssetType).filter(
+        AssetType.id != type_id,
+        AssetType.is_active == True,
+        AssetType.scope == asset_type.scope,
+        func.lower(AssetType.name) == clean_name.lower(),
+    )
+    if asset_type.scope == "organization":
+        dup_q = dup_q.filter(AssetType.organization_id == asset_type.organization_id)
+    else:
+        dup_q = dup_q.filter(AssetType.company_id == asset_type.company_id)
+    if dup_q.first():
+        raise HTTPException(
+            status_code=400,
+            detail=f"An active asset category named '{clean_name}' already exists."
+        )
 
     # 1. Update Category metadata
     asset_type.name = clean_name

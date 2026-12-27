@@ -4,6 +4,7 @@ import '../services/api_service.dart';
 import '../services/spare_parts_catalog.dart';
 import '../widgets/custom_scaffold.dart';
 import '../widgets/styled_tab_bar.dart';
+import '../widgets/form_validation_helper.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // SPARE PARTS MANAGEMENT SCREEN
@@ -741,7 +742,7 @@ class _AddEditCategoryDialog extends StatefulWidget {
 }
 
 class _AddEditCategoryDialogState extends State<_AddEditCategoryDialog> {
-  final _formKey = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
   late TextEditingController _nameCtrl;
   bool _isSaving = false;
 
@@ -753,12 +754,16 @@ class _AddEditCategoryDialogState extends State<_AddEditCategoryDialog> {
 
   @override
   void dispose() {
+    _coordinator.dispose();
     _nameCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _save() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (!await _coordinator.validateAndFocus()) {
+      setState(() {});
+      return;
+    }
     setState(() => _isSaving = true);
     final api = Provider.of<ApiService>(context, listen: false);
     try {
@@ -818,7 +823,9 @@ class _AddEditCategoryDialogState extends State<_AddEditCategoryDialog> {
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: Form(
-            key: _formKey,
+            key: _coordinator.formKey,
+            autovalidateMode: _coordinator.autovalidateMode,
+            onChanged: _coordinator.onFormChanged,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -841,19 +848,19 @@ class _AddEditCategoryDialogState extends State<_AddEditCategoryDialog> {
                   'For: ${widget.assetType == 'VEHICLE' ? 'Vehicle Management' : 'Machine Management'}',
                   style: TextStyle(color: Colors.grey.shade600, fontSize: 12),
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 8),
+                const AppRequiredLegend(),
+                const SizedBox(height: 8),
+                ValidationSummaryBanner(coordinator: _coordinator),
                 TextFormField(
                   controller: _nameCtrl,
                   autofocus: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Category Name *',
+                  decoration: appInputDecoration(
+                    label: 'Category Name',
+                    required: true,
                     hintText: 'e.g. Engine & Mechanical',
-                    border: OutlineInputBorder(),
-                    isDense: true,
                   ),
-                  validator: (v) => (v == null || v.trim().isEmpty)
-                      ? 'Category name is required'
-                      : null,
+                  validator: (v) => AppValidators.requiredText(v, 'Category Name'),
                 ),
                 const SizedBox(height: 20),
                 Row(
@@ -918,7 +925,7 @@ class _AddEditPartDialog extends StatefulWidget {
 }
 
 class _AddEditPartDialogState extends State<_AddEditPartDialog> {
-  final _formKey = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
   late TextEditingController _nameCtrl;
   bool _isSaving = false;
 
@@ -930,12 +937,16 @@ class _AddEditPartDialogState extends State<_AddEditPartDialog> {
 
   @override
   void dispose() {
+    _coordinator.dispose();
     _nameCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _save() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (!await _coordinator.validateAndFocus()) {
+      setState(() {});
+      return;
+    }
     setState(() => _isSaving = true);
     final api = Provider.of<ApiService>(context, listen: false);
     try {
@@ -991,7 +1002,9 @@ class _AddEditPartDialogState extends State<_AddEditPartDialog> {
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: Form(
-            key: _formKey,
+            key: _coordinator.formKey,
+            autovalidateMode: _coordinator.autovalidateMode,
+            onChanged: _coordinator.onFormChanged,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1014,19 +1027,19 @@ class _AddEditPartDialogState extends State<_AddEditPartDialog> {
                   'Category: ${widget.categoryName}',
                   style: TextStyle(color: Colors.grey.shade600, fontSize: 12),
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 8),
+                const AppRequiredLegend(),
+                const SizedBox(height: 8),
+                ValidationSummaryBanner(coordinator: _coordinator),
                 TextFormField(
                   controller: _nameCtrl,
                   autofocus: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Spare Part Name *',
+                  decoration: appInputDecoration(
+                    label: 'Spare Part Name',
+                    required: true,
                     hintText: 'e.g. Engine Oil Filter',
-                    border: OutlineInputBorder(),
-                    isDense: true,
                   ),
-                  validator: (v) => (v == null || v.trim().isEmpty)
-                      ? 'Part name is required'
-                      : null,
+                  validator: (v) => AppValidators.requiredText(v, 'Spare Part Name'),
                 ),
                 const SizedBox(height: 20),
                 Row(

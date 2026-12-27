@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../../services/api_service.dart';
 import '../../providers/company_provider.dart';
 import '../../widgets/custom_scaffold.dart';
+import '../../widgets/form_validation_helper.dart';
 import 'organization_management_screen.dart';
 
 class CompanyManagementScreen extends StatefulWidget {
@@ -58,10 +59,20 @@ class CompanyManagementScreen extends StatefulWidget {
     final descCtrl = TextEditingController();
 
     bool isSubmitting = false;
+    final coordinator = FormValidationCoordinator();
 
-    if (!context.mounted) return;
+    if (!context.mounted) {
+      coordinator.dispose();
+      nameCtrl.dispose();
+      phoneCtrl.dispose();
+      emailCtrl.dispose();
+      addressCtrl.dispose();
+      ownerCtrl.dispose();
+      descCtrl.dispose();
+      return;
+    }
 
-    await showDialog(
+    await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
@@ -77,162 +88,177 @@ class CompanyManagementScreen extends StatefulWidget {
             child: Container(
               constraints: const BoxConstraints(maxWidth: 500),
               width: MediaQuery.of(ctx).size.width,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (orgs.isNotEmpty && cp.isSuperAdmin && orgs.length > 1) ...[
-                    DropdownButtonFormField<int>(
-                      value: selectedOrg,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Organization *',
-                        border: OutlineInputBorder(),
+              child: Form(
+                key: coordinator.formKey,
+                autovalidateMode: coordinator.autovalidateMode,
+                onChanged: coordinator.onFormChanged,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const AppRequiredLegend(),
+                    const SizedBox(height: 8),
+                    ValidationSummaryBanner(coordinator: coordinator),
+                    if (orgs.isNotEmpty && cp.isSuperAdmin && orgs.length > 1) ...[
+                      DropdownButtonFormField<int>(
+                        value: selectedOrg,
+                        isExpanded: true,
+                        decoration: appInputDecoration(
+                          label: 'Organization',
+                          required: true,
+                        ),
+                        items: orgs.map((o) {
+                          final oid = o['id'] is int ? o['id'] as int : int.parse(o['id'].toString());
+                          final oname = o['name']?.toString() ?? 'Organization $oid';
+                          return DropdownMenuItem<int>(
+                            value: oid,
+                            child: Text(oname, overflow: TextOverflow.ellipsis),
+                          );
+                        }).toList(),
+                        validator: (v) => AppValidators.requiredDropdown(v, 'Organization'),
+                        onChanged: isSubmitting
+                            ? null
+                            : (val) {
+                                if (val != null) setDialogState(() => selectedOrg = val);
+                                coordinator.onFormChanged();
+                              },
                       ),
-                      items: orgs.map((o) {
-                        final oid = o['id'] is int ? o['id'] as int : int.parse(o['id'].toString());
-                        final oname = o['name']?.toString() ?? 'Organization $oid';
-                        return DropdownMenuItem<int>(
-                          value: oid,
-                          child: Text(oname, overflow: TextOverflow.ellipsis),
-                        );
-                      }).toList(),
-                      onChanged: isSubmitting
-                          ? null
-                          : (val) {
-                              if (val != null) setDialogState(() => selectedOrg = val);
-                            },
+                      const SizedBox(height: 12),
+                    ] else if (orgs.isNotEmpty) ...[
+                      Builder(
+                        builder: (_) {
+                          final matched = orgs.firstWhere(
+                            (o) => (o['id'] is int ? o['id'] : int.tryParse(o['id']?.toString() ?? '')) == selectedOrg,
+                            orElse: () => orgs.first,
+                          );
+                          final oname = matched['name']?.toString() ?? 'Organization #$selectedOrg';
+                          return Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            margin: const EdgeInsets.only(bottom: 12),
+                            decoration: BoxDecoration(
+                              color: Colors.teal.shade50,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: Colors.teal.shade200),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.apartment, size: 18, color: Colors.teal),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Organization: $oname',
+                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.teal.shade900),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+
+                    TextFormField(
+                      controller: nameCtrl,
+                      enabled: !isSubmitting,
+                      decoration: appInputDecoration(
+                        label: 'Company Name',
+                        required: true,
+                        hintText: 'e.g. SS Enterprises',
+                      ),
+                      validator: (v) => AppValidators.requiredText(v, 'Company Name'),
                     ),
                     const SizedBox(height: 12),
-                  ] else if (orgs.isNotEmpty) ...[
-                    Builder(
-                      builder: (_) {
-                        final matched = orgs.firstWhere(
-                          (o) => (o['id'] is int ? o['id'] : int.tryParse(o['id']?.toString() ?? '')) == selectedOrg,
-                          orElse: () => orgs.first,
-                        );
-                        final oname = matched['name']?.toString() ?? 'Organization #$selectedOrg';
-                        return Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                          margin: const EdgeInsets.only(bottom: 12),
-                          decoration: BoxDecoration(
-                            color: Colors.teal.shade50,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: Colors.teal.shade200),
-                          ),
-                          child: Row(
+
+                    TextFormField(
+                      controller: ownerCtrl,
+                      enabled: !isSubmitting,
+                      decoration: appInputDecoration(
+                        label: 'Managing Director Name',
+                        hintText: 'Enter managing director name',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    LayoutBuilder(
+                      builder: (context, fConstraints) {
+                        if (fConstraints.maxWidth < 360) {
+                          return Column(
                             children: [
-                              const Icon(Icons.apartment, size: 18, color: Colors.teal),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  'Organization: $oname',
-                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.teal.shade900),
+                              TextFormField(
+                                controller: phoneCtrl,
+                                enabled: !isSubmitting,
+                                decoration: appInputDecoration(
+                                  label: 'Phone',
+                                  hintText: 'Enter phone number',
                                 ),
+                                validator: (v) => AppValidators.phone(v, required: false),
+                              ),
+                              const SizedBox(height: 12),
+                              TextFormField(
+                                controller: emailCtrl,
+                                enabled: !isSubmitting,
+                                decoration: appInputDecoration(
+                                  label: 'Email',
+                                  hintText: 'Enter email address',
+                                ),
+                                validator: (v) => AppValidators.email(v, required: false),
                               ),
                             ],
-                          ),
-                        );
-                      },
-                    ),
-                  ],
-
-                  TextField(
-                    controller: nameCtrl,
-                    enabled: !isSubmitting,
-                    decoration: const InputDecoration(
-                      labelText: 'Company Name *',
-                      hintText: 'e.g. SS Enterprises',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  TextField(
-                    controller: ownerCtrl,
-                    enabled: !isSubmitting,
-                    decoration: const InputDecoration(
-                      labelText: 'Managing Director Name',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  LayoutBuilder(
-                    builder: (context, fConstraints) {
-                      if (fConstraints.maxWidth < 360) {
-                        return Column(
+                          );
+                        }
+                        return Row(
                           children: [
-                            TextField(
-                              controller: phoneCtrl,
-                              enabled: !isSubmitting,
-                              decoration: const InputDecoration(
-                                labelText: 'Phone',
-                                border: OutlineInputBorder(),
+                            Expanded(
+                              child: TextFormField(
+                                controller: phoneCtrl,
+                                enabled: !isSubmitting,
+                                decoration: appInputDecoration(
+                                  label: 'Phone',
+                                  hintText: 'Enter phone number',
+                                ),
+                                validator: (v) => AppValidators.phone(v, required: false),
                               ),
                             ),
-                            const SizedBox(height: 12),
-                            TextField(
-                              controller: emailCtrl,
-                              enabled: !isSubmitting,
-                              decoration: const InputDecoration(
-                                labelText: 'Email',
-                                border: OutlineInputBorder(),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextFormField(
+                                controller: emailCtrl,
+                                enabled: !isSubmitting,
+                                decoration: appInputDecoration(
+                                  label: 'Email',
+                                  hintText: 'Enter email address',
+                                ),
+                                validator: (v) => AppValidators.email(v, required: false),
                               ),
                             ),
                           ],
                         );
-                      }
-                      return Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: phoneCtrl,
-                              enabled: !isSubmitting,
-                              decoration: const InputDecoration(
-                                labelText: 'Phone',
-                                border: OutlineInputBorder(),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: TextField(
-                              controller: emailCtrl,
-                              enabled: !isSubmitting,
-                              decoration: const InputDecoration(
-                                labelText: 'Email',
-                                border: OutlineInputBorder(),
-                              ),
-                            ),
-                          ),
-                        ],
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 12),
-
-                  TextField(
-                    controller: addressCtrl,
-                    enabled: !isSubmitting,
-                    decoration: const InputDecoration(
-                      labelText: 'Address',
-                      border: OutlineInputBorder(),
+                      },
                     ),
-                    maxLines: 2,
-                  ),
-                  const SizedBox(height: 12),
+                    const SizedBox(height: 12),
 
-                  TextField(
-                    controller: descCtrl,
-                    enabled: !isSubmitting,
-                    decoration: const InputDecoration(
-                      labelText: 'Description',
-                      border: OutlineInputBorder(),
+                    TextFormField(
+                      controller: addressCtrl,
+                      enabled: !isSubmitting,
+                      decoration: appInputDecoration(
+                        label: 'Address',
+                        hintText: 'Enter company address',
+                      ),
+                      maxLines: 2,
                     ),
-                    maxLines: 2,
-                  ),
-                ],
+                    const SizedBox(height: 12),
+
+                    TextFormField(
+                      controller: descCtrl,
+                      enabled: !isSubmitting,
+                      decoration: appInputDecoration(
+                        label: 'Description',
+                        hintText: 'Enter company description (optional)',
+                      ),
+                      maxLines: 2,
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -245,13 +271,11 @@ class CompanyManagementScreen extends StatefulWidget {
               onPressed: isSubmitting
                   ? null
                   : () async {
-                      final name = nameCtrl.text.trim();
-                      if (name.isEmpty) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Company Name is required.')),
-                        );
+                      if (!await coordinator.validateAndFocus()) {
+                        setDialogState(() {});
                         return;
                       }
+                      final name = nameCtrl.text.trim();
                       setDialogState(() => isSubmitting = true);
                       final code = name.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_').toUpperCase();
 
@@ -418,7 +442,8 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
         ? comp['organisation_id'] as int
         : int.tryParse(comp['organisation_id']?.toString() ?? '');
 
-    showDialog(
+    final coordinator = FormValidationCoordinator();
+    showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
@@ -434,137 +459,166 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
             child: Container(
               constraints: const BoxConstraints(maxWidth: 500),
               width: MediaQuery.of(ctx).size.width,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin) ...[
-                    DropdownButtonFormField<int>(
-                      value: currentOrg,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Organization *',
-                        border: OutlineInputBorder(),
+              child: Form(
+                key: coordinator.formKey,
+                autovalidateMode: coordinator.autovalidateMode,
+                onChanged: coordinator.onFormChanged,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const AppRequiredLegend(),
+                    const SizedBox(height: 8),
+                    ValidationSummaryBanner(coordinator: coordinator),
+                    if (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin) ...[
+                      DropdownButtonFormField<int>(
+                        value: currentOrg,
+                        isExpanded: true,
+                        decoration: appInputDecoration(
+                          label: 'Organization',
+                          required: true,
+                        ),
+                        items: _organisations.map((o) {
+                          final oid = o['id'] is int ? o['id'] as int : int.parse(o['id'].toString());
+                          final oname = o['name']?.toString() ?? 'Organization $oid';
+                          return DropdownMenuItem<int>(
+                            value: oid,
+                            child: Text(oname, overflow: TextOverflow.ellipsis),
+                          );
+                        }).toList(),
+                        validator: (v) => AppValidators.requiredDropdown(v, 'Organization'),
+                        onChanged: (val) {
+                          setDialogState(() => currentOrg = val);
+                          coordinator.onFormChanged();
+                        },
                       ),
-                      items: _organisations.map((o) {
-                        final oid = o['id'] is int ? o['id'] as int : int.parse(o['id'].toString());
-                        final oname = o['name']?.toString() ?? 'Organization $oid';
-                        return DropdownMenuItem<int>(
-                          value: oid,
-                          child: Text(oname, overflow: TextOverflow.ellipsis),
+                      const SizedBox(height: 12),
+                    ] else ...[
+                      Builder(builder: (_) {
+                        final matched = _organisations.firstWhere(
+                          (o) => (o['id'] is int ? o['id'] : int.tryParse(o['id']?.toString() ?? '')) == currentOrg,
+                          orElse: () => _organisations.isNotEmpty ? _organisations.first : {},
                         );
-                      }).toList(),
-                      onChanged: (val) {
-                        setDialogState(() => currentOrg = val);
+                        final oname = matched['name']?.toString() ?? 'Organization #$currentOrg';
+                        return Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          margin: const EdgeInsets.only(bottom: 12),
+                          decoration: BoxDecoration(
+                            color: Colors.blueGrey.shade50,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: Colors.blueGrey.shade200),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.corporate_fare, size: 16, color: Colors.blueGrey),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'Organization: $oname',
+                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
+                    ],
+
+                    TextFormField(
+                      controller: nameCtrl,
+                      decoration: appInputDecoration(
+                        label: 'Company Name',
+                        required: true,
+                        hintText: 'Enter company name',
+                      ),
+                      validator: (v) => AppValidators.requiredText(v, 'Company Name'),
+                    ),
+                    const SizedBox(height: 12),
+
+                    TextFormField(
+                      controller: ownerCtrl,
+                      decoration: appInputDecoration(
+                        label: 'Managing Director Name',
+                        hintText: 'Enter managing director name',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        if (constraints.maxWidth < 360) {
+                          return Column(
+                            children: [
+                              TextFormField(
+                                controller: phoneCtrl,
+                                decoration: appInputDecoration(
+                                  label: 'Phone',
+                                  hintText: 'Enter phone number',
+                                ),
+                                validator: (v) => AppValidators.phone(v, required: false),
+                              ),
+                              const SizedBox(height: 12),
+                              TextFormField(
+                                controller: emailCtrl,
+                                decoration: appInputDecoration(
+                                  label: 'Email',
+                                  hintText: 'Enter email address',
+                                ),
+                                validator: (v) => AppValidators.email(v, required: false),
+                              ),
+                            ],
+                          );
+                        }
+                        return Row(
+                          children: [
+                            Expanded(
+                              child: TextFormField(
+                                controller: phoneCtrl,
+                                decoration: appInputDecoration(
+                                  label: 'Phone',
+                                  hintText: 'Enter phone number',
+                                ),
+                                validator: (v) => AppValidators.phone(v, required: false),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextFormField(
+                                controller: emailCtrl,
+                                decoration: appInputDecoration(
+                                  label: 'Email',
+                                  hintText: 'Enter email address',
+                                ),
+                                validator: (v) => AppValidators.email(v, required: false),
+                              ),
+                            ),
+                          ],
+                        );
                       },
                     ),
                     const SizedBox(height: 12),
-                  ] else ...[
-                    Builder(builder: (_) {
-                      final matched = _organisations.firstWhere(
-                        (o) => (o['id'] is int ? o['id'] : int.tryParse(o['id']?.toString() ?? '')) == currentOrg,
-                        orElse: () => _organisations.isNotEmpty ? _organisations.first : {},
-                      );
-                      final oname = matched['name']?.toString() ?? 'Organization #$currentOrg';
-                      return Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        margin: const EdgeInsets.only(bottom: 12),
-                        decoration: BoxDecoration(
-                          color: Colors.blueGrey.shade50,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: Colors.blueGrey.shade200),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.corporate_fare, size: 16, color: Colors.blueGrey),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'Organization: $oname',
-                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
-                        ),
-                      );
-                    }),
+
+                    TextFormField(
+                      controller: addressCtrl,
+                      decoration: appInputDecoration(
+                        label: 'Address',
+                        hintText: 'Enter company address',
+                      ),
+                      maxLines: 2,
+                    ),
+                    const SizedBox(height: 12),
+
+                    TextFormField(
+                      controller: descCtrl,
+                      decoration: appInputDecoration(
+                        label: 'Description',
+                        hintText: 'Enter description (optional)',
+                      ),
+                      maxLines: 2,
+                    ),
                   ],
-
-                  TextField(
-                    controller: nameCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Company Name *',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  TextField(
-                    controller: ownerCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Managing Director Name',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  LayoutBuilder(
-                    builder: (context, constraints) {
-                      if (constraints.maxWidth < 360) {
-                        return Column(
-                          children: [
-                            TextField(
-                              controller: phoneCtrl,
-                              decoration: const InputDecoration(
-                                labelText: 'Phone',
-                                border: OutlineInputBorder(),
-                              ),
-                            ),
-                            const SizedBox(height: 12),
-                            TextField(
-                              controller: emailCtrl,
-                              decoration: const InputDecoration(
-                                labelText: 'Email',
-                                border: OutlineInputBorder(),
-                              ),
-                            ),
-                          ],
-                        );
-                      }
-                      return Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: phoneCtrl,
-                              decoration: const InputDecoration(labelText: 'Phone', border: OutlineInputBorder()),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: TextField(
-                              controller: emailCtrl,
-                              decoration: const InputDecoration(labelText: 'Email', border: OutlineInputBorder()),
-                            ),
-                          ),
-                        ],
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 12),
-
-                  TextField(
-                    controller: addressCtrl,
-                    decoration: const InputDecoration(labelText: 'Address', border: OutlineInputBorder()),
-                    maxLines: 2,
-                  ),
-                  const SizedBox(height: 12),
-
-                  TextField(
-                    controller: descCtrl,
-                    decoration: const InputDecoration(labelText: 'Description', border: OutlineInputBorder()),
-                    maxLines: 2,
-                  ),
-                ],
+                ),
               ),
             ),
           ),
@@ -572,8 +626,11 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
             ElevatedButton(
               onPressed: () async {
+                if (!await coordinator.validateAndFocus()) {
+                  setDialogState(() {});
+                  return;
+                }
                 final name = nameCtrl.text.trim();
-                if (name.isEmpty) return;
                 final code = (comp['code'] != null && comp['code'].toString().isNotEmpty)
                     ? comp['code'].toString()
                     : name.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_').toUpperCase();
@@ -599,7 +656,15 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
           ],
         ),
       ),
-    );
+    ).whenComplete(() {
+      coordinator.dispose();
+      nameCtrl.dispose();
+      phoneCtrl.dispose();
+      emailCtrl.dispose();
+      addressCtrl.dispose();
+      ownerCtrl.dispose();
+      descCtrl.dispose();
+    });
   }
 
   Future<void> _deleteCompany(Map<String, dynamic> comp) async {

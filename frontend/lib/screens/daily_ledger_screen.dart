@@ -21,6 +21,7 @@ import '../widgets/payment_splits_editor.dart';
 import '../widgets/request_edit_delete_dialog.dart';
 import '../widgets/remark_display.dart';
 import '../widgets/styled_tab_bar.dart';
+import '../widgets/form_validation_helper.dart';
 import '../utils/employee_type_helper.dart';
 import 'financial_period_ledger_screen.dart';
 
@@ -1252,34 +1253,46 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
 
   void _promptReversal(Map<String, dynamic> txn) {
     final reasonCtrl = TextEditingController();
+    final coordinator = FormValidationCoordinator();
     showDialog(
       context: context,
       builder: (dCtx) {
         return AlertDialog(
           title: const Text('Reverse Financial Transaction'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Are you sure you want to reverse Transaction #${txn['id']} of ${FormatService.currencySymbol}${((txn['amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}?',
-                style: const TextStyle(fontWeight: FontWeight.w500),
+          content: Form(
+            key: coordinator.formKey,
+            autovalidateMode: coordinator.autovalidateMode,
+            onChanged: coordinator.onFormChanged,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Are you sure you want to reverse Transaction #${txn['id']} of ${FormatService.currencySymbol}${((txn['amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}?',
+                    style: const TextStyle(fontWeight: FontWeight.w500),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'This will create an offsetting balancing transaction in the Daily Ledger and update the Payment Account balance while permanently preserving financial audit history.',
+                    style: TextStyle(fontSize: 12, color: Colors.black54),
+                  ),
+                  const SizedBox(height: 10),
+                  const AppRequiredLegend(),
+                  const SizedBox(height: 8),
+                  ValidationSummaryBanner(coordinator: coordinator),
+                  TextFormField(
+                    controller: reasonCtrl,
+                    decoration: appInputDecoration(
+                      label: 'Reason for Reversal',
+                      required: true,
+                      hintText: 'e.g. Inadvertent duplicate entry, calculation adjustment',
+                    ),
+                    validator: (v) => AppValidators.requiredText(v, 'Reason for Reversal'),
+                  ),
+                ],
               ),
-              const SizedBox(height: 8),
-              const Text(
-                'This will create an offsetting balancing transaction in the Daily Ledger and update the Payment Account balance while permanently preserving financial audit history.',
-                style: TextStyle(fontSize: 12, color: Colors.black54),
-              ),
-              const SizedBox(height: 14),
-              TextField(
-                controller: reasonCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Reason for Reversal *',
-                  hintText: 'e.g. Inadvertent duplicate entry, calculation adjustment',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-            ],
+            ),
           ),
           actions: [
             TextButton(
@@ -1289,11 +1302,9 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
               onPressed: () async {
+                if (!await coordinator.validateAndFocus()) return;
+                if (!dCtx.mounted) return;
                 final reason = reasonCtrl.text.trim();
-                if (reason.isEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please enter a reason for the reversal')));
-                  return;
-                }
                 Navigator.pop(dCtx);
                 try {
                   await _txnService.reverseTransaction(
@@ -3184,7 +3195,7 @@ class TransactionDialog extends StatefulWidget {
 }
 
 class _TransactionDialogState extends State<TransactionDialog> {
-  final _formKey = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
   bool _isSaving = false;
   DateTime _date = DateTime.now();
   String _type = 'Debit';
@@ -3408,7 +3419,8 @@ class _TransactionDialogState extends State<TransactionDialog> {
       _save();
       return;
     }
-    if (!_formKey.currentState!.validate()) return;
+    if (!await _coordinator.validateAndFocus()) return;
+    if (!mounted) return;
     final enteredTotal = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
     final splitErr = PaymentSplitsHelper.validate(
       _multiSplitEntries,
@@ -3472,6 +3484,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
 
   @override
   void dispose() {
+    _coordinator.dispose();
     _amountCtrl.removeListener(_onAmountChanged);
     _paidAmountCtrl.removeListener(_updateProjectedBalance);
     _foodHeadcountCtrl.removeListener(_updateFoodTotal);
@@ -3677,7 +3690,8 @@ class _TransactionDialogState extends State<TransactionDialog> {
 
   void _save() async {
     if (_isSaving) return;
-    if (!_formKey.currentState!.validate()) return;
+    if (!await _coordinator.validateAndFocus()) return;
+    if (!mounted) return;
     if (_selectedAccountId == null && (_account == null || _account!.isEmpty)) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select a payment account')));
       return;
@@ -4036,11 +4050,19 @@ class _TransactionDialogState extends State<TransactionDialog> {
     return AlertDialog(
       title: Text(widget.editTxn != null ? 'Edit Transaction' : 'Add Transaction'),
       content: Form(
-        key: _formKey,
+        key: _coordinator.formKey,
+        autovalidateMode: _coordinator.autovalidateMode,
+        onChanged: _coordinator.onFormChanged,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: AppRequiredLegend(),
+              ),
+              ValidationSummaryBanner(coordinator: _coordinator),
               if (editSourceDef != null && editSourceDef.moduleKey != 'GENERAL')
                 Container(
                   width: double.infinity,
@@ -4075,7 +4097,11 @@ class _TransactionDialogState extends State<TransactionDialog> {
               const SizedBox(height: 12),
               DropdownButtonFormField<String>(
                 value: _type,
-                decoration: const InputDecoration(labelText: 'Transaction Type', border: OutlineInputBorder()),
+                decoration: appInputDecoration(
+                  label: 'Transaction Type',
+                  required: true,
+                ),
+                validator: (v) => AppValidators.requiredDropdown(v, 'Transaction Type'),
                 items: ['Debit', 'Credit'].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
                 onChanged: (widget.editTxn != null && _module != 'General')
                     ? null
@@ -4169,18 +4195,21 @@ class _TransactionDialogState extends State<TransactionDialog> {
                         })
                         .where((e) => e['id'] != null)
                         .toList();
+                    final partyLabel = _partyType == 'employee'
+                        ? 'Select Employee'
+                        : (_partyType == 'vendor'
+                            ? 'Select Vendor'
+                            : (_partyType == 'client' ? 'Select Client' : 'Select Other Party'));
                     return DropdownButtonFormField<int?>(
                       key: const Key('dl_gen_party_entity_dropdown'),
                       value: items.any((it) => it['id'] == _partyId) ? _partyId : null,
                       isExpanded: true,
-                      decoration: InputDecoration(
-                        labelText: _partyType == 'employee'
-                            ? 'Select Employee *'
-                            : (_partyType == 'vendor'
-                                ? 'Select Vendor *'
-                                : (_partyType == 'client' ? 'Select Client *' : 'Select Other Party *')),
-                        border: const OutlineInputBorder(),
+                      decoration: appInputDecoration(
+                        label: partyLabel,
+                        required: true,
+                        hintText: 'Choose party',
                       ),
+                      validator: (v) => AppValidators.requiredDropdown(v, partyLabel),
                       items: items
                           .map((it) => DropdownMenuItem<int?>(
                                 value: it['id'] as int?,
@@ -4202,7 +4231,12 @@ class _TransactionDialogState extends State<TransactionDialog> {
               if (widget.editTxn == null && _module == 'HR & Payroll')
                 DropdownButtonFormField<int>(
                   value: _selectedEmployeeId,
-                  decoration: const InputDecoration(labelText: 'Employee', border: OutlineInputBorder()),
+                  decoration: appInputDecoration(
+                    label: 'Employee',
+                    required: true,
+                    hintText: 'Select employee',
+                  ),
+                  validator: (v) => AppValidators.requiredDropdown(v, 'Employee'),
                   items: _employees.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['name'].toString()))).toList(),
                   onChanged: (v) => setState(() => _selectedEmployeeId = v),
                 ),
@@ -4212,22 +4246,36 @@ class _TransactionDialogState extends State<TransactionDialog> {
                   children: [
                     DropdownButtonFormField<int>(
                       value: _selectedVendorId,
-                      decoration: const InputDecoration(labelText: 'Vendor', border: OutlineInputBorder()),
+                      decoration: appInputDecoration(
+                        label: 'Vendor',
+                        required: true,
+                        hintText: 'Select vendor',
+                      ),
+                      validator: (v) => AppValidators.requiredDropdown(v, 'Vendor'),
                       items: _vendors.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['name'].toString()))).toList(),
                       onChanged: (v) => setState(() => _selectedVendorId = v),
                     ),
                     const SizedBox(height: 12),
                     DropdownButtonFormField<int>(
                       value: _selectedProductId,
-                      decoration: const InputDecoration(labelText: 'Product/Material', border: OutlineInputBorder()),
+                      decoration: appInputDecoration(
+                        label: 'Product/Material',
+                        required: true,
+                        hintText: 'Select product',
+                      ),
+                      validator: (v) => AppValidators.requiredDropdown(v, 'Product/Material'),
                       items: _products.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['name'].toString()))).toList(),
                       onChanged: (v) => setState(() => _selectedProductId = v),
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: _qtyCtrl,
-                      decoration: const InputDecoration(labelText: 'Quantity', border: OutlineInputBorder()),
-                      keyboardType: TextInputType.number,
+                      decoration: appInputDecoration(
+                        label: 'Quantity',
+                        hintText: 'Enter quantity',
+                      ),
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      validator: (v) => AppValidators.numberField(v, 'Quantity', required: false, allowZero: false),
                     ),
                     const SizedBox(height: 12),
                   ],
@@ -4238,22 +4286,36 @@ class _TransactionDialogState extends State<TransactionDialog> {
                   children: [
                     DropdownButtonFormField<int>(
                       value: _selectedClientId,
-                      decoration: const InputDecoration(labelText: 'Client', border: OutlineInputBorder()),
+                      decoration: appInputDecoration(
+                        label: 'Client',
+                        required: true,
+                        hintText: 'Select client',
+                      ),
+                      validator: (v) => AppValidators.requiredDropdown(v, 'Client'),
                       items: _clients.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['company_name']?.toString() ?? e['name']?.toString() ?? 'Unknown'))).toList(),
                       onChanged: (v) => setState(() => _selectedClientId = v),
                     ),
                     const SizedBox(height: 12),
                     DropdownButtonFormField<int>(
                       value: _selectedProductId,
-                      decoration: const InputDecoration(labelText: 'Product', border: OutlineInputBorder()),
+                      decoration: appInputDecoration(
+                        label: 'Product',
+                        required: true,
+                        hintText: 'Select product',
+                      ),
+                      validator: (v) => AppValidators.requiredDropdown(v, 'Product'),
                       items: _products.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['name'].toString()))).toList(),
                       onChanged: (v) => setState(() => _selectedProductId = v),
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: _qtyCtrl,
-                      decoration: const InputDecoration(labelText: 'Quantity', border: OutlineInputBorder()),
-                      keyboardType: TextInputType.number,
+                      decoration: appInputDecoration(
+                        label: 'Quantity',
+                        hintText: 'Enter quantity',
+                      ),
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      validator: (v) => AppValidators.numberField(v, 'Quantity', required: false, allowZero: false),
                     ),
                     const SizedBox(height: 12),
                   ],
@@ -4262,7 +4324,12 @@ class _TransactionDialogState extends State<TransactionDialog> {
               if (widget.editTxn == null && _module == 'Vehicle')
                 DropdownButtonFormField<int>(
                   value: _selectedVehicleId,
-                  decoration: const InputDecoration(labelText: 'Vehicle', border: OutlineInputBorder()),
+                  decoration: appInputDecoration(
+                    label: 'Vehicle',
+                    required: true,
+                    hintText: 'Select vehicle',
+                  ),
+                  validator: (v) => AppValidators.requiredDropdown(v, 'Vehicle'),
                   items: _vehicles.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['name']?.toString() ?? e['reg_no']?.toString() ?? ''))).toList(),
                   onChanged: (v) => setState(() => _selectedVehicleId = v),
                 ),
@@ -4270,7 +4337,12 @@ class _TransactionDialogState extends State<TransactionDialog> {
               if (widget.editTxn == null && (_module == 'Factory Machine' || _module == 'Asset'))
                 DropdownButtonFormField<int>(
                   value: _selectedAssetId,
-                  decoration: const InputDecoration(labelText: 'Factory Machine / Asset', border: OutlineInputBorder()),
+                  decoration: appInputDecoration(
+                    label: 'Factory Machine / Asset',
+                    required: true,
+                    hintText: 'Select asset',
+                  ),
+                  validator: (v) => AppValidators.requiredDropdown(v, 'Factory Machine / Asset'),
                   items: _assets.map((e) {
                     final label = e['factory_asset_name']?.toString() ?? e['name']?.toString() ?? e['asset_name']?.toString() ?? 'Machine #${e['id']}';
                     return DropdownMenuItem<int>(value: e['id'] as int, child: Text(label));
@@ -4342,11 +4414,15 @@ class _TransactionDialogState extends State<TransactionDialog> {
               // Account Dropdown displaying Account Name, Type, and Available Balance
               DropdownButtonFormField<int>(
                 value: _selectedAccountId,
-                decoration: const InputDecoration(
-                  labelText: 'Payment Account',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.account_balance_wallet_outlined),
+                decoration: appInputDecoration(
+                  label: 'Payment Account',
+                  required: true,
+                  hintText: 'Select payment account',
+                  prefixIcon: const Icon(Icons.account_balance_wallet_outlined),
                 ),
+                validator: (v) => (v == null && (_account == null || _account!.isEmpty))
+                    ? 'Please select a Payment Account'
+                    : null,
                 isExpanded: true,
                 items: _accounts.map((acc) {
                   final accId = acc['id'] as int;
@@ -4397,7 +4473,6 @@ class _TransactionDialogState extends State<TransactionDialog> {
                     }
                   }
                 },
-                validator: (v) => v == null ? 'Please select a payment account' : null,
               ),
               const SizedBox(height: 12),
               ContextualLookupDropdown(
@@ -4449,11 +4524,12 @@ class _TransactionDialogState extends State<TransactionDialog> {
                             child: TextFormField(
                               controller: _foodHeadcountCtrl,
                               keyboardType: TextInputType.number,
-                              decoration: const InputDecoration(
-                                labelText: 'Headcount *',
-                                border: OutlineInputBorder(),
-                                isDense: true,
+                              decoration: appInputDecoration(
+                                label: 'Headcount',
+                                required: true,
+                                hintText: 'Enter headcount',
                               ),
+                              validator: (v) => AppValidators.numberField(v, 'Headcount', required: true, allowZero: false),
                             ),
                           ),
                           const SizedBox(width: 8),
@@ -4461,12 +4537,13 @@ class _TransactionDialogState extends State<TransactionDialog> {
                             child: TextFormField(
                               controller: _foodRateCtrl,
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                              decoration: InputDecoration(
-                                labelText: 'Rate / Person (${FormatService.currencySymbol}) *',
+                              decoration: appInputDecoration(
+                                label: 'Rate / Person (${FormatService.currencySymbol})',
+                                required: true,
+                                hintText: 'Enter rate',
                                 prefixText: '${FormatService.currencySymbol} ',
-                                border: const OutlineInputBorder(),
-                                isDense: true,
                               ),
+                              validator: (v) => AppValidators.numberField(v, 'Rate / Person', required: true, allowZero: true),
                             ),
                           ),
                         ],
@@ -4478,33 +4555,31 @@ class _TransactionDialogState extends State<TransactionDialog> {
               TextFormField(
                 controller: _amountCtrl,
                 readOnly: _isWorkerFood,
-                decoration: InputDecoration(
-                  labelText: _isWorkerFood ? 'Total Amount (${FormatService.currencySymbol}) [Auto calculated]' : 'Amount (${FormatService.currencySymbol}) *',
-                  border: const OutlineInputBorder(),
+                decoration: appInputDecoration(
+                  label: _isWorkerFood ? 'Total Amount (${FormatService.currencySymbol}) [Auto calculated]' : 'Amount (${FormatService.currencySymbol})',
+                  required: true,
+                  hintText: 'Enter amount',
                   prefixIcon: Icon(FormatService.currencyIcon),
                   fillColor: _isWorkerFood ? Colors.grey.shade100 : null,
                   filled: _isWorkerFood,
                 ),
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                validator: (v) {
-                  if (v == null || v.trim().isEmpty) return 'Amount is required';
-                  final val = double.tryParse(v.trim());
-                  if (val == null || val <= 0) return 'Enter a valid amount > 0';
-                  return null;
-                },
+                validator: (v) => AppValidators.numberField(v, 'Amount', required: true, allowZero: false),
               ),
               const SizedBox(height: 8),
               TextFormField(
                 controller: _paidAmountCtrl,
-                decoration: InputDecoration(
-                  labelText: 'Paid Amount (${FormatService.currencySymbol}) *',
-                  border: const OutlineInputBorder(),
+                decoration: appInputDecoration(
+                  label: 'Paid Amount (${FormatService.currencySymbol})',
+                  required: true,
+                  hintText: 'Enter paid amount',
                   prefixIcon: const Icon(Icons.payments_outlined),
                 ),
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
                 validator: (v) {
-                  final p = double.tryParse(v?.trim() ?? '');
-                  if (p == null || p < 0) return 'Paid amount must be >= 0';
+                  final err = AppValidators.numberField(v, 'Paid Amount', required: true, allowZero: true);
+                  if (err != null) return err;
+                  final p = double.tryParse(v?.trim() ?? '') ?? 0.0;
                   final total = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
                   if (p > total) return 'Cannot exceed Total Amount';
                   return null;

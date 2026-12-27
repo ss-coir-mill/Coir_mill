@@ -8,6 +8,7 @@ import '../services/transaction_service.dart';
 import '../services/app_update_service.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
 import '../widgets/custom_scaffold.dart';
+import '../widgets/form_validation_helper.dart';
 import '../widgets/payment_splits_editor.dart';
 import '../utils/employee_type_helper.dart';
 import 'access_denied_screen.dart';
@@ -23,7 +24,7 @@ class GeneralTransactionScreen extends StatefulWidget {
 }
 
 class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
-  final _formKey = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
   late final ApiService _apiService = widget.apiService ?? ApiService();
   late final TransactionService _txnService = widget.txnService ?? TransactionService();
 
@@ -99,6 +100,7 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
 
   @override
   void dispose() {
+    _coordinator.dispose();
     AppUpdateService.unregisterUnsavedWork('General Transaction');
     _particularsCtrl.removeListener(_syncUnsavedFlag);
     _amountCtrl.removeListener(_syncUnsavedFlag);
@@ -442,13 +444,9 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
   }
 
   Future<void> _saveTransaction() async {
-    if (!_formKey.currentState!.validate()) return;
-    if (_selectedPartyType != 'none' && _selectedPartyId == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select a party for the chosen party category.')),
-      );
-      return;
-    }
+    if (!await _coordinator.validateAndFocus()) return;
+    if (!mounted) return;
+    if (_selectedPartyType != 'none' && _selectedPartyId == null) return;
 
     final double enteredAmt = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
     final double splitTot = PaymentSplitsHelper.totalAmount(_splitEntries);
@@ -590,7 +588,9 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
                     child: Padding(
                       padding: const EdgeInsets.all(24.0),
                       child: Form(
-                        key: _formKey,
+                        key: _coordinator.formKey,
+                        autovalidateMode: _coordinator.autovalidateMode,
+                        onChanged: _coordinator.onFormChanged,
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -637,10 +637,16 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
                               ],
                             ),
                             const Divider(height: 32),
+                            const Padding(
+                              padding: EdgeInsets.only(bottom: 10),
+                              child: AppRequiredLegend(),
+                            ),
+                            ValidationSummaryBanner(coordinator: _coordinator),
 
                             // Transaction Type Segmented Toggle
-                            const Text(
-                              'Transaction Type *',
+                            const AppRequiredLabel(
+                              'Transaction Type',
+                              isRequired: true,
                               style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
                             ),
                             const SizedBox(height: 8),
@@ -700,18 +706,13 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
                             // Particulars / Description
                             TextFormField(
                               controller: _particularsCtrl,
-                              decoration: const InputDecoration(
-                                labelText: 'Particulars / Description *',
+                              decoration: appInputDecoration(
+                                label: 'Particulars / Description',
+                                required: true,
                                 hintText: 'e.g. Electricity bill for main unit, Office tea & refreshments',
-                                border: OutlineInputBorder(),
-                                prefixIcon: Icon(Icons.description_outlined),
+                                prefixIcon: const Icon(Icons.description_outlined),
                               ),
-                              validator: (val) {
-                                if (val == null || val.trim().isEmpty) {
-                                  return 'Particulars / Description is required';
-                                }
-                                return null;
-                              },
+                              validator: (val) => AppValidators.requiredText(val, 'Particulars / Description'),
                             ),
                             const SizedBox(height: 16),
 
@@ -750,15 +751,16 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
                                       ? _selectedPartyId
                                       : null,
                                   isExpanded: true,
-                                  decoration: InputDecoration(
-                                    labelText: _selectedPartyType == 'employee'
-                                        ? 'Select Employee *'
+                                  decoration: appInputDecoration(
+                                    label: _selectedPartyType == 'employee'
+                                        ? 'Select Employee'
                                         : (_selectedPartyType == 'vendor'
-                                            ? 'Select Vendor *'
+                                            ? 'Select Vendor'
                                             : (_selectedPartyType == 'client'
-                                                ? 'Select Client *'
-                                                : 'Select Other Party *')),
-                                    border: const OutlineInputBorder(),
+                                                ? 'Select Client'
+                                                : 'Select Other Party')),
+                                    required: true,
+                                    hintText: 'Choose party',
                                     prefixIcon: const Icon(Icons.person_search_outlined),
                                   ),
                                   items: _activePartyItems()
@@ -921,10 +923,10 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
     return InkWell(
       onTap: _selectDate,
       child: InputDecorator(
-        decoration: const InputDecoration(
-          labelText: 'Transaction Date *',
-          border: OutlineInputBorder(),
-          prefixIcon: Icon(Icons.calendar_today_outlined),
+        decoration: appInputDecoration(
+          label: 'Transaction Date',
+          required: true,
+          prefixIcon: const Icon(Icons.calendar_today_outlined),
         ),
         child: Text(
           FormatService.formatDate(_txnDate),
@@ -943,22 +945,20 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
       value: uniqueCats.contains(_selectedCategory) ? _selectedCategory : null,
       items: uniqueCats,
       lookupCategory: lookupCat,
-      decoration: const InputDecoration(
-        labelText: 'Category *',
-        border: OutlineInputBorder(),
-        prefixIcon: Icon(Icons.category_outlined),
+      labelText: 'Category',
+      isRequired: true,
+      decoration: appInputDecoration(
+        label: 'Category',
+        required: true,
+        hintText: 'Select category',
+        prefixIcon: const Icon(Icons.category_outlined),
       ),
       isDense: false,
       onChanged: (val) {
         setState(() => _selectedCategory = val);
       },
       onRefreshRequested: () => _loadInitialData(showLoader: false),
-      validator: (val) {
-        if (val == null || val.isEmpty) {
-          return 'Please select a category';
-        }
-        return null;
-      },
+      validator: (val) => AppValidators.requiredDropdown(val, 'Category'),
     );
   }
 
@@ -966,10 +966,10 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
     return TextFormField(
       controller: _amountCtrl,
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
-      decoration: InputDecoration(
-        labelText: 'Total Amount (${FormatService.currencySymbol}) *',
-        hintText: '0.00',
-        border: const OutlineInputBorder(),
+      decoration: appInputDecoration(
+        label: 'Total Amount (${FormatService.currencySymbol})',
+        required: true,
+        hintText: 'Enter amount',
         prefixIcon: Icon(FormatService.currencyIcon),
       ),
       onChanged: (val) {
@@ -979,16 +979,12 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
         }
         setState(() {});
       },
-      validator: (val) {
-        if (val == null || val.trim().isEmpty) {
-          return 'Amount is required';
-        }
-        final parsed = double.tryParse(val.trim());
-        if (parsed == null || parsed <= 0) {
-          return 'Enter an amount greater than 0';
-        }
-        return null;
-      },
+      validator: (val) => AppValidators.numberField(
+        val,
+        'Total Amount',
+        required: true,
+        allowZero: false,
+      ),
     );
   }
 }

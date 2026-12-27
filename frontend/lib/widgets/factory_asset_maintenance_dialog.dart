@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../services/format_service.dart';
 import 'contextual_lookup_dropdown.dart';
+import 'form_validation_helper.dart';
 
 class FactoryAssetMaintenanceDialog extends StatefulWidget {
   final Map<String, dynamic>? initialData;
@@ -23,7 +24,7 @@ class FactoryAssetMaintenanceDialog extends StatefulWidget {
 
 class _FactoryAssetMaintenanceDialogState
     extends State<FactoryAssetMaintenanceDialog> {
-  final _formKey = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
 
   int? _factoryAssetId;
   DateTime _date = DateTime.now();
@@ -56,6 +57,14 @@ class _FactoryAssetMaintenanceDialogState
   void initState() {
     super.initState();
     _loadData();
+  }
+
+  @override
+  void dispose() {
+    _coordinator.dispose();
+    _otherDescCtrl.dispose();
+    _otherAmountCtrl.dispose();
+    super.dispose();
   }
 
   Future<void> _loadData() async {
@@ -106,8 +115,8 @@ class _FactoryAssetMaintenanceDialogState
         _status = widget.initialData!['status'];
       }
       _otherDescCtrl.text = widget.initialData!['other_description'] ?? '';
-      _otherAmountCtrl.text = (widget.initialData!['other_amount'] ?? 0.0)
-          .toString();
+      final rawOtherAmt = (widget.initialData!['other_amount'] as num?)?.toDouble();
+      _otherAmountCtrl.text = (rawOtherAmt != null && rawOtherAmt > 0) ? rawOtherAmt.toString() : '';
 
       if (widget.initialData!['particulars'] != null) {
         _particulars = List<Map<String, dynamic>>.from(
@@ -170,13 +179,8 @@ class _FactoryAssetMaintenanceDialogState
   }
 
   Future<void> _save() async {
-    if (!_formKey.currentState!.validate()) return;
-    if (_factoryAssetId == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select a factory asset')),
-      );
-      return;
-    }
+    if (!await _coordinator.validateAndFocus()) return;
+    if (_factoryAssetId == null) return;
 
     setState(() => _isSaving = true);
 
@@ -235,7 +239,9 @@ class _FactoryAssetMaintenanceDialogState
         ),
         padding: const EdgeInsets.all(24),
         child: Form(
-          key: _formKey,
+          key: _coordinator.formKey,
+          autovalidateMode: _coordinator.autovalidateMode,
+          onChanged: _coordinator.onFormChanged,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -257,6 +263,9 @@ class _FactoryAssetMaintenanceDialogState
                   ),
                 ],
               ),
+              const AppRequiredLegend(),
+              const SizedBox(height: 8),
+              ValidationSummaryBanner(coordinator: _coordinator),
               const Divider(),
               Expanded(
                 child: SingleChildScrollView(
@@ -267,9 +276,11 @@ class _FactoryAssetMaintenanceDialogState
                         children: [
                           Expanded(
                             child: DropdownButtonFormField<int>(
-                                isExpanded: true,
-                              decoration: const InputDecoration(
-                                labelText: 'Factory Asset',
+                              isExpanded: true,
+                              decoration: appInputDecoration(
+                                label: 'Factory Asset',
+                                required: true,
+                                hintText: 'Select factory asset',
                               ),
                               value: _factoryAssetId,
                               items: _assets
@@ -289,8 +300,7 @@ class _FactoryAssetMaintenanceDialogState
                                       if (val != null)
                                         setState(() => _factoryAssetId = val);
                                     },
-                              validator: (val) =>
-                                  val == null ? 'Factory Asset is required' : null,
+                              validator: (val) => AppValidators.requiredDropdown(val, 'Factory Asset'),
                             ),
                           ),
                           const SizedBox(width: 16),
@@ -298,8 +308,10 @@ class _FactoryAssetMaintenanceDialogState
                             child: InkWell(
                               onTap: () => _pickDate(context),
                               child: InputDecorator(
-                                decoration: const InputDecoration(
-                                  labelText: 'Date',
+                                decoration: appInputDecoration(
+                                  label: 'Date',
+                                  required: true,
+                                  suffixIcon: const Icon(Icons.calendar_today, size: 18),
                                 ),
                                 child: Text(
                                   FormatService.formatDate(_date),
@@ -436,16 +448,24 @@ class _FactoryAssetMaintenanceDialogState
                         builder: (ctx, box) {
                           final descField = TextFormField(
                             controller: _otherDescCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'Other Expenses Description',
+                            decoration: appInputDecoration(
+                              label: 'Other Expenses Description',
+                              hintText: 'Enter description (optional)',
                             ),
                           );
                           final amtField = TextFormField(
                             controller: _otherAmountCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'Other Amount',
+                            decoration: appInputDecoration(
+                              label: 'Other Amount',
+                              hintText: 'Enter amount',
                             ),
-                            keyboardType: TextInputType.number,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            validator: (v) => AppValidators.numberField(
+                              v,
+                              'Other Amount',
+                              required: false,
+                              allowZero: true,
+                            ),
                             onChanged: (val) =>
                                 setState(() => _paid = _totalAmount),
                           );
@@ -543,12 +563,21 @@ class FactoryParticularDialog extends StatefulWidget {
 }
 
 class _FactoryParticularDialogState extends State<FactoryParticularDialog> {
-  final _formKey = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
   String _type = 'Machinery';
   String? _particular;
-  final _unitCtrl = TextEditingController(text: 'Nos');
-  final _countCtrl = TextEditingController(text: '1.0');
+  final _unitCtrl = TextEditingController();
+  final _countCtrl = TextEditingController();
   final _amountCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _coordinator.dispose();
+    _unitCtrl.dispose();
+    _countCtrl.dispose();
+    _amountCtrl.dispose();
+    super.dispose();
+  }
 
   List<String> _types = [];
   Map<String, List<String>> _particularsMap = {};
@@ -609,16 +638,25 @@ class _FactoryParticularDialogState extends State<FactoryParticularDialog> {
     return AlertDialog(
       title: Text(widget.initialData != null ? 'Edit Item' : 'Add Item'),
       content: Form(
-        key: _formKey,
+        key: _coordinator.formKey,
+        autovalidateMode: _coordinator.autovalidateMode,
+        onChanged: _coordinator.onFormChanged,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: AppRequiredLegend(),
+              ),
+              ValidationSummaryBanner(coordinator: _coordinator),
               ContextualLookupDropdown(
                 value: _type,
                 items: _types,
                 lookupCategory: 'Factory Asset Type',
                 labelText: 'Type',
+                isRequired: true,
                 onChanged: (val) {
                   if (val != null) {
                     setState(() {
@@ -635,16 +673,21 @@ class _FactoryParticularDialogState extends State<FactoryParticularDialog> {
                   items: particularsForType,
                   lookupCategory: 'Factory Asset Particular $_type',
                   labelText: 'Particular',
+                  isRequired: true,
+                  hintText: 'Select particular',
                   onChanged: (val) => setState(() => _particular = val),
-                  validator: (val) => val == null ? 'Particular is required' : null,
+                  validator: (val) => AppValidators.requiredDropdown(val, 'Particular'),
                 )
               else
                 TextFormField(
-                  decoration: const InputDecoration(labelText: 'Particular'),
+                  decoration: appInputDecoration(
+                    label: 'Particular',
+                    required: true,
+                    hintText: 'Enter particular',
+                  ),
                   initialValue: _particular,
                   onChanged: (val) => _particular = val,
-                  validator: (val) =>
-                      (val == null || val.isEmpty) ? 'Particular is required' : null,
+                  validator: (val) => AppValidators.requiredText(val, 'Particular'),
                 ),
               const SizedBox(height: 16),
               Row(
@@ -652,21 +695,30 @@ class _FactoryParticularDialogState extends State<FactoryParticularDialog> {
                   Expanded(
                     child: TextFormField(
                       controller: _countCtrl,
-                      decoration: const InputDecoration(labelText: 'Count'),
-                      keyboardType: TextInputType.number,
-                      validator: (val) =>
-                          (val == null || val.isEmpty) ? 'Count is required' : null,
+                      decoration: appInputDecoration(
+                        label: 'Count',
+                        required: true,
+                        hintText: 'Enter count',
+                      ),
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      validator: (val) => AppValidators.numberField(
+                        val,
+                        'Count',
+                        required: true,
+                        allowZero: false,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 16),
                   Expanded(
                     child: TextFormField(
                       controller: _unitCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Unit (e.g. Nos, Kg)',
+                      decoration: appInputDecoration(
+                        label: 'Unit',
+                        required: true,
+                        hintText: 'e.g. Nos, Kg',
                       ),
-                      validator: (val) =>
-                          (val == null || val.isEmpty) ? 'Unit is required' : null,
+                      validator: (val) => AppValidators.requiredText(val, 'Unit'),
                     ),
                   ),
                 ],
@@ -674,12 +726,18 @@ class _FactoryParticularDialogState extends State<FactoryParticularDialog> {
               const SizedBox(height: 16),
               TextFormField(
                 controller: _amountCtrl,
-                decoration: InputDecoration(
-                  labelText: 'Balance Due (${FormatService.currencySymbol})',
+                decoration: appInputDecoration(
+                  label: 'Balance Due (${FormatService.currencySymbol})',
+                  required: true,
+                  hintText: 'Enter amount',
                 ),
-                keyboardType: TextInputType.number,
-                validator: (val) =>
-                    (val == null || val.isEmpty) ? 'Balance Due is required' : null,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                validator: (val) => AppValidators.numberField(
+                  val,
+                  'Balance Due',
+                  required: true,
+                  allowZero: false,
+                ),
               ),
             ],
           ),
@@ -691,8 +749,9 @@ class _FactoryParticularDialogState extends State<FactoryParticularDialog> {
           child: const Text('Cancel'),
         ),
         ElevatedButton(
-          onPressed: () {
-            if (_formKey.currentState!.validate()) {
+          onPressed: () async {
+            if (await _coordinator.validateAndFocus()) {
+              if (!context.mounted) return;
               Navigator.pop(context, {
                 'type': _type,
                 'particular': _particular,
@@ -702,7 +761,7 @@ class _FactoryParticularDialogState extends State<FactoryParticularDialog> {
               });
             }
           },
-          child: const Text('Add'),
+          child: Text(widget.initialData != null ? 'Save' : 'Add'),
         ),
       ],
     );

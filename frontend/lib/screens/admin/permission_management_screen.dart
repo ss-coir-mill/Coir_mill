@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../../providers/company_provider.dart';
 import '../../services/api_service.dart';
 import '../../widgets/custom_scaffold.dart';
+import '../../widgets/form_validation_helper.dart';
 
 class PermissionManagementScreen extends StatefulWidget {
   const PermissionManagementScreen({Key? key}) : super(key: key);
@@ -93,8 +94,9 @@ class _PermissionManagementScreenState extends State<PermissionManagementScreen>
 
     String selectedModule = allModules.contains(initialModule) ? initialModule : allModules.first;
     String selectedAction = allActions.contains(initialAction) ? initialAction : allActions.first;
+    final coordinator = FormValidationCoordinator();
 
-    showDialog(
+    showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
@@ -114,61 +116,72 @@ class _PermissionManagementScreenState extends State<PermissionManagementScreen>
             ],
           ),
           content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const SizedBox(height: 8),
+            child: Form(
+              key: coordinator.formKey,
+              autovalidateMode: coordinator.autovalidateMode,
+              onChanged: coordinator.onFormChanged,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const AppRequiredLegend(),
+                  const SizedBox(height: 8),
+                  ValidationSummaryBanner(coordinator: coordinator),
 
-                // Module Name Dropdown
-                DropdownButtonFormField<String>(
-                  value: selectedModule,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Module Name *',
-                    prefixIcon: Icon(Icons.view_module, color: Colors.teal),
-                    border: OutlineInputBorder(),
-                    contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                  // Module Name Dropdown
+                  DropdownButtonFormField<String>(
+                    value: selectedModule,
+                    isExpanded: true,
+                    decoration: appInputDecoration(
+                      label: 'Module Name',
+                      required: true,
+                      prefixIcon: const Icon(Icons.view_module, color: Colors.teal),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                    ),
+                    items: allModules.map((m) {
+                      final displayName = m[0].toUpperCase() + m.substring(1);
+                      return DropdownMenuItem<String>(
+                        value: m,
+                        child: Text(displayName, overflow: TextOverflow.ellipsis),
+                      );
+                    }).toList(),
+                    validator: (v) => AppValidators.requiredDropdown(v, 'Module Name'),
+                    onChanged: (newMod) {
+                      if (newMod != null) {
+                        setDialogState(() => selectedModule = newMod);
+                        coordinator.onFormChanged();
+                      }
+                    },
                   ),
-                  items: allModules.map((m) {
-                    final displayName = m[0].toUpperCase() + m.substring(1);
-                    return DropdownMenuItem<String>(
-                      value: m,
-                      child: Text(displayName, overflow: TextOverflow.ellipsis),
-                    );
-                  }).toList(),
-                  onChanged: (newMod) {
-                    if (newMod != null) {
-                      setDialogState(() => selectedModule = newMod);
-                    }
-                  },
-                ),
-                const SizedBox(height: 16),
+                  const SizedBox(height: 16),
 
-                // Action Dropdown
-                DropdownButtonFormField<String>(
-                  value: selectedAction,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Action *',
-                    prefixIcon: Icon(Icons.touch_app, color: Colors.teal),
-                    border: OutlineInputBorder(),
-                    contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                  // Action Dropdown
+                  DropdownButtonFormField<String>(
+                    value: selectedAction,
+                    isExpanded: true,
+                    decoration: appInputDecoration(
+                      label: 'Action',
+                      required: true,
+                      prefixIcon: const Icon(Icons.touch_app, color: Colors.teal),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                    ),
+                    items: allActions.map((a) {
+                      final displayName = a[0].toUpperCase() + a.substring(1);
+                      return DropdownMenuItem<String>(
+                        value: a,
+                        child: Text(displayName, overflow: TextOverflow.ellipsis),
+                      );
+                    }).toList(),
+                    validator: (v) => AppValidators.requiredDropdown(v, 'Action'),
+                    onChanged: (newAct) {
+                      if (newAct != null) {
+                        setDialogState(() => selectedAction = newAct);
+                        coordinator.onFormChanged();
+                      }
+                    },
                   ),
-                  items: allActions.map((a) {
-                    final displayName = a[0].toUpperCase() + a.substring(1);
-                    return DropdownMenuItem<String>(
-                      value: a,
-                      child: Text(displayName, overflow: TextOverflow.ellipsis),
-                    );
-                  }).toList(),
-                  onChanged: (newAct) {
-                    if (newAct != null) {
-                      setDialogState(() => selectedAction = newAct);
-                    }
-                  },
-                ),
-              ],
+                ],
+              ),
             ),
           ),
           actions: [
@@ -181,14 +194,12 @@ class _PermissionManagementScreenState extends State<PermissionManagementScreen>
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
               ),
               onPressed: () async {
-                final pageName = selectedModule.trim();
-                final action = selectedAction.trim();
-                if (pageName.isEmpty || action.isEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Module Name and Action are required.')),
-                  );
+                if (!await coordinator.validateAndFocus()) {
+                  setDialogState(() {});
                   return;
                 }
+                final pageName = selectedModule.trim();
+                final action = selectedAction.trim();
 
                 Navigator.pop(ctx);
                 setState(() => _isLoading = true);
@@ -232,7 +243,7 @@ class _PermissionManagementScreenState extends State<PermissionManagementScreen>
           ],
         ),
       ),
-    );
+    ).whenComplete(coordinator.dispose);
   }
 
   Future<void> _deletePermission(Map<String, dynamic> perm) async {

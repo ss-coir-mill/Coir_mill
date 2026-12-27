@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import '../providers/company_provider.dart';
 import 'asset_maintenance_service.dart';
-import '../widgets/maintenance_form_dialog.dart';
+import '../screens/assets/maintenance_form_screen.dart';
 import '../screens/assets/universal_asset_home_screen.dart';
 import '../screens/billing_screen.dart';
 import '../screens/hr_screen.dart';
@@ -175,11 +175,13 @@ class TransactionSourceRegistry {
           try {
             final detail = await _assetMaintService.getMaintenanceDetail(maintId);
             if (detail != null && context.mounted) {
-              await showDialog(
-                context: context,
-                builder: (_) => MaintenanceFormDialog(
-                  existingRecord: detail,
-                  onSaved: () => onRefresh?.call(),
+              await Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => MaintenanceFormScreen(
+                    existingRecord: detail,
+                    onSaved: () => onRefresh?.call(),
+                  ),
                 ),
               );
               return;

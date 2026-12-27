@@ -7,6 +7,7 @@ import '../widgets/custom_scaffold.dart';
 import '../widgets/styled_tab_bar.dart';
 import '../widgets/asset_dialogs.dart';
 import '../widgets/factory_asset_maintenance_dialog.dart';
+import '../widgets/form_validation_helper.dart';
 import 'asset_machine_detail_screen.dart';
 
 class FactoryManagementScreen extends StatefulWidget {
@@ -405,83 +406,98 @@ class _FactoryManagementScreenState extends State<FactoryManagementScreen>
 
   void _showLogHoursDialog(Map<String, dynamic> m) {
     final current = (m['current_hours'] as num?)?.toDouble() ?? 0.0;
-    final ctrl = TextEditingController(text: current.toStringAsFixed(1));
-    showDialog(
+    final coordinator = FormValidationCoordinator();
+    final ctrl = TextEditingController(text: current > 0 ? current.toStringAsFixed(1) : '');
+    showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Log Running Hours - ${m['factory_asset_name']}'),
-        content: SingleChildScrollView(
-          child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Current Meter Reading: ${current.toStringAsFixed(1)} hrs',
-              style: const TextStyle(fontWeight: FontWeight.w600),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text('Log Running Hours - ${m['factory_asset_name']}'),
+          content: SingleChildScrollView(
+            child: Form(
+              key: coordinator.formKey,
+              autovalidateMode: coordinator.autovalidateMode,
+              onChanged: coordinator.onFormChanged,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Current Meter Reading: ${current.toStringAsFixed(1)} hrs',
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 6),
+                  const AppRequiredLegend(),
+                  const SizedBox(height: 8),
+                  ValidationSummaryBanner(coordinator: coordinator),
+                  TextFormField(
+                    controller: ctrl,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    decoration: appInputDecoration(
+                      label: 'New Running Hours',
+                      required: true,
+                      hintText: 'Enter running hours',
+                      suffixText: 'hrs',
+                    ),
+                    validator: (v) {
+                      final numErr = AppValidators.numberField(
+                        v,
+                        'New Running Hours',
+                        allowZero: true,
+                      );
+                      if (numErr != null) return numErr;
+                      final newHours = double.parse(v!.trim());
+                      if (newHours < current) {
+                        return 'Cannot be less than ${current.toStringAsFixed(1)} hrs';
+                      }
+                      return null;
+                    },
+                  ),
+                ],
+              ),
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: ctrl,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-              ),
-              decoration: const InputDecoration(
-                labelText: 'New Running Hours',
-                suffixText: 'hrs',
-                border: OutlineInputBorder(),
-              ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                if (!await coordinator.validateAndFocus()) {
+                  setDlg(() {});
+                  return;
+                }
+                final newHours = double.parse(ctrl.text.trim());
+                if (ctx.mounted) Navigator.pop(ctx);
+                final api = Provider.of<ApiService>(context, listen: false);
+                await api.updateFactoryAsset(
+                  m['id'],
+                  {'current_hours': newHours},
+                );
+                _loadData();
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        'Running hours updated to ${newHours.toStringAsFixed(1)} hrs successfully!',
+                      ),
+                      backgroundColor: Colors.green,
+                    ),
+                  );
+                }
+              },
+              child: const Text('Save Hours'),
             ),
           ],
         ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              final newHours = double.tryParse(ctrl.text.trim());
-              if (newHours == null) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Please enter a valid number')),
-                );
-                return;
-              }
-              if (newHours < current) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      'Validation Error: Running hours cannot decrease from ${current.toStringAsFixed(1)} hrs!',
-                    ),
-                    backgroundColor: Colors.red,
-                  ),
-                );
-                return;
-              }
-              Navigator.pop(ctx);
-              final api = Provider.of<ApiService>(context, listen: false);
-              await api.updateFactoryAsset(
-                m['id'],
-                {'current_hours': newHours},
-              );
-              _loadData();
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      'Running hours updated to ${newHours.toStringAsFixed(1)} hrs successfully!',
-                    ),
-                    backgroundColor: Colors.green,
-                  ),
-                );
-              }
-            },
-            child: const Text('Save Hours'),
-          ),
-        ],
       ),
-    );
+    ).whenComplete(() {
+      coordinator.dispose();
+      ctrl.dispose();
+    });
   }
 
   Widget _buildMaintenanceTab() {

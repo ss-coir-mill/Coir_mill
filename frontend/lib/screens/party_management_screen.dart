@@ -10,6 +10,7 @@ import 'employees_screen.dart';
 import 'financial_period_ledger_screen.dart';
 import 'purchase_screen.dart';
 import 'sales_screen.dart';
+import '../widgets/form_validation_helper.dart';
 import '../widgets/styled_tab_bar.dart';
 
 class PartyManagementScreen extends StatelessWidget {
@@ -207,6 +208,7 @@ class _OtherPartiesTabState extends State<OtherPartiesTab> {
       } catch (_) {}
     }
 
+    final coordinator = FormValidationCoordinator();
     final saved = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -215,52 +217,60 @@ class _OtherPartiesTabState extends State<OtherPartiesTab> {
           content: SizedBox(
             width: 460,
             child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  TextField(
-                    key: const Key('other_party_name_field'),
-                    controller: nameCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Party Name *',
-                      border: OutlineInputBorder(),
-                      isDense: true,
+              child: Form(
+                key: coordinator.formKey,
+                autovalidateMode: coordinator.autovalidateMode,
+                onChanged: coordinator.onFormChanged,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 8),
+                      child: AppRequiredLegend(),
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    key: const Key('other_party_phone_field'),
-                    controller: phoneCtrl,
-                    keyboardType: TextInputType.phone,
-                    decoration: const InputDecoration(
-                      labelText: 'Phone Number',
-                      border: OutlineInputBorder(),
-                      isDense: true,
+                    ValidationSummaryBanner(coordinator: coordinator),
+                    TextFormField(
+                      key: const Key('other_party_name_field'),
+                      controller: nameCtrl,
+                      decoration: appInputDecoration(
+                        label: 'Party Name',
+                        required: true,
+                        hintText: 'Enter party / person name',
+                      ),
+                      validator: (v) => AppValidators.requiredText(v, 'Party Name'),
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    key: const Key('other_party_address_field'),
-                    controller: addressCtrl,
-                    maxLines: 2,
-                    decoration: const InputDecoration(
-                      labelText: 'Address',
-                      border: OutlineInputBorder(),
-                      isDense: true,
+                    const SizedBox(height: 10),
+                    TextFormField(
+                      key: const Key('other_party_phone_field'),
+                      controller: phoneCtrl,
+                      keyboardType: TextInputType.phone,
+                      decoration: appInputDecoration(
+                        label: 'Phone Number',
+                        hintText: 'Enter phone number',
+                      ),
+                      validator: (v) => AppValidators.phone(v, required: false),
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    key: const Key('other_party_remarks_field'),
-                    controller: remarksCtrl,
-                    maxLines: 2,
-                    decoration: const InputDecoration(
-                      labelText: 'Notes / Remarks (Optional)',
-                      border: OutlineInputBorder(),
-                      isDense: true,
+                    const SizedBox(height: 10),
+                    TextFormField(
+                      key: const Key('other_party_address_field'),
+                      controller: addressCtrl,
+                      maxLines: 2,
+                      decoration: appInputDecoration(
+                        label: 'Address',
+                        hintText: 'Enter address',
+                      ),
                     ),
-                  ),
+                    const SizedBox(height: 10),
+                    TextFormField(
+                      key: const Key('other_party_remarks_field'),
+                      controller: remarksCtrl,
+                      maxLines: 2,
+                      decoration: appInputDecoration(
+                        label: 'Notes / Remarks (Optional)',
+                        hintText: 'Enter optional notes',
+                      ),
+                    ),
                   const Divider(height: 20),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -369,18 +379,15 @@ class _OtherPartiesTabState extends State<OtherPartiesTab> {
                 ],
               ),
             ),
+            ),
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
             FilledButton(
               onPressed: () async {
+                if (!await coordinator.validateAndFocus()) return;
+                if (!ctx.mounted) return;
                 final cleanName = nameCtrl.text.trim();
-                if (cleanName.isEmpty) {
-                  ScaffoldMessenger.of(ctx).showSnackBar(
-                    const SnackBar(content: Text('Party Name is required')),
-                  );
-                  return;
-                }
                 final api = Provider.of<ApiService>(ctx, listen: false);
                 final payload = {
                   'name': cleanName,

@@ -19,6 +19,7 @@ import '../services/governance_service.dart';
 import '../widgets/request_edit_delete_dialog.dart';
 import '../widgets/remark_display.dart';
 import '../widgets/payment_splits_editor.dart';
+import '../widgets/form_validation_helper.dart';
 import '../utils/employee_type_helper.dart';
 
 class HrEmployeesScreen extends StatelessWidget {
@@ -220,7 +221,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
         text: hours == hours.roundToDouble() ? hours.toInt().toString() : hours.toString(),
       );
       newPermHoursControllers[empId] = TextEditingController(
-        text: permHours > 0 ? permHours.toString() : '0',
+        text: permHours > 0 ? permHours.toString() : '',
       );
       newPermReasonControllers[empId] = TextEditingController(text: permReason);
     }
@@ -603,7 +604,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
                             _attendanceData[empId]!['status'] = chosen;
                             if (chosen == 'Absent' || chosen == 'Holiday / Not Worked') {
                               _hoursControllers[empId]?.text = '0';
-                              _permHoursControllers[empId]?.text = '0';
+                              _permHoursControllers[empId]?.text = '';
                             } else if (chosen == 'Half Day') {
                               _hoursControllers[empId]?.text = (defDailyHrs * 0.5).toStringAsFixed(1);
                             } else {
@@ -649,6 +650,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
                           onChanged: (_) => setState(() {}),
                           decoration: const InputDecoration(
                             labelText: 'Permission Hours',
+                            hintText: 'Enter hrs',
                             isDense: true,
                             border: OutlineInputBorder(),
                             suffixText: 'hrs',
@@ -1654,7 +1656,14 @@ class _WagesTabState extends State<WagesTab> {
                                 }
                               },
                               child: IgnorePointer(
-                                child: TextField(controller: fromCtrl, decoration: const InputDecoration(labelText: 'From Date', suffixIcon: Icon(Icons.calendar_today), isDense: true, border: OutlineInputBorder())),
+                                child: TextField(
+                                  controller: fromCtrl,
+                                  decoration: appInputDecoration(
+                                    label: 'From Date',
+                                    required: true,
+                                    suffixIcon: const Icon(Icons.calendar_today),
+                                  ),
+                                ),
                               ),
                             ),
                           ),
@@ -1668,11 +1677,19 @@ class _WagesTabState extends State<WagesTab> {
                                     toDate = date;
                                     toCtrl.text = FormatService.formatDate(date);
                                     previewData = null;
+                                    previewError = null;
                                   });
                                 }
                               },
                               child: IgnorePointer(
-                                child: TextField(controller: toCtrl, decoration: const InputDecoration(labelText: 'To Date', suffixIcon: Icon(Icons.calendar_today), isDense: true, border: OutlineInputBorder())),
+                                child: TextField(
+                                  controller: toCtrl,
+                                  decoration: appInputDecoration(
+                                    label: 'To Date',
+                                    required: true,
+                                    suffixIcon: const Icon(Icons.calendar_today),
+                                  ),
+                                ),
                               ),
                             ),
                           ),
@@ -1821,6 +1838,12 @@ class _WagesTabState extends State<WagesTab> {
                 TextButton(onPressed: () => Navigator.pop(dialogCtx), child: const Text('Cancel')),
                 FilledButton.icon(
                   onPressed: () async {
+                    if (toDate.isBefore(fromDate)) {
+                      setDialogState(() {
+                        previewError = 'To Date cannot be before From Date.';
+                      });
+                      return;
+                    }
                     if (selectedEmployeeIds.isEmpty) {
                       setDialogState(() {
                         previewError = 'Please select at least one employee before creating payroll.';
@@ -3202,7 +3225,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     String selectedScope = (existing?['scope']?.toString().toLowerCase() == 'organisation' && canManageOrgWide)
         ? 'organisation'
         : 'company';
-    final formKey = GlobalKey<FormState>();
+    final coordinator = FormValidationCoordinator();
 
     return showDialog<bool>(
       context: parentContext,
@@ -3214,13 +3237,24 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
             return AlertDialog(
               title: Text(isEdit ? 'Edit Holiday' : 'Add Holiday'),
               content: Form(
-                key: formKey,
+                key: coordinator.formKey,
+                autovalidateMode: coordinator.autovalidateMode,
+                onChanged: coordinator.onFormChanged,
                 child: SingleChildScrollView(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text('Holiday Date', style: TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.w600)),
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 8),
+                        child: AppRequiredLegend(),
+                      ),
+                      ValidationSummaryBanner(coordinator: coordinator),
+                      const AppRequiredLabel(
+                        'Holiday Date',
+                        isRequired: true,
+                        style: TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.w600),
+                      ),
                       const SizedBox(height: 4),
                       InkWell(
                         onTap: saving
@@ -3257,22 +3291,21 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                       TextFormField(
                         controller: nameCtrl,
                         enabled: !saving,
-                        decoration: const InputDecoration(
-                          labelText: 'Holiday Name *',
+                        decoration: appInputDecoration(
+                          label: 'Holiday Name',
+                          required: true,
                           hintText: 'e.g. Pongal, Republic Day',
-                          border: OutlineInputBorder(),
                         ),
-                        validator: (val) => (val == null || val.trim().isEmpty) ? 'Holiday name is required' : null,
+                        validator: (val) => AppValidators.requiredText(val, 'Holiday Name'),
                       ),
                       const SizedBox(height: 12),
                       TextFormField(
                         controller: descCtrl,
                         enabled: !saving,
                         maxLines: 2,
-                        decoration: const InputDecoration(
-                          labelText: 'Description (Optional)',
+                        decoration: appInputDecoration(
+                          label: 'Description (Optional)',
                           hintText: 'Optional note about this holiday',
-                          border: OutlineInputBorder(),
                         ),
                       ),
                       const SizedBox(height: 12),
@@ -3325,7 +3358,8 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                   onPressed: saving
                       ? null
                       : () async {
-                          if (!formKey.currentState!.validate()) return;
+                          if (!await coordinator.validateAndFocus()) return;
+                          if (!formCtx.mounted) return;
                           setFormState(() => saving = true);
                           try {
                             final api = Provider.of<ApiService>(context, listen: false);
@@ -3414,7 +3448,8 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
       text: initHours == initHours.roundToDouble() ? initHours.toInt().toString() : initHours.toString(),
     );
     final notesCtrl = TextEditingController(text: existingRecord?['notes']?.toString() ?? '');
-    final permHoursCtrl = TextEditingController(text: existingRecord?['permission_hours']?.toString() ?? '0');
+    final existingPerm = (existingRecord?['permission_hours'] as num?)?.toDouble() ?? 0.0;
+    final permHoursCtrl = TextEditingController(text: existingPerm > 0 ? existingPerm.toString() : '');
     final permReasonCtrl = TextEditingController(text: existingRecord?['permission_reason']?.toString() ?? '');
 
     final double empWageRate = (emp['wage_rate'] as num?)?.toDouble() ?? 0.0;
@@ -3429,6 +3464,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     showDialog(
       context: context,
       builder: (dialogCtx) {
+        final dlgCoordinator = FormValidationCoordinator();
         bool isSaving = false;
         return StatefulBuilder(
           builder: (dialogCtx, setDialogState) {
@@ -3462,11 +3498,16 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                 ],
               ),
               content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (isRecordLocked) ...[
+                child: Form(
+                  key: dlgCoordinator.formKey,
+                  autovalidateMode: dlgCoordinator.autovalidateMode,
+                  onChanged: dlgCoordinator.onFormChanged,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      ValidationSummaryBanner(coordinator: dlgCoordinator),
+                      if (isRecordLocked) ...[
                       Container(
                         margin: const EdgeInsets.only(bottom: 12),
                         padding: const EdgeInsets.all(10),
@@ -3634,14 +3675,19 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                     }),
                     if (!isUnworked) ...[
                       const SizedBox(height: 10),
-                      TextField(
+                      TextFormField(
                         controller: hoursCtrl,
                         onChanged: (_) => setDialogState(() {}),
-                        decoration: InputDecoration(
-                          labelText: 'Actual Working Hours (Default: ${empDailyHours.toStringAsFixed(1)} hrs)',
-                          isDense: true,
-                          border: const OutlineInputBorder(),
+                        decoration: appInputDecoration(
+                          label: 'Actual Working Hours (Default: ${empDailyHours.toStringAsFixed(1)} hrs)',
+                          hintText: 'Leave blank for ${empDailyHours.toStringAsFixed(1)} hrs',
                           suffixText: 'hrs',
+                        ),
+                        validator: (v) => AppValidators.numberField(
+                          v,
+                          'Actual Working Hours',
+                          required: false,
+                          allowZero: true,
                         ),
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                       ),
@@ -3653,23 +3699,31 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                         style: const TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.w600),
                       ),
                       const SizedBox(height: 4),
-                      TextField(
+                      TextFormField(
                         controller: permHoursCtrl,
                         readOnly: !canEnterPerm,
                         onChanged: (_) => setDialogState(() {}),
-                        decoration: InputDecoration(
-                          labelText: 'Permission Hours',
-                          isDense: true,
-                          border: const OutlineInputBorder(),
+                        decoration: appInputDecoration(
+                          label: 'Permission Hours',
+                          hintText: 'Enter permission hrs',
                           helperText: canEnterPerm ? null : 'Permission entry restricted to authorized users',
+                        ),
+                        validator: (v) => AppValidators.numberField(
+                          v,
+                          'Permission Hours',
+                          required: false,
+                          allowZero: true,
                         ),
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                       ),
                       const SizedBox(height: 8),
-                      TextField(
+                      TextFormField(
                         controller: permReasonCtrl,
                         readOnly: !canEnterPerm,
-                        decoration: const InputDecoration(labelText: 'Permission Reason', isDense: true, border: OutlineInputBorder()),
+                        decoration: appInputDecoration(
+                          label: 'Permission Reason',
+                          hintText: 'Enter permission reason',
+                        ),
                       ),
                     ],
                     const SizedBox(height: 10),
@@ -3694,7 +3748,13 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                       ),
                     ),
                     const SizedBox(height: 10),
-                    TextField(controller: notesCtrl, decoration: const InputDecoration(labelText: 'Notes (Optional)', isDense: true, border: OutlineInputBorder())),
+                    TextFormField(
+                      controller: notesCtrl,
+                      decoration: appInputDecoration(
+                        label: 'Notes (Optional)',
+                        hintText: 'Enter attendance notes',
+                      ),
+                    ),
                     if (validationError != null) ...[
                       const SizedBox(height: 10),
                       Container(
@@ -3712,6 +3772,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                       ),
                     ],
                   ],
+                  ),
                 ),
               ),
               actions: [
@@ -3723,18 +3784,14 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                 ),
                 FilledButton(
                   onPressed: (isSaving || isRecordLocked || (needsInactiveConfirm && !confirmInactiveEntry)) ? null : () async {
+                    if (!await dlgCoordinator.validateAndFocus()) {
+                      setDialogState(() {});
+                      return;
+                    }
                     final hrsText = hoursCtrl.text.trim();
-                    final parsedHours = isUnworked ? 0.0 : (hrsText.isEmpty ? empDailyHours : double.tryParse(hrsText));
-                    if (parsedHours == null || parsedHours < 0) {
-                      setDialogState(() => validationError = 'Please enter a valid non-negative Actual Working Hours value.');
-                      return;
-                    }
+                    final parsedHours = isUnworked ? 0.0 : (hrsText.isEmpty ? empDailyHours : double.parse(hrsText));
                     final permText = permHoursCtrl.text.trim();
-                    final parsedPermHours = isUnworked ? 0.0 : (permText.isEmpty ? 0.0 : double.tryParse(permText));
-                    if (parsedPermHours == null || parsedPermHours < 0) {
-                      setDialogState(() => validationError = 'Please enter a valid non-negative Permission Hours value.');
-                      return;
-                    }
+                    final parsedPermHours = isUnworked ? 0.0 : (permText.isEmpty ? 0.0 : double.parse(permText));
                     final permReasonStr = isUnworked ? '' : permReasonCtrl.text.trim();
 
                     setDialogState(() {
@@ -5843,6 +5900,7 @@ class PayslipScreen extends StatefulWidget {
 
 class _PayslipScreenState extends State<PayslipScreen> {
   bool _isLoading = true;
+  final FormValidationCoordinator _coordinator = FormValidationCoordinator();
   List<Map<String, dynamic>> _details = [];
   List<Map<String, dynamic>> _permissionEntries = [];
   List<Map<String, dynamic>> _advanceEntries = [];
@@ -5963,6 +6021,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
 
   @override
   void dispose() {
+    _coordinator.dispose();
     for (final s in _paymentSplitEntries) {
       s.dispose();
     }
@@ -6225,6 +6284,8 @@ class _PayslipScreenState extends State<PayslipScreen> {
   }
 
   Future<void> _handlePaid() async {
+    if (!await _coordinator.validateAndFocus()) return;
+    if (!mounted) return;
     final deduction = double.tryParse(_deductionCtrl.text.trim().isEmpty ? '0' : _deductionCtrl.text.trim());
     final double paidInput = double.tryParse(_paidCtrl.text.trim().isEmpty ? '0' : _paidCtrl.text.trim()) ?? 0.0;
     final double splitSum = PaymentSplitsHelper.totalAmount(_paymentSplitEntries);
@@ -6398,23 +6459,29 @@ class _PayslipScreenState extends State<PayslipScreen> {
           ? const Center(child: CircularProgressIndicator())
           : SingleChildScrollView(
               padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: Colors.blue.shade50,
-                      borderRadius: BorderRadius.circular(8),
+              child: Form(
+                key: _coordinator.formKey,
+                autovalidateMode: _coordinator.autovalidateMode,
+                onChanged: _coordinator.onFormChanged,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Colors.blue.shade50,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        'Period: $fromDate  to  $toDate',
+                        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Colors.blue.shade800),
+                        textAlign: TextAlign.center,
+                      ),
                     ),
-                    child: Text(
-                      'Period: $fromDate  to  $toDate',
-                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Colors.blue.shade800),
-                      textAlign: TextAlign.center,
-                    ),
-                  ),
-                  const SizedBox(height: 24),
+                    const SizedBox(height: 12),
+                    ValidationSummaryBanner(coordinator: _coordinator),
+                    const SizedBox(height: 12),
 
                   // 1. Gross Salary (Before Any Deductions) & Collapsible Earning Details
                   Card(
@@ -6701,15 +6768,21 @@ class _PayslipScreenState extends State<PayslipScreen> {
                               bold: true,
                             )
                           else
-                            TextField(
+                            TextFormField(
                               controller: _deductionCtrl,
-                              decoration: InputDecoration(
-                                labelText: 'Advance Deduction',
+                              decoration: appInputDecoration(
+                                label: 'Advance Deduction',
+                                hintText: 'Enter advance deduction',
                                 helperText: 'Advance Payment Deduction Salary: ${FormatService.formatCurrency(currentDeduction)}',
-                                border: const OutlineInputBorder(),
                                 prefixText: '${FormatService.currencySymbol} ',
                               ),
-                              keyboardType: TextInputType.number,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              validator: (v) => AppValidators.numberField(
+                                v,
+                                'Advance Deduction',
+                                required: false,
+                                allowZero: true,
+                              ),
                               onChanged: (v) {
                                 final newDed = double.tryParse(v.trim()) ?? 0.0;
                                 setState(() {
@@ -6817,13 +6890,14 @@ class _PayslipScreenState extends State<PayslipScreen> {
                         if (widget.payroll['status'] == 'Paid')
                           _payslipRow('Final Net Salary', netSalary, Colors.green.shade800, bold: true, fontSize: 17)
                         else
-                          TextField(
+                          TextFormField(
                             key: const Key('payslip_final_net_salary_field'),
                             controller: _netSalaryCtrl,
                             readOnly: !FormatService.isFinalNetSalaryEditable,
-                            decoration: InputDecoration(
-                              labelText: 'Final Net Salary',
-                              border: const OutlineInputBorder(),
+                            decoration: appInputDecoration(
+                              label: 'Final Net Salary',
+                              required: true,
+                              hintText: 'Enter final net salary',
                               prefixText: '${FormatService.currencySymbol} ',
                               helperText: FormatService.isFinalNetSalaryEditable
                                   ? (_netSalaryManuallyEdited
@@ -6844,6 +6918,13 @@ class _PayslipScreenState extends State<PayslipScreen> {
                                       },
                                     )
                                   : null,
+                            ),
+                            validator: (v) => AppValidators.numberField(
+                              v,
+                              'Final Net Salary',
+                              required: true,
+                              allowZero: true,
+                              allowNegative: true,
                             ),
                             style: TextStyle(
                               fontWeight: FontWeight.bold,
@@ -6947,15 +7028,21 @@ class _PayslipScreenState extends State<PayslipScreen> {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    TextField(
+                    TextFormField(
                       key: const Key('payslip_payment_paid_field'),
                       controller: _paidCtrl,
-                      decoration: InputDecoration(
-                        labelText: 'Payment Paid (Total)',
-                        border: const OutlineInputBorder(),
+                      decoration: appInputDecoration(
+                        label: 'Payment Paid (Total)',
+                        hintText: 'Enter paid amount',
                         prefixText: '${FormatService.currencySymbol} ',
                       ),
-                      keyboardType: TextInputType.number,
+                      validator: (v) => AppValidators.numberField(
+                        v,
+                        'Payment Paid',
+                        required: false,
+                        allowZero: true,
+                      ),
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
                       onChanged: (v) {
                         final parsed = double.tryParse(v.trim()) ?? 0.0;
                         if (_paymentSplitEntries.length == 1) {
@@ -7204,6 +7291,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
                     ),
                   ],
                 ],
+                ),
               ),
             ),
     );
@@ -7230,10 +7318,11 @@ class JobWorkAddDialog extends StatefulWidget {
 
 class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
   static const String _addJobWorkTypeValue = '__add_new_job_work_type__';
+  final _coordinator = FormValidationCoordinator();
   late List<Map<String, dynamic>> _jobTypes;
   late String _selectedJobType;
   final TextEditingController _priceCtrl = TextEditingController();
-  final TextEditingController _qtyCtrl = TextEditingController(text: '1');
+  final TextEditingController _qtyCtrl = TextEditingController();
   late DateTime _selectedDate;
   late TextEditingController _dateCtrl;
   final TextEditingController _remarksCtrl = TextEditingController();
@@ -7313,6 +7402,7 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
 
   @override
   void dispose() {
+    _coordinator.dispose();
     _priceCtrl.dispose();
     _qtyCtrl.dispose();
     _dateCtrl.dispose();
@@ -7386,115 +7476,140 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
             maxHeight: usableHeight * 0.78,
           ),
           child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        key: const Key('jw_type_dropdown'),
-                        value: _jobTypes.any(
-                                (jt) => (jt['name']?.toString() ?? '') == _selectedJobType)
-                            ? _selectedJobType
-                            : null,
-                        isExpanded: true,
-                        hint: const Text('Select or add Job Work Type'),
-                        items: [
-                          ..._jobTypes.map((jt) {
-                            final name = jt['name']?.toString() ?? '';
-                            return DropdownMenuItem<String>(
-                              value: name,
-                              child: Text(name, overflow: TextOverflow.ellipsis),
-                            );
-                          }),
-                          DropdownMenuItem<String>(
-                            value: _addJobWorkTypeValue,
-                            child: Row(
-                              children: [
-                                Icon(Icons.add_circle_outline, size: 17, color: theme.primaryColor),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: Text(
-                                    'Add Job Work Type (Settings & Config)',
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: theme.primaryColor,
-                                      fontWeight: FontWeight.w600,
+            child: Form(
+              key: _coordinator.formKey,
+              autovalidateMode: _coordinator.autovalidateMode,
+              onChanged: _coordinator.onFormChanged,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 8),
+                    child: AppRequiredLegend(),
+                  ),
+                  ValidationSummaryBanner(coordinator: _coordinator),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          key: const Key('jw_type_dropdown'),
+                          value: _jobTypes.any(
+                                  (jt) => (jt['name']?.toString() ?? '') == _selectedJobType)
+                              ? _selectedJobType
+                              : null,
+                          isExpanded: true,
+                          hint: const Text('Select or add Job Work Type'),
+                          validator: (v) => AppValidators.requiredDropdown(v, 'Job Work Type'),
+                          items: [
+                            ..._jobTypes.map((jt) {
+                              final name = jt['name']?.toString() ?? '';
+                              return DropdownMenuItem<String>(
+                                value: name,
+                                child: Text(name, overflow: TextOverflow.ellipsis),
+                              );
+                            }),
+                            DropdownMenuItem<String>(
+                              value: _addJobWorkTypeValue,
+                              child: Row(
+                                children: [
+                                  Icon(Icons.add_circle_outline, size: 17, color: theme.primaryColor),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      'Add Job Work Type (Settings & Config)',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: theme.primaryColor,
+                                        fontWeight: FontWeight.w600,
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
+                          ],
+                          onChanged: (v) async {
+                            if (v == _addJobWorkTypeValue) {
+                              await _openJobWorkTypesSettingsPage();
+                            } else if (v != null) {
+                              setState(() {
+                                _selectedJobType = v;
+                                _syncRemarksFromSelectedJobType();
+                              });
+                            }
+                          },
+                          decoration: appInputDecoration(
+                            label: 'Job Work Type',
+                            required: true,
+                            hintText: 'Select Job Work Type',
                           ),
-                        ],
-                        onChanged: (v) async {
-                          if (v == _addJobWorkTypeValue) {
-                            await _openJobWorkTypesSettingsPage();
-                          } else if (v != null) {
-                            setState(() {
-                              _selectedJobType = v;
-                              _syncRemarksFromSelectedJobType();
-                            });
-                          }
-                        },
-                        decoration: const InputDecoration(
-                          labelText: 'Job Work Type',
-                          isDense: true,
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    OutlinedButton.icon(
-                      key: const Key('jw_add_type_btn'),
-                      style: OutlinedButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                      const SizedBox(width: 8),
+                      OutlinedButton.icon(
+                        key: const Key('jw_add_type_btn'),
+                        style: OutlinedButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                        ),
+                        onPressed: _openJobWorkTypesSettingsPage,
+                        icon: const Icon(Icons.add, size: 17),
+                        label: const Text('Add Type', style: TextStyle(fontSize: 12)),
                       ),
-                      onPressed: _openJobWorkTypesSettingsPage,
-                      icon: const Icon(Icons.add, size: 17),
-                      label: const Text('Add Type', style: TextStyle(fontSize: 12)),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        key: const Key('jw_price_field'),
-                        controller: _priceCtrl,
-                        decoration: InputDecoration(
-                          labelText:
-                              'Price / Unit (${FormatService.currencySymbol})',
-                          prefixText: '${FormatService.currencySymbol} ',
-                          isDense: true,
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          key: const Key('jw_price_field'),
+                          controller: _priceCtrl,
+                          decoration: appInputDecoration(
+                            label: 'Price / Unit (${FormatService.currencySymbol})',
+                            required: true,
+                            hintText: 'Enter price per unit',
+                            prefixText: '${FormatService.currencySymbol} ',
+                          ),
+                          validator: (v) => AppValidators.numberField(
+                            v,
+                            'Price / Unit',
+                            required: true,
+                            allowZero: false,
+                          ),
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          onChanged: (_) => setState(() {}),
                         ),
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
-                        ),
-                        onChanged: (_) => setState(() {}),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: TextField(
-                        key: const Key('jw_qty_field'),
-                        controller: _qtyCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Quantity',
-                          isDense: true,
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextFormField(
+                          key: const Key('jw_qty_field'),
+                          controller: _qtyCtrl,
+                          decoration: appInputDecoration(
+                            label: 'Quantity',
+                            required: true,
+                            hintText: 'Enter quantity',
+                          ),
+                          validator: (v) => AppValidators.numberField(
+                            v,
+                            'Quantity',
+                            required: true,
+                            allowZero: false,
+                          ),
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          onChanged: (_) => setState(() {}),
                         ),
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
-                        ),
-                        onChanged: (_) => setState(() {}),
                       ),
-                    ),
-                  ],
-                ),
+                    ],
+                  ),
                 const SizedBox(height: 10),
                 InkWell(
                   onTap: () async {
@@ -7602,10 +7717,23 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
                 Row(
                   children: [
                     Expanded(
-                      child: Text(
-                        'Assign Employees (${_selectedEmployees.length}/${widget.employees.length})',
-                        style: const TextStyle(fontWeight: FontWeight.bold),
-                        overflow: TextOverflow.ellipsis,
+                      child: Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              'Assign Employees (${_selectedEmployees.length}/${widget.employees.length})',
+                              style: const TextStyle(fontWeight: FontWeight.bold),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const Text(
+                            ' *',
+                            style: TextStyle(
+                              color: Color(0xFFC62828),
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     TextButton(
@@ -7690,16 +7818,28 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
                   onChanged: (_) => setState(() {}),
                 ),
                 const SizedBox(height: 8),
-                Container(
-                  height: listHeight,
-                  decoration: BoxDecoration(
-                    border: Border.all(
-                      color: isDark
-                          ? Colors.grey.shade700
-                          : Colors.grey.shade300,
-                    ),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
+                FormField<int>(
+                  key: ValueKey('jw_emp_sel_${_selectedEmployees.length}'),
+                  initialValue: _selectedEmployees.length,
+                  validator: (_) => _selectedEmployees.isEmpty
+                      ? 'Please select at least one employee'
+                      : null,
+                  builder: (empFieldState) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        height: listHeight,
+                        decoration: BoxDecoration(
+                          border: Border.all(
+                            color: empFieldState.hasError
+                                ? const Color(0xFFC62828)
+                                : (isDark
+                                    ? Colors.grey.shade700
+                                    : Colors.grey.shade300),
+                            width: empFieldState.hasError ? 1.5 : 1,
+                          ),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
                   child: filteredEmployees.isEmpty
                       ? const Center(
                           child: Text(
@@ -7851,7 +7991,19 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
                           ),
                         ),
                 ),
+                if (empFieldState.hasError)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 12, top: 6),
+                    child: Text(
+                      empFieldState.errorText!,
+                      style: const TextStyle(color: Color(0xFFC62828), fontSize: 12, fontWeight: FontWeight.w500),
+                    ),
+                  ),
               ],
+            ),
+            ),
+              ],
+            ),
             ),
           ),
         ),
@@ -7864,30 +8016,9 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
         FilledButton(
           key: const Key('jw_save_btn'),
           onPressed: () async {
-            if (_selectedJobType.isEmpty) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('Please select a valid Job Work Type.'),
-                ),
-              );
-              return;
-            }
-            if (price <= 0 || qty <= 0) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('Please enter valid Price and Quantity.'),
-                ),
-              );
-              return;
-            }
-            if (_selectedEmployees.isEmpty) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text(
-                    'Please select at least one employee for the job.',
-                  ),
-                ),
-              );
+            if (!await _coordinator.validateAndFocus()) return;
+            if (!mounted) return;
+            if (_selectedJobType.isEmpty || price <= 0 || qty <= 0 || _selectedEmployees.isEmpty) {
               return;
             }
 

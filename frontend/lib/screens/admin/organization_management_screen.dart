@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../../providers/company_provider.dart';
 import '../../services/api_service.dart';
 import '../../widgets/custom_scaffold.dart';
+import '../../widgets/form_validation_helper.dart';
 
 class OrganizationManagementScreen extends StatefulWidget {
   final bool openAddDialog;
@@ -134,7 +135,8 @@ class OrganizationManagementScreen extends StatefulWidget {
       return buildPlaceholderIcon();
     }
 
-    showDialog(
+    final coordinator = FormValidationCoordinator();
+    showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
@@ -149,11 +151,18 @@ class OrganizationManagementScreen extends StatefulWidget {
           content: SingleChildScrollView(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 500),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Actual Profile Picture / Logo Picker & Preview
+              child: Form(
+                key: coordinator.formKey,
+                autovalidateMode: coordinator.autovalidateMode,
+                onChanged: coordinator.onFormChanged,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const AppRequiredLegend(),
+                    const SizedBox(height: 8),
+                    ValidationSummaryBanner(coordinator: coordinator),
+                    // Actual Profile Picture / Logo Picker & Preview
                   Center(
                     child: Column(
                       children: [
@@ -249,44 +258,46 @@ class OrganizationManagementScreen extends StatefulWidget {
                   ),
                   const SizedBox(height: 16),
 
-                  TextField(
+                  TextFormField(
                     controller: nameCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Org Name *',
+                    decoration: appInputDecoration(
+                      label: 'Org Name',
+                      required: true,
                       hintText: 'e.g. SS Group',
-                      border: OutlineInputBorder(),
                     ),
+                    validator: (v) => AppValidators.requiredText(v, 'Org Name'),
                   ),
                   const SizedBox(height: 12),
 
-                  TextField(
+                  TextFormField(
                     controller: founderCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Founder Name',
+                    decoration: appInputDecoration(
+                      label: 'Founder Name',
                       hintText: 'e.g. Saravanan Ganesan',
-                      prefixIcon: Icon(Icons.person_outline),
-                      border: OutlineInputBorder(),
+                      prefixIcon: const Icon(Icons.person_outline),
                     ),
                   ),
                   const SizedBox(height: 12),
 
                   LayoutBuilder(
                     builder: (ctx, box) {
-                      final phoneField = TextField(
+                      final phoneField = TextFormField(
                         controller: phoneCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Phone',
-                          prefixIcon: Icon(Icons.phone_outlined),
-                          border: OutlineInputBorder(),
+                        decoration: appInputDecoration(
+                          label: 'Phone',
+                          hintText: 'Enter phone number',
+                          prefixIcon: const Icon(Icons.phone_outlined),
                         ),
+                        validator: (v) => AppValidators.phone(v, required: false),
                       );
-                      final emailField = TextField(
+                      final emailField = TextFormField(
                         controller: emailCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Email',
-                          prefixIcon: Icon(Icons.email_outlined),
-                          border: OutlineInputBorder(),
+                        decoration: appInputDecoration(
+                          label: 'Email',
+                          hintText: 'Enter email address',
+                          prefixIcon: const Icon(Icons.email_outlined),
                         ),
+                        validator: (v) => AppValidators.email(v, required: false),
                       );
                       if (box.maxWidth < 340) {
                         return Column(
@@ -308,27 +319,27 @@ class OrganizationManagementScreen extends StatefulWidget {
                   ),
                   const SizedBox(height: 12),
 
-                  TextField(
+                  TextFormField(
                     controller: addressCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Address',
-                      prefixIcon: Icon(Icons.location_on_outlined),
-                      border: OutlineInputBorder(),
+                    decoration: appInputDecoration(
+                      label: 'Address',
+                      hintText: 'Enter organisation address',
+                      prefixIcon: const Icon(Icons.location_on_outlined),
                     ),
                     maxLines: 2,
                   ),
                   const SizedBox(height: 12),
 
-                  TextField(
+                  TextFormField(
                     controller: descCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Description',
+                    decoration: appInputDecoration(
+                      label: 'Description',
                       hintText: 'Brief summary of the organisation vision and operations',
-                      border: OutlineInputBorder(),
                     ),
                     maxLines: 2,
                   ),
                 ],
+                ),
               ),
             ),
           ),
@@ -339,13 +350,11 @@ class OrganizationManagementScreen extends StatefulWidget {
             ),
             ElevatedButton(
               onPressed: () async {
-                final name = nameCtrl.text.trim();
-                if (name.isEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Organisation Name is required.')),
-                  );
+                if (!await coordinator.validateAndFocus()) {
+                  setDialogState(() {});
                   return;
                 }
+                final name = nameCtrl.text.trim();
                 final code = (isEdit && org['code'] != null && org['code'].toString().isNotEmpty)
                     ? org['code'].toString()
                     : name.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_').toUpperCase();

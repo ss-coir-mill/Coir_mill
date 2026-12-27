@@ -8,6 +8,7 @@ import '../services/api_service.dart';
 import '../services/sync_service.dart';
 import '../widgets/appearance_format_settings_sections.dart';
 import '../widgets/custom_scaffold.dart';
+import '../widgets/form_validation_helper.dart';
 import '../widgets/remark_display.dart';
 import '../widgets/styled_tab_bar.dart';
 import 'package:image_picker/image_picker.dart';
@@ -746,9 +747,12 @@ class _AppConfigListState extends State<AppConfigList> {
   }
 
   Future<String?> _showAddEditDialog([Map<String, dynamic>? item]) async {
+    final coordinator = FormValidationCoordinator();
     final nameCtrl = TextEditingController(text: item?['name']);
     final descCtrl = TextEditingController(text: item?['description']?.toString() ?? '');
-    final sortOrderCtrl = TextEditingController(text: (item?['sort_order'] ?? 0).toString());
+    final sortOrderCtrl = TextEditingController(
+      text: item != null && item['sort_order'] != null ? item['sort_order'].toString() : '',
+    );
     bool isActive = (item?['status'] ?? 'Active') == 'Active';
     final bool isPaymentMode = widget.category == 'Payment Mode';
     final existingExtra = _parseConfigExtraData(item?['extra_data']);
@@ -772,327 +776,355 @@ class _AppConfigListState extends State<AppConfigList> {
     String? dialogError;
     bool isSaving = false;
 
-    final res = await showDialog<String>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(item == null ? 'Add ${widget.category}' : 'Edit ${widget.category}'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (dialogError != null) ...[
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(10),
-                    margin: const EdgeInsets.only(bottom: 12),
-                    decoration: BoxDecoration(
-                      color: Colors.red.shade50,
-                      border: Border.all(color: Colors.red.shade300),
-                      borderRadius: BorderRadius.circular(6),
+    String? res;
+    try {
+      res = await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDialogState) => AlertDialog(
+            title: Text(item == null ? 'Add ${widget.category}' : 'Edit ${widget.category}'),
+            content: SingleChildScrollView(
+              child: Form(
+                key: coordinator.formKey,
+                autovalidateMode: coordinator.autovalidateMode,
+                onChanged: coordinator.onFormChanged,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const AppRequiredLegend(),
+                    const SizedBox(height: 8),
+                    ValidationSummaryBanner(coordinator: coordinator),
+                    if (dialogError != null) ...[
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        margin: const EdgeInsets.only(bottom: 12),
+                        decoration: BoxDecoration(
+                          color: Colors.red.shade50,
+                          border: Border.all(color: Colors.red.shade300),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.error_outline, color: Colors.red, size: 20),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                dialogError!,
+                                style: const TextStyle(color: Colors.red, fontSize: 13),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    TextFormField(
+                      key: const Key('config_name_field'),
+                      controller: nameCtrl,
+                      autofocus: true,
+                      enabled: !isSaving,
+                      onChanged: isPaymentMode
+                          ? (v) {
+                              if (!modeTypeManuallyChosen) {
+                                setDialogState(() {
+                                  selectedModeType = _inferPaymentModeCategory(v);
+                                });
+                              }
+                            }
+                          : null,
+                      decoration: appInputDecoration(
+                        label: widget.category == 'Payment Mode'
+                            ? 'Payment Mode Name'
+                            : widget.category == 'General Expense Category'
+                                ? 'Expense Category Name'
+                                : widget.category == 'General Income Category'
+                                    ? 'Income Category Name'
+                                    : 'Name',
+                        required: true,
+                        hintText: widget.category == 'Payment Mode'
+                            ? 'e.g. UPI, Bank Transfer, RTGS'
+                            : widget.category == 'General Expense Category'
+                                ? 'e.g. Office Supplies, Electricity, Travel'
+                                : widget.category == 'General Income Category'
+                                    ? 'e.g. Scrap Sale, Bank Interest, Rental'
+                                    : 'Enter ${widget.category.toLowerCase()} name',
+                      ),
+                      validator: (v) => AppValidators.requiredText(v, widget.category),
                     ),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.error_outline, color: Colors.red, size: 20),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            dialogError!,
-                            style: const TextStyle(color: Colors.red, fontSize: 13),
+                    if (isPaymentMode) ...[
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<String>(
+                        key: const Key('pm_mode_type_dropdown'),
+                        initialValue: selectedModeType,
+                        isExpanded: true,
+                        decoration: appInputDecoration(
+                          label: 'Mode Category',
+                          required: true,
+                        ),
+                        items: _paymentModeCategories
+                            .map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis)))
+                            .toList(),
+                        validator: (v) => AppValidators.requiredDropdown(v, 'Mode Category'),
+                        onChanged: isSaving
+                            ? null
+                            : (val) {
+                                if (val != null) {
+                                  setDialogState(() {
+                                    modeTypeManuallyChosen = true;
+                                    selectedModeType = val;
+                                    dialogError = null;
+                                  });
+                                  coordinator.onFormChanged();
+                                }
+                              },
+                      ),
+                      if (selectedModeType == 'UPI') ...[
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          key: const Key('pm_upi_id_field'),
+                          controller: upiIdCtrl,
+                          enabled: !isSaving,
+                          decoration: appInputDecoration(
+                            label: 'Default UPI ID / VPA (Optional)',
+                            hintText: 'e.g. coirmill@upi',
+                          ),
+                          validator: (v) {
+                            final upiVal = (v ?? '').trim();
+                            if (upiVal.isNotEmpty && (!upiVal.contains('@') || upiVal.contains(' '))) {
+                              return 'Enter a valid UPI ID (e.g. business@upi)';
+                            }
+                            return null;
+                          },
+                        ),
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          key: const Key('pm_upi_provider_field'),
+                          controller: upiProviderCtrl,
+                          enabled: !isSaving,
+                          decoration: appInputDecoration(
+                            label: 'UPI App / Handle (Optional)',
+                            hintText: 'e.g. GPay / PhonePe / Paytm',
+                          ),
+                        ),
+                      ] else if (selectedModeType == 'Bank Transfer') ...[
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          key: const Key('pm_transfer_rail_field'),
+                          controller: transferRailCtrl,
+                          enabled: !isSaving,
+                          decoration: appInputDecoration(
+                            label: 'Transfer Method / Rail (Optional)',
+                            hintText: 'e.g. NEFT / RTGS / IMPS / Direct',
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          key: const Key('pm_bank_note_field'),
+                          controller: bankNoteCtrl,
+                          enabled: !isSaving,
+                          decoration: appInputDecoration(
+                            label: 'Clearing / Bank Instructions (Optional)',
+                            hintText: 'Optional clearing or settlement instructions',
+                          ),
+                        ),
+                      ] else if (selectedModeType == 'Cheque') ...[
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          key: const Key('pm_cheque_type_field'),
+                          controller: chequeTypeCtrl,
+                          enabled: !isSaving,
+                          decoration: appInputDecoration(
+                            label: 'Cheque / DD Type (Optional)',
+                            hintText: 'e.g. Account Payee / PDC / Demand Draft',
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          key: const Key('pm_clearing_days_field'),
+                          controller: clearingDaysCtrl,
+                          enabled: !isSaving,
+                          keyboardType: TextInputType.number,
+                          decoration: appInputDecoration(
+                            label: 'Clearing Days (Optional)',
+                            hintText: 'e.g. 2',
+                          ),
+                          validator: (v) {
+                            final clearVal = (v ?? '').trim();
+                            if (clearVal.isEmpty) return null;
+                            final parsedDays = int.tryParse(clearVal);
+                            if (parsedDays == null || parsedDays < 0) {
+                              return 'Clearing Days must be a valid non-negative integer';
+                            }
+                            return null;
+                          },
+                        ),
+                      ] else if (selectedModeType == 'Card') ...[
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          key: const Key('pm_card_network_field'),
+                          controller: cardNetworkCtrl,
+                          enabled: !isSaving,
+                          decoration: appInputDecoration(
+                            label: 'Card Network / POS (Optional)',
+                            hintText: 'e.g. Visa / Mastercard / RuPay',
+                          ),
+                        ),
+                      ] else if (selectedModeType == 'Other') ...[
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          key: const Key('pm_other_note_field'),
+                          controller: otherNoteCtrl,
+                          enabled: !isSaving,
+                          decoration: appInputDecoration(
+                            label: 'Mode Details / Instructions (Optional)',
+                            hintText: 'Enter mode notes or instructions',
                           ),
                         ),
                       ],
-                    ),
-                  ),
-                ],
-                TextField(
-                  key: const Key('config_name_field'),
-                  controller: nameCtrl,
-                  autofocus: true,
-                  enabled: !isSaving,
-                  onChanged: isPaymentMode
-                      ? (v) {
-                          if (!modeTypeManuallyChosen) {
-                            setDialogState(() {
-                              selectedModeType = _inferPaymentModeCategory(v);
-                            });
-                          }
-                        }
-                      : null,
-                  decoration: InputDecoration(
-                    labelText: widget.category == 'Payment Mode'
-                        ? 'Payment Mode Name *'
-                        : widget.category == 'General Expense Category'
-                            ? 'Expense Category Name *'
-                            : widget.category == 'General Income Category'
-                                ? 'Income Category Name *'
-                                : 'Name *',
-                    hintText: widget.category == 'Payment Mode'
-                        ? 'e.g. UPI, Bank Transfer, RTGS'
-                        : widget.category == 'General Expense Category'
-                            ? 'e.g. Office Supplies, Electricity, Travel'
-                            : widget.category == 'General Income Category'
-                                ? 'e.g. Scrap Sale, Bank Interest, Rental'
-                                : null,
-                    border: const OutlineInputBorder(),
-                  ),
-                ),
-                if (isPaymentMode) ...[
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    key: const Key('pm_mode_type_dropdown'),
-                    initialValue: selectedModeType,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Mode Category *',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: _paymentModeCategories
-                        .map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis)))
-                        .toList(),
-                    onChanged: isSaving
-                        ? null
-                        : (val) {
-                            if (val != null) {
-                              setDialogState(() {
-                                modeTypeManuallyChosen = true;
-                                selectedModeType = val;
-                                dialogError = null;
-                              });
-                            }
-                          },
-                  ),
-                  if (selectedModeType == 'UPI') ...[
+                      if (selectedModeType != 'Cash') ...[
+                        const SizedBox(height: 6),
+                        SwitchListTile(
+                          key: const Key('pm_requires_ref_switch'),
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(
+                            selectedModeType == 'Cheque'
+                                ? 'Require Cheque Number / Ref'
+                                : 'Require Transaction Ref / UTR',
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                          value: requiresRef,
+                          onChanged: isSaving ? null : (val) => setDialogState(() => requiresRef = val),
+                        ),
+                      ],
+                    ],
                     const SizedBox(height: 12),
-                    TextField(
-                      key: const Key('pm_upi_id_field'),
-                      controller: upiIdCtrl,
+                    TextFormField(
+                      controller: descCtrl,
                       enabled: !isSaving,
-                      decoration: const InputDecoration(
-                        labelText: 'Default UPI ID / VPA (Optional)',
-                        hintText: 'e.g. coirmill@upi',
-                        border: OutlineInputBorder(),
+                      decoration: appInputDecoration(
+                        label: 'Description',
+                        hintText: 'Brief description of this lookup option',
                       ),
                     ),
                     const SizedBox(height: 12),
-                    TextField(
-                      key: const Key('pm_upi_provider_field'),
-                      controller: upiProviderCtrl,
-                      enabled: !isSaving,
-                      decoration: const InputDecoration(
-                        labelText: 'UPI App / Handle (Optional)',
-                        hintText: 'e.g. GPay / PhonePe / Paytm',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ] else if (selectedModeType == 'Bank Transfer') ...[
-                    const SizedBox(height: 12),
-                    TextField(
-                      key: const Key('pm_transfer_rail_field'),
-                      controller: transferRailCtrl,
-                      enabled: !isSaving,
-                      decoration: const InputDecoration(
-                        labelText: 'Transfer Method / Rail (Optional)',
-                        hintText: 'e.g. NEFT / RTGS / IMPS / Direct',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      key: const Key('pm_bank_note_field'),
-                      controller: bankNoteCtrl,
-                      enabled: !isSaving,
-                      decoration: const InputDecoration(
-                        labelText: 'Clearing / Bank Instructions (Optional)',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ] else if (selectedModeType == 'Cheque') ...[
-                    const SizedBox(height: 12),
-                    TextField(
-                      key: const Key('pm_cheque_type_field'),
-                      controller: chequeTypeCtrl,
-                      enabled: !isSaving,
-                      decoration: const InputDecoration(
-                        labelText: 'Cheque / DD Type (Optional)',
-                        hintText: 'e.g. Account Payee / PDC / Demand Draft',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      key: const Key('pm_clearing_days_field'),
-                      controller: clearingDaysCtrl,
+                    TextFormField(
+                      controller: sortOrderCtrl,
                       enabled: !isSaving,
                       keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(
-                        labelText: 'Clearing Days (Optional)',
-                        hintText: 'e.g. 2',
-                        border: OutlineInputBorder(),
+                      decoration: appInputDecoration(
+                        label: 'Display Order',
+                        hintText: 'Numeric display order (e.g. 1, 2, 3)',
                       ),
+                      validator: (v) {
+                        final raw = (v ?? '').trim();
+                        if (raw.isEmpty) return null;
+                        if (int.tryParse(raw) == null) return 'Enter a whole number';
+                        return null;
+                      },
                     ),
-                  ] else if (selectedModeType == 'Card') ...[
                     const SizedBox(height: 12),
-                    TextField(
-                      key: const Key('pm_card_network_field'),
-                      controller: cardNetworkCtrl,
-                      enabled: !isSaving,
-                      decoration: const InputDecoration(
-                        labelText: 'Card Network / POS (Optional)',
-                        hintText: 'e.g. Visa / Mastercard / RuPay',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ] else if (selectedModeType == 'Other') ...[
-                    const SizedBox(height: 12),
-                    TextField(
-                      key: const Key('pm_other_note_field'),
-                      controller: otherNoteCtrl,
-                      enabled: !isSaving,
-                      decoration: const InputDecoration(
-                        labelText: 'Mode Details / Instructions (Optional)',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ],
-                  if (selectedModeType != 'Cash') ...[
-                    const SizedBox(height: 6),
                     SwitchListTile(
-                      key: const Key('pm_requires_ref_switch'),
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(
-                        selectedModeType == 'Cheque'
-                            ? 'Require Cheque Number / Ref'
-                            : 'Require Transaction Ref / UTR',
-                        style: const TextStyle(fontSize: 13),
-                      ),
-                      value: requiresRef,
-                      onChanged: isSaving ? null : (val) => setDialogState(() => requiresRef = val),
+                      title: const Text('Status (Active / Inactive)'),
+                      value: isActive,
+                      onChanged: isSaving ? null : (val) => setDialogState(() => isActive = val),
                     ),
                   ],
-                ],
-                const SizedBox(height: 12),
-                TextField(
-                  controller: descCtrl,
-                  enabled: !isSaving,
-                  decoration: const InputDecoration(
-                    labelText: 'Description',
-                    hintText: 'Brief description of this lookup option',
-                    border: OutlineInputBorder(),
-                  ),
                 ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: sortOrderCtrl,
-                  enabled: !isSaving,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Display Order',
-                    hintText: 'Numeric display order (e.g. 1, 2, 3)',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                SwitchListTile(
-                  title: const Text('Status (Active / Inactive)'),
-                  value: isActive,
-                  onChanged: isSaving ? null : (val) => setDialogState(() => isActive = val),
-                ),
-              ],
+              ),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: isSaving ? null : () => Navigator.pop(ctx, null),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: isSaving ? null : () async {
-                final trimmed = nameCtrl.text.trim();
-                if (trimmed.isEmpty) {
-                  setDialogState(() => dialogError = 'Name cannot be empty.');
-                  return;
-                }
-                String? extraDataJson;
-                if (isPaymentMode) {
-                  final upiVal = upiIdCtrl.text.trim();
-                  if (selectedModeType == 'UPI' &&
-                      upiVal.isNotEmpty &&
-                      (!upiVal.contains('@') || upiVal.contains(' '))) {
-                    setDialogState(() => dialogError = 'Please enter a valid UPI ID (e.g. business@upi).');
+            actions: [
+              TextButton(
+                onPressed: isSaving ? null : () => Navigator.pop(ctx, null),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: isSaving ? null : () async {
+                  if (!await coordinator.validateAndFocus()) {
+                    setDialogState(() {});
                     return;
                   }
-                  final clearVal = clearingDaysCtrl.text.trim();
-                  if (selectedModeType == 'Cheque' && clearVal.isNotEmpty) {
-                    final parsedDays = int.tryParse(clearVal);
-                    if (parsedDays == null || parsedDays < 0) {
-                      setDialogState(() => dialogError = 'Clearing Days must be a valid non-negative number.');
+                  final trimmed = nameCtrl.text.trim();
+                  String? extraDataJson;
+                  if (isPaymentMode) {
+                    final upiVal = upiIdCtrl.text.trim();
+                    final clearVal = clearingDaysCtrl.text.trim();
+                    final extraMap = <String, dynamic>{
+                      'mode_type': selectedModeType,
+                      if (upiVal.isNotEmpty) 'upi_id': upiVal,
+                      if (upiProviderCtrl.text.trim().isNotEmpty) 'provider': upiProviderCtrl.text.trim(),
+                      if (transferRailCtrl.text.trim().isNotEmpty) 'rail': transferRailCtrl.text.trim(),
+                      if (bankNoteCtrl.text.trim().isNotEmpty) 'bank_note': bankNoteCtrl.text.trim(),
+                      if (chequeTypeCtrl.text.trim().isNotEmpty) 'cheque_type': chequeTypeCtrl.text.trim(),
+                      if (clearVal.isNotEmpty) 'clearing_days': int.parse(clearVal),
+                      if (cardNetworkCtrl.text.trim().isNotEmpty) 'card_network': cardNetworkCtrl.text.trim(),
+                      if (otherNoteCtrl.text.trim().isNotEmpty) 'note': otherNoteCtrl.text.trim(),
+                      if (selectedModeType != 'Cash' && requiresRef) 'req_ref': true,
+                    };
+                    extraDataJson = jsonEncode(extraMap);
+                    if (extraDataJson.length > 255) {
+                      setDialogState(() => dialogError = 'Mode configuration details exceed 255 characters. Shorten optional notes.');
                       return;
                     }
                   }
-                  final extraMap = <String, dynamic>{
-                    'mode_type': selectedModeType,
-                    if (upiVal.isNotEmpty) 'upi_id': upiVal,
-                    if (upiProviderCtrl.text.trim().isNotEmpty) 'provider': upiProviderCtrl.text.trim(),
-                    if (transferRailCtrl.text.trim().isNotEmpty) 'rail': transferRailCtrl.text.trim(),
-                    if (bankNoteCtrl.text.trim().isNotEmpty) 'bank_note': bankNoteCtrl.text.trim(),
-                    if (chequeTypeCtrl.text.trim().isNotEmpty) 'cheque_type': chequeTypeCtrl.text.trim(),
-                    if (clearVal.isNotEmpty) 'clearing_days': int.parse(clearVal),
-                    if (cardNetworkCtrl.text.trim().isNotEmpty) 'card_network': cardNetworkCtrl.text.trim(),
-                    if (otherNoteCtrl.text.trim().isNotEmpty) 'note': otherNoteCtrl.text.trim(),
-                    if (selectedModeType != 'Cash' && requiresRef) 'req_ref': true,
-                  };
-                  extraDataJson = jsonEncode(extraMap);
-                  if (extraDataJson.length > 255) {
-                    setDialogState(() => dialogError = 'Mode configuration details exceed 255 characters. Shorten optional notes.');
-                    return;
-                  }
-                }
-                setDialogState(() {
-                  isSaving = true;
-                  dialogError = null;
-                });
-                final api = Provider.of<ApiService>(context, listen: false);
-                final data = <String, dynamic>{
-                  'category': widget.category,
-                  'name': trimmed,
-                  'description': descCtrl.text.trim().isNotEmpty ? descCtrl.text.trim() : null,
-                  'sort_order': int.tryParse(sortOrderCtrl.text.trim()) ?? 0,
-                  'status': isActive ? 'Active' : 'Inactive',
-                  if (extraDataJson != null) 'extra_data': extraDataJson,
-                };
-                try {
-                  if (item == null) {
-                    await api.addAppConfiguration(data);
-                  } else {
-                    await api.updateAppConfiguration(item['id'], data);
-                  }
-                  if (ctx.mounted) Navigator.pop(ctx, trimmed);
-                } catch (e) {
-                  String err = e.toString();
-                  if (err.startsWith('Exception: ')) {
-                    err = err.substring(11);
-                  }
                   setDialogState(() {
-                    isSaving = false;
-                    dialogError = err;
+                    isSaving = true;
+                    dialogError = null;
                   });
-                }
-              },
-              child: isSaving
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                    )
-                  : const Text('Save'),
-            ),
-          ],
+                  final api = Provider.of<ApiService>(context, listen: false);
+                  final data = <String, dynamic>{
+                    'category': widget.category,
+                    'name': trimmed,
+                    'description': descCtrl.text.trim().isNotEmpty ? descCtrl.text.trim() : null,
+                    'sort_order': int.tryParse(sortOrderCtrl.text.trim()) ?? 0,
+                    'status': isActive ? 'Active' : 'Inactive',
+                    if (extraDataJson != null) 'extra_data': extraDataJson,
+                  };
+                  try {
+                    if (item == null) {
+                      await api.addAppConfiguration(data);
+                    } else {
+                      await api.updateAppConfiguration(item['id'], data);
+                    }
+                    if (ctx.mounted) Navigator.pop(ctx, trimmed);
+                  } catch (e) {
+                    String err = e.toString();
+                    if (err.startsWith('Exception: ')) {
+                      err = err.substring(11);
+                    }
+                    setDialogState(() {
+                      isSaving = false;
+                      dialogError = err;
+                    });
+                  }
+                },
+                child: isSaving
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Text('Save'),
+              ),
+            ],
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      coordinator.dispose();
+      nameCtrl.dispose();
+      descCtrl.dispose();
+      sortOrderCtrl.dispose();
+      upiIdCtrl.dispose();
+      upiProviderCtrl.dispose();
+      transferRailCtrl.dispose();
+      bankNoteCtrl.dispose();
+      chequeTypeCtrl.dispose();
+      clearingDaysCtrl.dispose();
+      cardNetworkCtrl.dispose();
+      otherNoteCtrl.dispose();
+    }
 
     if (res != null) {
       _loadData();
@@ -1613,11 +1645,12 @@ class _ProductionRatiosTabState extends State<ProductionRatiosTab> {
 
   void _showAddEditDialog([dynamic ratio]) {
     final isEdit = ratio != null;
+    final coordinator = FormValidationCoordinator();
     final fgQtyCtrl = TextEditingController(
-      text: isEdit ? ratio['fg_qty'].toString() : '1.0',
+      text: isEdit && ratio['fg_qty'] != null ? ratio['fg_qty'].toString() : '',
     );
     final rmQtyCtrl = TextEditingController(
-      text: isEdit ? ratio['rm_qty'].toString() : '1.0',
+      text: isEdit && ratio['rm_qty'] != null ? ratio['rm_qty'].toString() : '',
     );
 
     var finishedGoods = _products.where((p) {
@@ -1681,113 +1714,141 @@ class _ProductionRatiosTabState extends State<ProductionRatiosTab> {
           return AlertDialog(
             title: Text(isEdit ? "Edit Ratio" : "Add Production Ratio"),
             content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Text(
-                    "Finished Good",
-                    style: TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                  DropdownButtonFormField<int>(
-                    value: selectedProduct,
-                    isExpanded: true,
-                    items: finishedGoods
-                        .map(
-                          (p) => DropdownMenuItem<int>(
-                            value: p['id'],
-                            child: Text(p['name']),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (v) => setDialogState(() => selectedProduct = v),
-                  ),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextFormField(
-                          controller: fgQtyCtrl,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                            labelText: "Quantity",
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: DropdownButtonFormField<String>(
-                          value: fgUnit,
-                          isExpanded: true,
-                          items: fgUnits.map((u) {
-                            String label = u;
-                            if (u == 'Primary')
-                              label = fg?['primary_unit'] ?? 'Primary';
-                            if (u == 'Secondary')
-                              label = fg?['secondary_unit'] ?? 'Secondary';
-                            return DropdownMenuItem(
-                              value: u,
-                              child: Text(label, overflow: TextOverflow.ellipsis),
-                            );
-                          }).toList(),
-                          onChanged: (v) => setDialogState(() => fgUnit = v!),
-                          decoration: const InputDecoration(labelText: "Unit"),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  const Divider(),
-                  const Text(
-                    "Requires Raw Material",
-                    style: TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                  DropdownButtonFormField<int>(
-                    value: selectedMaterial,
-                    isExpanded: true,
-                    items: rawMaterials
-                        .map(
-                          (p) => DropdownMenuItem<int>(
-                            value: p['id'],
-                            child: Text(p['name']),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (v) =>
-                        setDialogState(() => selectedMaterial = v),
-                  ),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextFormField(
-                          controller: rmQtyCtrl,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                            labelText: "Quantity",
+              child: Form(
+                key: coordinator.formKey,
+                autovalidateMode: coordinator.autovalidateMode,
+                onChanged: coordinator.onFormChanged,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const AppRequiredLegend(),
+                    const SizedBox(height: 8),
+                    ValidationSummaryBanner(coordinator: coordinator),
+                    const Text(
+                      "Finished Good",
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 8),
+                    DropdownButtonFormField<int>(
+                      value: selectedProduct,
+                      isExpanded: true,
+                      decoration: appInputDecoration(label: 'Finished Good', required: true),
+                      items: finishedGoods
+                          .map(
+                            (p) => DropdownMenuItem<int>(
+                              value: p['id'],
+                              child: Text(p['name']),
+                            ),
+                          )
+                          .toList(),
+                      validator: (v) => AppValidators.requiredDropdown(v, 'Finished Good'),
+                      onChanged: (v) {
+                        setDialogState(() => selectedProduct = v);
+                        coordinator.onFormChanged();
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextFormField(
+                            controller: fgQtyCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: appInputDecoration(
+                              label: "Quantity",
+                              required: true,
+                              hintText: 'Enter qty',
+                            ),
+                            validator: (v) => AppValidators.numberField(v, 'Finished Good Quantity'),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: DropdownButtonFormField<String>(
-                          value: rmUnit,
-                          isExpanded: true,
-                          items: rmUnits.map((u) {
-                            String label = u;
-                            if (u == 'Primary')
-                              label = rm?['primary_unit'] ?? 'Primary';
-                            if (u == 'Secondary')
-                              label = rm?['secondary_unit'] ?? 'Secondary';
-                            return DropdownMenuItem(
-                              value: u,
-                              child: Text(label, overflow: TextOverflow.ellipsis),
-                            );
-                          }).toList(),
-                          onChanged: (v) => setDialogState(() => rmUnit = v!),
-                          decoration: const InputDecoration(labelText: "Unit"),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            value: fgUnit,
+                            isExpanded: true,
+                            items: fgUnits.map((u) {
+                              String label = u;
+                              if (u == 'Primary')
+                                label = fg?['primary_unit'] ?? 'Primary';
+                              if (u == 'Secondary')
+                                label = fg?['secondary_unit'] ?? 'Secondary';
+                              return DropdownMenuItem(
+                                value: u,
+                                child: Text(label, overflow: TextOverflow.ellipsis),
+                              );
+                            }).toList(),
+                            onChanged: (v) => setDialogState(() => fgUnit = v!),
+                            decoration: appInputDecoration(label: "Unit", required: true),
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                ],
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    const Divider(),
+                    const Text(
+                      "Requires Raw Material",
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 8),
+                    DropdownButtonFormField<int>(
+                      value: selectedMaterial,
+                      isExpanded: true,
+                      decoration: appInputDecoration(label: 'Raw Material', required: true),
+                      items: rawMaterials
+                          .map(
+                            (p) => DropdownMenuItem<int>(
+                              value: p['id'],
+                              child: Text(p['name']),
+                            ),
+                          )
+                          .toList(),
+                      validator: (v) => AppValidators.requiredDropdown(v, 'Raw Material'),
+                      onChanged: (v) {
+                        setDialogState(() => selectedMaterial = v);
+                        coordinator.onFormChanged();
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextFormField(
+                            controller: rmQtyCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: appInputDecoration(
+                              label: "Quantity",
+                              required: true,
+                              hintText: 'Enter qty',
+                            ),
+                            validator: (v) => AppValidators.numberField(v, 'Raw Material Quantity'),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            value: rmUnit,
+                            isExpanded: true,
+                            items: rmUnits.map((u) {
+                              String label = u;
+                              if (u == 'Primary')
+                                label = rm?['primary_unit'] ?? 'Primary';
+                              if (u == 'Secondary')
+                                label = rm?['secondary_unit'] ?? 'Secondary';
+                              return DropdownMenuItem(
+                                value: u,
+                                child: Text(label, overflow: TextOverflow.ellipsis),
+                              );
+                            }).toList(),
+                            onChanged: (v) => setDialogState(() => rmUnit = v!),
+                            decoration: appInputDecoration(label: "Unit", required: true),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
             actions: [
@@ -1797,18 +1858,20 @@ class _ProductionRatiosTabState extends State<ProductionRatiosTab> {
               ),
               ElevatedButton(
                 onPressed: () async {
-                  if (selectedProduct == null || selectedMaterial == null)
+                  if (!await coordinator.validateAndFocus()) {
+                    setDialogState(() {});
                     return;
+                  }
                   final api = Provider.of<ApiService>(context, listen: false);
                   final data = {
                     'product_id': selectedProduct,
                     'raw_material_product_id': selectedMaterial,
-                    'fg_qty': double.tryParse(fgQtyCtrl.text) ?? 1.0,
+                    'fg_qty': double.parse(fgQtyCtrl.text.trim()),
                     'fg_unit_type': fgUnit,
-                    'rm_qty': double.tryParse(rmQtyCtrl.text) ?? 1.0,
+                    'rm_qty': double.parse(rmQtyCtrl.text.trim()),
                     'rm_unit_type': rmUnit,
                   };
-                  Navigator.pop(context);
+                  if (context.mounted) Navigator.pop(context);
                   setState(() => _isLoading = true);
                   if (isEdit) {
                     await api.updateRatio(ratio['id'], data);
@@ -1823,7 +1886,11 @@ class _ProductionRatiosTabState extends State<ProductionRatiosTab> {
           );
         },
       ),
-    );
+    ).whenComplete(() {
+      coordinator.dispose();
+      fgQtyCtrl.dispose();
+      rmQtyCtrl.dispose();
+    });
   }
 
   Future<void> _deleteRatio(int id) async {
@@ -1997,105 +2064,121 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
 
   Future<String?> _showAddEditDialog([dynamic type]) async {
     final isEdit = type != null;
+    final coordinator = FormValidationCoordinator();
     final nameCtrl = TextEditingController(text: isEdit ? type['name'] : '');
     String? dialogError;
     bool isSaving = false;
 
-    final res = await showDialog<String>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(isEdit ? "Edit Product Type" : "Add Product Type"),
-          content: SingleChildScrollView(
-            child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (dialogError != null) ...[
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(10),
-                  margin: const EdgeInsets.only(bottom: 12),
-                  decoration: BoxDecoration(
-                    color: Colors.red.shade50,
-                    border: Border.all(color: Colors.red.shade300),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.error_outline, color: Colors.red, size: 20),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          dialogError!,
-                          style: const TextStyle(color: Colors.red, fontSize: 13),
+    String? res;
+    try {
+      res = await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDialogState) => AlertDialog(
+            title: Text(isEdit ? "Edit Product Type" : "Add Product Type"),
+            content: SingleChildScrollView(
+              child: Form(
+                key: coordinator.formKey,
+                autovalidateMode: coordinator.autovalidateMode,
+                onChanged: coordinator.onFormChanged,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const AppRequiredLegend(),
+                    const SizedBox(height: 8),
+                    ValidationSummaryBanner(coordinator: coordinator),
+                    if (dialogError != null) ...[
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        margin: const EdgeInsets.only(bottom: 12),
+                        decoration: BoxDecoration(
+                          color: Colors.red.shade50,
+                          border: Border.all(color: Colors.red.shade300),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.error_outline, color: Colors.red, size: 20),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                dialogError!,
+                                style: const TextStyle(color: Colors.red, fontSize: 13),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ],
-                  ),
+                    TextFormField(
+                      controller: nameCtrl,
+                      autofocus: true,
+                      enabled: !isSaving,
+                      decoration: appInputDecoration(
+                        label: "Type Name",
+                        required: true,
+                        hintText: "e.g. Raw Material",
+                      ),
+                      validator: (v) => AppValidators.requiredText(v, 'Type Name'),
+                    ),
+                  ],
                 ),
-              ],
-              TextField(
-                controller: nameCtrl,
-                autofocus: true,
-                enabled: !isSaving,
-                decoration: const InputDecoration(
-                  labelText: "Type Name",
-                  hintText: "e.g. Raw Material",
-                  border: OutlineInputBorder(),
-                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: isSaving ? null : () => Navigator.pop(ctx, null),
+                child: const Text("Cancel"),
+              ),
+              ElevatedButton(
+                onPressed: isSaving ? null : () async {
+                  if (!await coordinator.validateAndFocus()) {
+                    setDialogState(() {});
+                    return;
+                  }
+                  final trimmed = nameCtrl.text.trim();
+                  setDialogState(() {
+                    isSaving = true;
+                    dialogError = null;
+                  });
+                  final api = Provider.of<ApiService>(context, listen: false);
+                  try {
+                    if (isEdit) {
+                      await api.updateProductType(type['id'], {'name': trimmed});
+                    } else {
+                      await api.addProductType({'name': trimmed});
+                    }
+                    if (ctx.mounted) Navigator.pop(ctx, trimmed);
+                  } catch (e) {
+                    String err = e.toString();
+                    if (err.startsWith('Exception: ')) {
+                      err = err.substring(11);
+                    }
+                    setDialogState(() {
+                      isSaving = false;
+                      dialogError = err;
+                    });
+                  }
+                },
+                child: isSaving
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : Text(isEdit ? "Update" : "Add"),
               ),
             ],
           ),
         ),
-        actions: [
-            TextButton(
-              onPressed: isSaving ? null : () => Navigator.pop(ctx, null),
-              child: const Text("Cancel"),
-            ),
-            ElevatedButton(
-              onPressed: isSaving ? null : () async {
-                final trimmed = nameCtrl.text.trim();
-                if (trimmed.isEmpty) {
-                  setDialogState(() => dialogError = 'Name cannot be empty.');
-                  return;
-                }
-                setDialogState(() {
-                  isSaving = true;
-                  dialogError = null;
-                });
-                final api = Provider.of<ApiService>(context, listen: false);
-                try {
-                  if (isEdit) {
-                    await api.updateProductType(type['id'], {'name': trimmed});
-                  } else {
-                    await api.addProductType({'name': trimmed});
-                  }
-                  if (ctx.mounted) Navigator.pop(ctx, trimmed);
-                } catch (e) {
-                  String err = e.toString();
-                  if (err.startsWith('Exception: ')) {
-                    err = err.substring(11);
-                  }
-                  setDialogState(() {
-                    isSaving = false;
-                    dialogError = err;
-                  });
-                }
-              },
-              child: isSaving
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                    )
-                  : Text(isEdit ? "Update" : "Add"),
-            ),
-          ],
-        ),
-      ),
-    );
+      );
+    } finally {
+      coordinator.dispose();
+      nameCtrl.dispose();
+    }
 
     if (res != null) {
       _loadTypes();
@@ -2144,100 +2227,117 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
 
           Future<void> openSubForm([Map<String, dynamic>? existing]) async {
             final isEdit = existing != null;
+            final coordinator = FormValidationCoordinator();
             final nameCtrl = TextEditingController(text: isEdit ? (existing['name']?.toString() ?? '') : '');
             final descCtrl = TextEditingController(text: isEdit ? (existing['description']?.toString() ?? '') : '');
             String? formErr;
             bool saving = false;
-            await showDialog<void>(
-              context: ctx,
-              barrierDismissible: false,
-              builder: (fCtx) => StatefulBuilder(
-                builder: (fCtx, setFormState) => AlertDialog(
-                  title: Text(isEdit ? 'Edit Sub-Type ($typeName)' : 'Add Sub-Type ($typeName)'),
-                  content: SingleChildScrollView(
-                    child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (formErr != null)
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(8),
-                          margin: const EdgeInsets.only(bottom: 10),
-                          decoration: BoxDecoration(
-                            color: Colors.red.shade50,
-                            border: Border.all(color: Colors.red.shade300),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(formErr!, style: const TextStyle(color: Colors.red, fontSize: 12)),
-                        ),
-                      TextField(
-                        controller: nameCtrl,
-                        autofocus: true,
-                        enabled: !saving,
-                        decoration: const InputDecoration(
-                          labelText: 'Sub-Type Name *',
-                          hintText: 'e.g. Grade A / Export Quality',
-                          border: OutlineInputBorder(),
+            try {
+              await showDialog<void>(
+                context: ctx,
+                barrierDismissible: false,
+                builder: (fCtx) => StatefulBuilder(
+                  builder: (fCtx, setFormState) => AlertDialog(
+                    title: Text(isEdit ? 'Edit Sub-Type ($typeName)' : 'Add Sub-Type ($typeName)'),
+                    content: SingleChildScrollView(
+                      child: Form(
+                        key: coordinator.formKey,
+                        autovalidateMode: coordinator.autovalidateMode,
+                        onChanged: coordinator.onFormChanged,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const AppRequiredLegend(),
+                            const SizedBox(height: 8),
+                            ValidationSummaryBanner(coordinator: coordinator),
+                            if (formErr != null)
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(8),
+                                margin: const EdgeInsets.only(bottom: 10),
+                                decoration: BoxDecoration(
+                                  color: Colors.red.shade50,
+                                  border: Border.all(color: Colors.red.shade300),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(formErr!, style: const TextStyle(color: Colors.red, fontSize: 12)),
+                              ),
+                            TextFormField(
+                              controller: nameCtrl,
+                              autofocus: true,
+                              enabled: !saving,
+                              decoration: appInputDecoration(
+                                label: 'Sub-Type Name',
+                                required: true,
+                                hintText: 'e.g. Grade A / Export Quality',
+                              ),
+                              validator: (v) => AppValidators.requiredText(v, 'Sub-Type Name'),
+                            ),
+                            const SizedBox(height: 12),
+                            TextFormField(
+                              controller: descCtrl,
+                              enabled: !saving,
+                              decoration: appInputDecoration(
+                                label: 'Description (Optional)',
+                                hintText: 'Optional sub-type notes',
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      const SizedBox(height: 12),
-                      TextField(
-                        controller: descCtrl,
-                        enabled: !saving,
-                        decoration: const InputDecoration(
-                          labelText: 'Description (Optional)',
-                          border: OutlineInputBorder(),
-                        ),
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: saving ? null : () => Navigator.pop(fCtx),
+                        child: const Text('Cancel'),
+                      ),
+                      ElevatedButton(
+                        onPressed: saving
+                            ? null
+                            : () async {
+                                if (!await coordinator.validateAndFocus()) {
+                                  setFormState(() {});
+                                  return;
+                                }
+                                final cleanName = nameCtrl.text.trim();
+                                setFormState(() {
+                                  saving = true;
+                                  formErr = null;
+                                });
+                                try {
+                                  if (isEdit) {
+                                    await api.updateProductSubType(
+                                      int.parse(existing['id'].toString()),
+                                      {'name': cleanName, 'description': descCtrl.text.trim()},
+                                    );
+                                  } else {
+                                    await api.addProductSubType(typeId, {
+                                      'name': cleanName,
+                                      'description': descCtrl.text.trim(),
+                                    });
+                                  }
+                                  final refreshed = await api.getProductSubTypes(typeId: typeId);
+                                  if (ctx.mounted) setDlgState(() => subTypes = refreshed);
+                                  if (fCtx.mounted) Navigator.pop(fCtx);
+                                } catch (e) {
+                                  setFormState(() {
+                                    saving = false;
+                                    formErr = e.toString().replaceFirst('Exception: ', '');
+                                  });
+                                }
+                              },
+                        child: Text(isEdit ? 'Update' : 'Add'),
                       ),
                     ],
                   ),
                 ),
-                actions: [
-                    TextButton(
-                      onPressed: saving ? null : () => Navigator.pop(fCtx),
-                      child: const Text('Cancel'),
-                    ),
-                    ElevatedButton(
-                      onPressed: saving
-                          ? null
-                          : () async {
-                              final cleanName = nameCtrl.text.trim();
-                              if (cleanName.isEmpty) {
-                                setFormState(() => formErr = 'Sub-Type name is required.');
-                                return;
-                              }
-                              setFormState(() {
-                                saving = true;
-                                formErr = null;
-                              });
-                              try {
-                                if (isEdit) {
-                                  await api.updateProductSubType(
-                                    int.parse(existing['id'].toString()),
-                                    {'name': cleanName, 'description': descCtrl.text.trim()},
-                                  );
-                                } else {
-                                  await api.addProductSubType(typeId, {
-                                    'name': cleanName,
-                                    'description': descCtrl.text.trim(),
-                                  });
-                                }
-                                final refreshed = await api.getProductSubTypes(typeId: typeId);
-                                if (ctx.mounted) setDlgState(() => subTypes = refreshed);
-                                if (fCtx.mounted) Navigator.pop(fCtx);
-                              } catch (e) {
-                                setFormState(() {
-                                  saving = false;
-                                  formErr = e.toString().replaceFirst('Exception: ', '');
-                                });
-                              }
-                            },
-                      child: Text(isEdit ? 'Update' : 'Add'),
-                    ),
-                  ],
-                ),
-              ),
-            );
+              );
+            } finally {
+              coordinator.dispose();
+              nameCtrl.dispose();
+              descCtrl.dispose();
+            }
           }
 
           return AlertDialog(
@@ -2644,116 +2744,133 @@ class _JobTypesTabState extends State<JobTypesTab> {
     final remarksCtrl = TextEditingController(
       text: isEdit ? (type['remarks'] ?? '').toString() : '',
     );
+    final coordinator = FormValidationCoordinator();
     String? dialogError;
     bool isSaving = false;
 
-    final res = await showDialog<String>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(isEdit ? "Edit Job Work Type" : "Add Job Work Type"),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (dialogError != null) ...[
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(10),
-                    margin: const EdgeInsets.only(bottom: 12),
-                    decoration: BoxDecoration(
-                      color: Colors.red.shade50,
-                      border: Border.all(color: Colors.red.shade300),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.error_outline, color: Colors.red, size: 20),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            dialogError!,
-                            style: const TextStyle(color: Colors.red, fontSize: 13),
-                          ),
+    String? res;
+    try {
+      res = await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDialogState) => AlertDialog(
+            title: Text(isEdit ? "Edit Job Work Type" : "Add Job Work Type"),
+            content: SingleChildScrollView(
+              child: Form(
+                key: coordinator.formKey,
+                autovalidateMode: coordinator.autovalidateMode,
+                onChanged: coordinator.onFormChanged,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const AppRequiredLegend(),
+                    const SizedBox(height: 8),
+                    ValidationSummaryBanner(coordinator: coordinator),
+                    if (dialogError != null) ...[
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        margin: const EdgeInsets.only(bottom: 12),
+                        decoration: BoxDecoration(
+                          color: Colors.red.shade50,
+                          border: Border.all(color: Colors.red.shade300),
+                          borderRadius: BorderRadius.circular(6),
                         ),
-                      ],
+                        child: Row(
+                          children: [
+                            const Icon(Icons.error_outline, color: Colors.red, size: 20),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                dialogError!,
+                                style: const TextStyle(color: Colors.red, fontSize: 13),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    TextFormField(
+                      controller: nameCtrl,
+                      autofocus: true,
+                      enabled: !isSaving,
+                      decoration: appInputDecoration(
+                        label: "Job Work Type Name",
+                        required: true,
+                        hintText: "e.g. Defibering, Yarn Spinning",
+                      ),
+                      validator: (v) => AppValidators.requiredText(v, 'Job Work Type Name'),
                     ),
-                  ),
-                ],
-                TextField(
-                  controller: nameCtrl,
-                  autofocus: true,
-                  enabled: !isSaving,
-                  decoration: const InputDecoration(
-                    labelText: "Job Work Type Name",
-                    border: OutlineInputBorder(),
-                  ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      key: const Key('job_type_remarks_field'),
+                      controller: remarksCtrl,
+                      enabled: !isSaving,
+                      maxLines: 2,
+                      decoration: appInputDecoration(
+                        label: "Remark (Optional)",
+                        hintText: "Add remark(s) — one per line for multiple remarks",
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 12),
-                TextField(
-                  key: const Key('job_type_remarks_field'),
-                  controller: remarksCtrl,
-                  enabled: !isSaving,
-                  maxLines: 2,
-                  decoration: const InputDecoration(
-                    labelText: "Remark (Optional)",
-                    hintText: "Add remark(s) — one per line for multiple remarks",
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-              ],
+              ),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: isSaving ? null : () => Navigator.pop(ctx, null),
-              child: const Text("Cancel"),
-            ),
-            ElevatedButton(
-              onPressed: isSaving ? null : () async {
-                final name = nameCtrl.text.trim();
-                final remarks = remarksCtrl.text.trim();
-                if (name.isEmpty) {
-                  setDialogState(() => dialogError = 'Name cannot be empty.');
-                  return;
-                }
-                setDialogState(() {
-                  isSaving = true;
-                  dialogError = null;
-                });
-                final api = Provider.of<ApiService>(context, listen: false);
-                try {
-                  if (isEdit) {
-                    await api.updateJobType(type['id'], {'name': name, 'remarks': remarks});
-                  } else {
-                    await api.addJobType({'name': name, 'remarks': remarks});
+            actions: [
+              TextButton(
+                onPressed: isSaving ? null : () => Navigator.pop(ctx, null),
+                child: const Text("Cancel"),
+              ),
+              ElevatedButton(
+                onPressed: isSaving ? null : () async {
+                  if (!await coordinator.validateAndFocus()) {
+                    setDialogState(() {});
+                    return;
                   }
-                  if (ctx.mounted) Navigator.pop(ctx, name);
-                } catch (e) {
-                  String err = e.toString();
-                  if (err.startsWith('Exception: ')) {
-                    err = err.substring(11);
-                  }
+                  final name = nameCtrl.text.trim();
+                  final remarks = remarksCtrl.text.trim();
                   setDialogState(() {
-                    isSaving = false;
-                    dialogError = err;
+                    isSaving = true;
+                    dialogError = null;
                   });
-                }
-              },
-              child: isSaving
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                    )
-                  : Text(isEdit ? "Update" : "Add"),
-            ),
-          ],
+                  final api = Provider.of<ApiService>(context, listen: false);
+                  try {
+                    if (isEdit) {
+                      await api.updateJobType(type['id'], {'name': name, 'remarks': remarks});
+                    } else {
+                      await api.addJobType({'name': name, 'remarks': remarks});
+                    }
+                    if (ctx.mounted) Navigator.pop(ctx, name);
+                  } catch (e) {
+                    String err = e.toString();
+                    if (err.startsWith('Exception: ')) {
+                      err = err.substring(11);
+                    }
+                    setDialogState(() {
+                      isSaving = false;
+                      dialogError = err;
+                    });
+                  }
+                },
+                child: isSaving
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : Text(isEdit ? "Update" : "Add"),
+              ),
+            ],
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      coordinator.dispose();
+      nameCtrl.dispose();
+      remarksCtrl.dispose();
+    }
 
     if (res != null) {
       await _loadTypes();
@@ -2973,61 +3090,92 @@ class _CloudSyncTabState extends State<CloudSyncTab> {
 
   void _showChangeServerDialog() {
     final api = Provider.of<ApiService>(context, listen: false);
+    final coordinator = FormValidationCoordinator();
     final urlCtrl = TextEditingController(text: api.baseUrl);
 
-    showDialog(
+    showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text("Change Cloud Server URL"),
-        content: SingleChildScrollView(
-          child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(
-              controller: urlCtrl,
-              decoration: const InputDecoration(
-                labelText: "Server Base URL",
-                hintText: "https://api.am.veininfotech.com",
-                border: OutlineInputBorder(),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: const Text("Change Cloud Server URL"),
+          content: SingleChildScrollView(
+            child: Form(
+              key: coordinator.formKey,
+              autovalidateMode: coordinator.autovalidateMode,
+              onChanged: coordinator.onFormChanged,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const AppRequiredLegend(),
+                  const SizedBox(height: 8),
+                  ValidationSummaryBanner(coordinator: coordinator),
+                  TextFormField(
+                    controller: urlCtrl,
+                    decoration: appInputDecoration(
+                      label: "Server Base URL",
+                      required: true,
+                      hintText: "https://api.am.veininfotech.com",
+                    ),
+                    validator: (v) {
+                      final req = AppValidators.requiredText(v, 'Server Base URL');
+                      if (req != null) return req;
+                      final uri = Uri.tryParse(v!.trim());
+                      if (uri == null || !uri.hasScheme || !uri.hasAuthority) {
+                        return 'Enter a valid http:// or https:// URL';
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    children: [
+                      ActionChip(
+                        label: const Text("Production VPS (Hostinger)"),
+                        onPressed: () {
+                          urlCtrl.text = "https://api.am.veininfotech.com";
+                          coordinator.onFormChanged();
+                        },
+                      ),
+                      ActionChip(
+                        label: const Text("Local Dev (127.0.0.1:8000)"),
+                        onPressed: () {
+                          urlCtrl.text = "http://127.0.0.1:8000";
+                          coordinator.onFormChanged();
+                        },
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 6,
-              children: [
-                ActionChip(
-                  label: const Text("Production VPS (Hostinger)"),
-                  onPressed: () => urlCtrl.text = "https://api.am.veininfotech.com",
-                ),
-                ActionChip(
-                  label: const Text("Local Dev (127.0.0.1:8000)"),
-                  onPressed: () => urlCtrl.text = "http://127.0.0.1:8000",
-                ),
-              ],
-            ),
-          ],
-        ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text("Cancel")),
-          ElevatedButton(
-            onPressed: () async {
-              final newUrl = urlCtrl.text.trim();
-              if (newUrl.isNotEmpty) {
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text("Cancel")),
+            ElevatedButton(
+              onPressed: () async {
+                if (!await coordinator.validateAndFocus()) {
+                  setDlgState(() {});
+                  return;
+                }
+                final newUrl = urlCtrl.text.trim();
                 await api.setBaseUrl(newUrl);
                 if (mounted) {
                   setState(() {});
-                  Navigator.pop(ctx);
+                  if (ctx.mounted) Navigator.pop(ctx);
                   _testConnection();
                 }
-              }
-            },
-            child: const Text("Save & Connect"),
-          ),
-        ],
+              },
+              child: const Text("Save & Connect"),
+            ),
+          ],
+        ),
       ),
-    );
+    ).whenComplete(() {
+      coordinator.dispose();
+      urlCtrl.dispose();
+    });
   }
 
   @override

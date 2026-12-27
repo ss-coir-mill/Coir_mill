@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import '../services/api_service.dart';
 import '../services/format_service.dart';
 import 'contextual_lookup_dropdown.dart';
+import 'form_validation_helper.dart';
 
 class VehicleDocumentDialog extends StatefulWidget {
   final Map<String, dynamic>? initialData;
@@ -22,7 +23,7 @@ class VehicleDocumentDialog extends StatefulWidget {
 }
 
 class _VehicleDocumentDialogState extends State<VehicleDocumentDialog> {
-  final _formKey = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
 
   String _docType = '';
   final _providerCtrl = TextEditingController();
@@ -105,15 +106,10 @@ class _VehicleDocumentDialogState extends State<VehicleDocumentDialog> {
   }
 
   Future<void> _save() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (!await _coordinator.validateAndFocus()) return;
     if (_effectiveDate != null &&
         _expiryDate != null &&
         _expiryDate!.isBefore(_effectiveDate!)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Expiry date cannot be before effective date'),
-        ),
-      );
       return;
     }
 
@@ -174,75 +170,101 @@ class _VehicleDocumentDialogState extends State<VehicleDocumentDialog> {
         widget.initialData != null ? 'Edit Document' : 'Add Document',
       ),
       content: Form(
-        key: _formKey,
+        key: _coordinator.formKey,
+        autovalidateMode: _coordinator.autovalidateMode,
+        onChanged: _coordinator.onFormChanged,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: AppRequiredLegend(),
+              ),
+              ValidationSummaryBanner(coordinator: _coordinator),
               ContextualLookupDropdown(
                 value: _docTypes.contains(_docType) ? _docType : null,
                 items: _docTypes,
                 lookupCategory: 'Vehicle Document Type',
-                labelText: 'Document Type *',
+                labelText: 'Document Type',
+                isRequired: true,
+                hintText: 'Select document type',
                 isDense: true,
                 onChanged: (val) {
                   if (val != null) setState(() => _docType = val);
                 },
                 onRefreshRequested: _loadConfig,
-                validator: (v) => v == null || v.isEmpty ? 'Required' : null,
+                validator: (v) => AppValidators.requiredDropdown(v, 'Document Type'),
               ),
               const SizedBox(height: 12),
               TextFormField(
                 controller: _providerCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Provider',
-                  border: OutlineInputBorder(),
-                  isDense: true,
+                decoration: appInputDecoration(
+                  label: 'Provider',
+                  hintText: 'Enter insurance / issuing authority',
                 ),
               ),
               const SizedBox(height: 12),
               TextFormField(
                 controller: _numberCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Document Number',
-                  border: OutlineInputBorder(),
-                  isDense: true,
+                decoration: appInputDecoration(
+                  label: 'Document Number',
+                  hintText: 'Enter policy or certificate number',
                 ),
               ),
               const SizedBox(height: 12),
               Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(
                     child: InkWell(
                       onTap: () => _pickDate(true),
                       child: InputDecorator(
-                        decoration: const InputDecoration(
-                          labelText: 'Effective Date',
-                          border: OutlineInputBorder(),
-                          isDense: true,
+                        decoration: appInputDecoration(
+                          label: 'Effective Date',
+                          hintText: 'Select date',
                         ),
                         child: Text(
                           _effectiveDate != null
                               ? FormatService.formatDate(_effectiveDate)
-                              : '-',
+                              : 'Select date',
+                          style: _effectiveDate == null
+                              ? TextStyle(color: Theme.of(context).hintColor, fontSize: 13)
+                              : null,
                         ),
                       ),
                     ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: InkWell(
-                      onTap: () => _pickDate(false),
-                      child: InputDecorator(
-                        decoration: const InputDecoration(
-                          labelText: 'Expiry Date',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                        child: Text(
-                          _expiryDate != null
-                              ? FormatService.formatDate(_expiryDate)
-                              : '-',
+                    child: FormField<DateTime?>(
+                      key: ValueKey('veh_exp_${_expiryDate?.millisecondsSinceEpoch}'),
+                      initialValue: _expiryDate,
+                      validator: (_) {
+                        if (_effectiveDate != null &&
+                            _expiryDate != null &&
+                            _expiryDate!.isBefore(_effectiveDate!)) {
+                          return 'Cannot be before Effective Date';
+                        }
+                        return null;
+                      },
+                      builder: (state) => InkWell(
+                        onTap: () => _pickDate(false),
+                        child: InputDecorator(
+                          decoration: appInputDecoration(
+                            label: 'Expiry Date',
+                            hintText: 'Select date',
+                            errorText: state.errorText,
+                          ),
+                          child: Text(
+                            _expiryDate != null
+                                ? FormatService.formatDate(_expiryDate)
+                                : 'Select date',
+                            style: _expiryDate == null
+                                ? TextStyle(color: Theme.of(context).hintColor, fontSize: 13)
+                                : null,
+                          ),
                         ),
                       ),
                     ),

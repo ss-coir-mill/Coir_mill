@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../../services/api_service.dart';
 import '../../providers/company_provider.dart';
 import '../../widgets/custom_scaffold.dart';
+import '../../widgets/form_validation_helper.dart';
 
 class UserManagementScreen extends StatefulWidget {
   final bool isEmbedded;
@@ -493,7 +494,8 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
       selectedOrg = match['id'] is int ? match['id'] : (int.tryParse(match['id']?.toString() ?? '1') ?? 1);
     }
 
-    showDialog(
+    final coordinator = FormValidationCoordinator();
+    showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
@@ -542,11 +544,18 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
             content: SizedBox(
               width: dialogWidth,
               child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _buildUserPhotoPickerSection(
+                child: Form(
+                  key: coordinator.formKey,
+                  autovalidateMode: coordinator.autovalidateMode,
+                  onChanged: coordinator.onFormChanged,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const AppRequiredLegend(),
+                      const SizedBox(height: 8),
+                      ValidationSummaryBanner(coordinator: coordinator),
+                      _buildUserPhotoPickerSection(
                       pickedBytes: pickedPhotoBytes,
                       existingPicUrl: null,
                       photoRemoved: false,
@@ -613,18 +622,20 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                         return DropdownButtonFormField<int>(
                           value: effectiveValue,
                           isExpanded: true,
-                          decoration: const InputDecoration(
-                            labelText: 'Organization *',
-                            prefixIcon: Icon(Icons.corporate_fare, color: Colors.teal),
-                            border: OutlineInputBorder(),
-                            contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                          decoration: appInputDecoration(
+                            label: 'Organization',
+                            required: true,
+                            prefixIcon: const Icon(Icons.corporate_fare, color: Colors.teal),
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                           ),
                           items: orgItems,
+                          validator: (v) => AppValidators.requiredDropdown(v, 'Organization'),
                           onChanged: (newOrg) {
                             if (newOrg != null) {
                               setDialogState(() {
                                 selectedOrg = newOrg;
                               });
+                              coordinator.onFormChanged();
                             }
                           },
                         );
@@ -633,15 +644,16 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                     const SizedBox(height: 12),
 
                     // Person Full Name
-                    TextField(
+                    TextFormField(
                       controller: fullNameCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Name *',
+                      decoration: appInputDecoration(
+                        label: 'Name',
+                        required: true,
                         hintText: 'e.g. Saravanan Ganesan',
-                        prefixIcon: Icon(Icons.person_outline),
-                        border: OutlineInputBorder(),
-                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                        prefixIcon: const Icon(Icons.person_outline),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                       ),
+                      validator: (v) => AppValidators.requiredText(v, 'Name'),
                     ),
                     const SizedBox(height: 12),
 
@@ -651,27 +663,28 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                         if (constraints.maxWidth < 360) {
                           return Column(
                             children: [
-                              TextField(
+                              TextFormField(
                                 controller: unameCtrl,
-                                decoration: const InputDecoration(
-                                  labelText: 'Login Username *',
+                                decoration: appInputDecoration(
+                                  label: 'Login Username',
+                                  required: true,
                                   hintText: 'e.g. saravanan',
-                                  prefixIcon: Icon(Icons.account_circle_outlined),
-                                  border: OutlineInputBorder(),
-                                  contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                  prefixIcon: const Icon(Icons.account_circle_outlined),
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                                 ),
+                                validator: (v) => AppValidators.requiredText(v, 'Login Username'),
                               ),
                               const SizedBox(height: 12),
-                              TextField(
+                              TextFormField(
                                 controller: emailCtrl,
                                 keyboardType: TextInputType.emailAddress,
-                                decoration: const InputDecoration(
-                                  labelText: 'Email Address',
+                                decoration: appInputDecoration(
+                                  label: 'Email Address',
                                   hintText: 'e.g. user@domain.com',
-                                  prefixIcon: Icon(Icons.email_outlined),
-                                  border: OutlineInputBorder(),
-                                  contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                  prefixIcon: const Icon(Icons.email_outlined),
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                                 ),
+                                validator: (v) => AppValidators.email(v, required: false),
                               ),
                             ],
                           );
@@ -679,29 +692,30 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                         return Row(
                           children: [
                             Expanded(
-                              child: TextField(
+                              child: TextFormField(
                                 controller: unameCtrl,
-                                decoration: const InputDecoration(
-                                  labelText: 'Login Username *',
+                                decoration: appInputDecoration(
+                                  label: 'Login Username',
+                                  required: true,
                                   hintText: 'e.g. saravanan',
-                                  prefixIcon: Icon(Icons.account_circle_outlined),
-                                  border: OutlineInputBorder(),
-                                  contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                  prefixIcon: const Icon(Icons.account_circle_outlined),
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                                 ),
+                                validator: (v) => AppValidators.requiredText(v, 'Login Username'),
                               ),
                             ),
                             const SizedBox(width: 8),
                             Expanded(
-                              child: TextField(
+                              child: TextFormField(
                                 controller: emailCtrl,
                                 keyboardType: TextInputType.emailAddress,
-                                decoration: const InputDecoration(
-                                  labelText: 'Email Address',
+                                decoration: appInputDecoration(
+                                  label: 'Email Address',
                                   hintText: 'user@domain.com',
-                                  prefixIcon: Icon(Icons.email_outlined),
-                                  border: OutlineInputBorder(),
-                                  contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                  prefixIcon: const Icon(Icons.email_outlined),
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                                 ),
+                                validator: (v) => AppValidators.email(v, required: false),
                               ),
                             ),
                           ],
@@ -711,13 +725,14 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                     const SizedBox(height: 12),
 
                     // Password with visibility toggle
-                    TextField(
+                    TextFormField(
                       controller: passCtrl,
                       obscureText: obscurePassword,
-                      decoration: InputDecoration(
-                        labelText: 'Password *',
+                      decoration: appInputDecoration(
+                        label: 'Password',
+                        required: true,
+                        hintText: 'Enter password',
                         prefixIcon: const Icon(Icons.lock_outline),
-                        border: const OutlineInputBorder(),
                         contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                         suffixIcon: IconButton(
                           icon: Icon(
@@ -727,6 +742,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                           onPressed: () => setDialogState(() => obscurePassword = !obscurePassword),
                         ),
                       ),
+                      validator: (v) => (v == null || v.isEmpty) ? 'Password is required' : null,
                     ),
                     const SizedBox(height: 12),
 
@@ -736,24 +752,25 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                         if (constraints.maxWidth < 360) {
                           return Column(
                             children: [
-                              TextField(
+                              TextFormField(
                                 controller: phoneCtrl,
                                 keyboardType: TextInputType.phone,
-                                decoration: const InputDecoration(
-                                  labelText: 'Phone',
-                                  prefixIcon: Icon(Icons.phone_outlined),
-                                  border: OutlineInputBorder(),
-                                  contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                decoration: appInputDecoration(
+                                  label: 'Phone',
+                                  hintText: 'Enter phone number',
+                                  prefixIcon: const Icon(Icons.phone_outlined),
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                                 ),
+                                validator: (v) => AppValidators.phone(v, required: false),
                               ),
                               const SizedBox(height: 12),
-                              TextField(
+                              TextFormField(
                                 controller: desigCtrl,
-                                decoration: const InputDecoration(
-                                  labelText: 'Designation',
-                                  prefixIcon: Icon(Icons.badge_outlined),
-                                  border: OutlineInputBorder(),
-                                  contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                decoration: appInputDecoration(
+                                  label: 'Designation',
+                                  hintText: 'Enter designation',
+                                  prefixIcon: const Icon(Icons.badge_outlined),
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                                 ),
                               ),
                             ],
@@ -762,26 +779,27 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                         return Row(
                           children: [
                             Expanded(
-                              child: TextField(
+                              child: TextFormField(
                                 controller: phoneCtrl,
                                 keyboardType: TextInputType.phone,
-                                decoration: const InputDecoration(
-                                  labelText: 'Phone',
-                                  prefixIcon: Icon(Icons.phone_outlined),
-                                  border: OutlineInputBorder(),
-                                  contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                decoration: appInputDecoration(
+                                  label: 'Phone',
+                                  hintText: 'Enter phone number',
+                                  prefixIcon: const Icon(Icons.phone_outlined),
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                                 ),
+                                validator: (v) => AppValidators.phone(v, required: false),
                               ),
                             ),
                             const SizedBox(width: 8),
                             Expanded(
-                              child: TextField(
+                              child: TextFormField(
                                 controller: desigCtrl,
-                                decoration: const InputDecoration(
-                                  labelText: 'Designation',
-                                  prefixIcon: Icon(Icons.badge_outlined),
-                                  border: OutlineInputBorder(),
-                                  contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                decoration: appInputDecoration(
+                                  label: 'Designation',
+                                  hintText: 'Enter designation',
+                                  prefixIcon: const Icon(Icons.badge_outlined),
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                                 ),
                               ),
                             ),
@@ -790,6 +808,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                       },
                     ),
                   ],
+                  ),
                 ),
               ),
             ),
@@ -808,23 +827,14 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                 ),
                 onPressed: () async {
+                  if (!await coordinator.validateAndFocus()) {
+                    setDialogState(() {});
+                    return;
+                  }
                   final fullName = fullNameCtrl.text.trim();
                   final uname = unameCtrl.text.trim();
                   final pass = passCtrl.text;
                   final email = emailCtrl.text.trim();
-
-                  if (uname.isEmpty) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Username cannot be empty'), backgroundColor: Colors.red),
-                    );
-                    return;
-                  }
-                  if (pass.isEmpty) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Password cannot be empty'), backgroundColor: Colors.red),
-                    );
-                    return;
-                  }
 
                   final messenger = ScaffoldMessenger.of(context);
                   Navigator.pop(ctx);
@@ -940,8 +950,9 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
     String? pickedPhotoName;
     String? existingPicUrl = user['profile_pic']?.toString();
     bool photoRemoved = false;
+    final coordinator = FormValidationCoordinator();
 
-    showDialog(
+    showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
@@ -990,10 +1001,14 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
             content: SizedBox(
               width: dialogWidth,
               child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
+                child: Form(
+                  key: coordinator.formKey,
+                  autovalidateMode: coordinator.autovalidateMode,
+                  onChanged: coordinator.onFormChanged,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
                     _buildUserPhotoPickerSection(
                       pickedBytes: pickedPhotoBytes,
                       existingPicUrl: existingPicUrl,
@@ -1157,14 +1172,19 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                     const SizedBox(height: 12),
 
                     // Full Name
-                    TextField(
+                    AppRequiredLegend(),
+                    const SizedBox(height: 8),
+                    ValidationSummaryBanner(coordinator: coordinator),
+                    TextFormField(
                       controller: fullNameCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Name *',
-                        prefixIcon: Icon(Icons.person_outline),
-                        border: OutlineInputBorder(),
-                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                      decoration: appInputDecoration(
+                        label: 'Name',
+                        required: true,
+                        hintText: 'Enter full name',
+                        prefixIcon: const Icon(Icons.person_outline),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                       ),
+                      validator: (v) => AppValidators.requiredText(v, 'Name'),
                     ),
                     const SizedBox(height: 12),
 
@@ -1174,25 +1194,28 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                         if (constraints.maxWidth < 360) {
                           return Column(
                             children: [
-                              TextField(
+                              TextFormField(
                                 controller: unameCtrl,
-                                decoration: const InputDecoration(
-                                  labelText: 'Username *',
-                                  prefixIcon: Icon(Icons.account_circle_outlined),
-                                  border: OutlineInputBorder(),
-                                  contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                decoration: appInputDecoration(
+                                  label: 'Username',
+                                  required: true,
+                                  hintText: 'Enter login username',
+                                  prefixIcon: const Icon(Icons.account_circle_outlined),
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                                 ),
+                                validator: (v) => AppValidators.requiredText(v, 'Username'),
                               ),
                               const SizedBox(height: 12),
-                              TextField(
+                              TextFormField(
                                 controller: emailCtrl,
                                 keyboardType: TextInputType.emailAddress,
-                                decoration: const InputDecoration(
-                                  labelText: 'Email Address',
-                                  prefixIcon: Icon(Icons.email_outlined),
-                                  border: OutlineInputBorder(),
-                                  contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                decoration: appInputDecoration(
+                                  label: 'Email Address',
+                                  hintText: 'user@domain.com',
+                                  prefixIcon: const Icon(Icons.email_outlined),
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                                 ),
+                                validator: (v) => AppValidators.email(v, required: false),
                               ),
                             ],
                           );
@@ -1200,28 +1223,30 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                         return Row(
                           children: [
                             Expanded(
-                              child: TextField(
+                              child: TextFormField(
                                 controller: unameCtrl,
-                                decoration: const InputDecoration(
-                                  labelText: 'Username *',
-                                  prefixIcon: Icon(Icons.account_circle_outlined),
-                                  border: OutlineInputBorder(),
-                                  contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                decoration: appInputDecoration(
+                                  label: 'Username',
+                                  required: true,
+                                  hintText: 'Enter login username',
+                                  prefixIcon: const Icon(Icons.account_circle_outlined),
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                                 ),
+                                validator: (v) => AppValidators.requiredText(v, 'Username'),
                               ),
                             ),
                             const SizedBox(width: 8),
                             Expanded(
-                              child: TextField(
+                              child: TextFormField(
                                 controller: emailCtrl,
                                 keyboardType: TextInputType.emailAddress,
-                                decoration: const InputDecoration(
-                                  labelText: 'Email Address',
+                                decoration: appInputDecoration(
+                                  label: 'Email Address',
                                   hintText: 'user@domain.com',
-                                  prefixIcon: Icon(Icons.email_outlined),
-                                  border: OutlineInputBorder(),
-                                  contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                  prefixIcon: const Icon(Icons.email_outlined),
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                                 ),
+                                validator: (v) => AppValidators.email(v, required: false),
                               ),
                             ),
                           ],
@@ -1231,13 +1256,13 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                     const SizedBox(height: 12),
 
                     // Password (Optional on edit)
-                    TextField(
+                    TextFormField(
                       controller: passCtrl,
                       obscureText: obscurePassword,
-                      decoration: InputDecoration(
-                        labelText: 'Password (leave blank to keep unchanged)',
+                      decoration: appInputDecoration(
+                        label: 'Password (leave blank to keep unchanged)',
+                        hintText: 'Optional new password',
                         prefixIcon: const Icon(Icons.lock_outline),
-                        border: const OutlineInputBorder(),
                         contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                         suffixIcon: IconButton(
                           icon: Icon(
@@ -1310,6 +1335,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                       },
                     ),
                     ],
+                  ),
                 ),
               ),
             ),
@@ -1328,13 +1354,11 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                 ),
                 onPressed: () async {
-                  final uname = unameCtrl.text.trim();
-                  if (uname.isEmpty) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Username cannot be empty'), backgroundColor: Colors.red),
-                    );
+                  if (!await coordinator.validateAndFocus()) {
+                    setDialogState(() {});
                     return;
                   }
+                  final uname = unameCtrl.text.trim();
 
                   final messenger = ScaffoldMessenger.of(context);
                   Navigator.pop(ctx);

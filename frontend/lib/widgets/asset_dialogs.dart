@@ -11,6 +11,7 @@ import '../services/calculation_service.dart';
 import '../services/format_service.dart';
 import '../services/transaction_service.dart';
 import 'contextual_lookup_dropdown.dart';
+import 'form_validation_helper.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. ADD / EDIT VEHICLE DIALOG
@@ -26,7 +27,7 @@ class AddEditVehicleDialog extends StatefulWidget {
 }
 
 class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
-  final _formKey = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
 
   late TextEditingController _vNameCtrl;
   late TextEditingController _vNumCtrl;
@@ -145,6 +146,7 @@ class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
 
   @override
   void dispose() {
+    _coordinator.dispose();
     _vNumCtrl.dispose();
     _vNameCtrl.dispose();
     _driverCtrl.dispose();
@@ -153,7 +155,7 @@ class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
   }
 
   Future<void> _save() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (!await _coordinator.validateAndFocus()) return;
     setState(() => _isSaving = true);
 
     try {
@@ -261,11 +263,18 @@ class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
               const Divider(height: 20),
               Expanded(
                 child: Form(
-                  key: _formKey,
+                  key: _coordinator.formKey,
+                  autovalidateMode: _coordinator.autovalidateMode,
+                  onChanged: _coordinator.onFormChanged,
                   child: SingleChildScrollView(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        const Padding(
+                          padding: EdgeInsets.only(bottom: 8),
+                          child: AppRequiredLegend(),
+                        ),
+                        ValidationSummaryBanner(coordinator: _coordinator),
                         const Text(
                           'Vehicle Details',
                           style: TextStyle(
@@ -282,17 +291,13 @@ class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
                               flex: 3,
                               child: TextFormField(
                                 controller: _vNameCtrl,
-                                decoration: const InputDecoration(
-                                  labelText: 'Vehicle Name *',
+                                decoration: appInputDecoration(
+                                  label: 'Vehicle Name',
+                                  required: true,
                                   hintText: 'e.g. Company Lorry 1, Delivery Van',
-                                  prefixIcon: Icon(Icons.label_outline, size: 20),
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
+                                  prefixIcon: const Icon(Icons.label_outline, size: 20),
                                 ),
-                                validator: (v) =>
-                                    (v == null || v.trim().isEmpty)
-                                        ? 'Vehicle Name is required'
-                                        : null,
+                                validator: (v) => AppValidators.requiredText(v, 'Vehicle Name'),
                               ),
                             ),
                             const SizedBox(width: 12),
@@ -308,17 +313,13 @@ class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
                                     ),
                                   ),
                                 ],
-                                decoration: const InputDecoration(
-                                  labelText: 'Registration Number *',
+                                decoration: appInputDecoration(
+                                  label: 'Registration Number',
+                                  required: true,
                                   hintText: 'e.g. TN 30 AB 1234',
-                                  prefixIcon: Icon(Icons.pin, size: 20),
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
+                                  prefixIcon: const Icon(Icons.pin, size: 20),
                                 ),
-                                validator: (v) =>
-                                    (v == null || v.trim().isEmpty)
-                                        ? 'Registration Number is required'
-                                        : null,
+                                validator: (v) => AppValidators.requiredText(v, 'Registration Number'),
                               ),
                             ),
                           ],
@@ -332,12 +333,12 @@ class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
                               child: ContextualLookupDropdown(
                                 isExpanded: true,
                                 value: _vehicleType,
-                                labelText: 'Vehicle Type *',
-                                decoration: const InputDecoration(
-                                  labelText: 'Vehicle Type *',
-                                  prefixIcon: Icon(Icons.category_outlined, size: 20),
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
+                                labelText: 'Vehicle Type',
+                                isRequired: true,
+                                decoration: appInputDecoration(
+                                  label: 'Vehicle Type',
+                                  required: true,
+                                  prefixIcon: const Icon(Icons.category_outlined, size: 20),
                                 ),
                                 items: _vehicleTypes,
                                 lookupCategory: 'Vehicle Type',
@@ -721,7 +722,7 @@ class AddEditFactoryAssetDialog extends StatefulWidget {
 }
 
 class _AddEditFactoryAssetDialogState extends State<AddEditFactoryAssetDialog> {
-  final _formKey = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
 
   late TextEditingController _nameCtrl;
   late TextEditingController _notesCtrl;
@@ -848,13 +849,14 @@ class _AddEditFactoryAssetDialogState extends State<AddEditFactoryAssetDialog> {
 
   @override
   void dispose() {
+    _coordinator.dispose();
     _nameCtrl.dispose();
     _notesCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _save() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (!await _coordinator.validateAndFocus()) return;
     setState(() => _isSaving = true);
 
     try {
@@ -954,12 +956,16 @@ class _AddEditFactoryAssetDialogState extends State<AddEditFactoryAssetDialog> {
               const Divider(height: 20),
               Expanded(
                 child: Form(
-                  key: _formKey,
+                  key: _coordinator.formKey,
+                  autovalidateMode: _coordinator.autovalidateMode,
+                  onChanged: _coordinator.onFormChanged,
                   child: SingleChildScrollView(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        const AppRequiredLegend(),
                         const SizedBox(height: 8),
+                        ValidationSummaryBanner(coordinator: _coordinator),
                         // 1. Asset Category (Required)
                         DropdownButtonFormField<String>(
                           value: _categoryOptions.contains(_assetCategory)
@@ -968,11 +974,10 @@ class _AddEditFactoryAssetDialogState extends State<AddEditFactoryAssetDialog> {
                                     ? _categoryOptions.first
                                     : null),
                           isExpanded: true,
-                          decoration: const InputDecoration(
-                            labelText: 'Asset Category *',
-                            border: OutlineInputBorder(),
-                            isDense: true,
-                            prefixIcon: Icon(Icons.category_outlined, size: 20),
+                          decoration: appInputDecoration(
+                            label: 'Asset Category',
+                            required: true,
+                            prefixIcon: const Icon(Icons.category_outlined, size: 20),
                           ),
                           items: _categoryOptions
                               .map(
@@ -1144,7 +1149,7 @@ class AddEditAssetExpenseDialog extends StatefulWidget {
 
 class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
   List<String> _sparePartUnits = [];
-  final _formKey = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
 
   int? _selectedAssetId;
   String? _selectedAssetType;
@@ -1571,6 +1576,7 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
 
   @override
   void dispose() {
+    _coordinator.dispose();
     _baseCostCtrl.removeListener(_updateTotalCost);
     _labourCostCtrl.removeListener(_updateTotalCost);
     _serviceChargesCtrl.removeListener(_updateTotalCost);
@@ -1659,7 +1665,7 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
   }
 
   Future<void> _save() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (!await _coordinator.validateAndFocus()) return;
     final isVehicle = _selectedAssetType == 'VEHICLE';
     if (isVehicle && _selectedAssetId == null) {
       ScaffoldMessenger.of(
@@ -1913,22 +1919,29 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
               const Divider(height: 20),
               Expanded(
                 child: Form(
-                  key: _formKey,
+                  key: _coordinator.formKey,
+                  autovalidateMode: _coordinator.autovalidateMode,
+                  onChanged: _coordinator.onFormChanged,
                   child: SingleChildScrollView(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        const Padding(
+                          padding: EdgeInsets.only(bottom: 8),
+                          child: AppRequiredLegend(),
+                        ),
+                        ValidationSummaryBanner(coordinator: _coordinator),
                         // Asset Selector
                         if (widget.preselectedAssetId == null) ...[
                           DropdownButtonFormField<int?>(
                             isExpanded: true,
                             value: _selectedAssetId,
-                            decoration: InputDecoration(
-                              labelText: isVehicle ? 'Select Vehicle *' : 'Related Asset (Optional)',
+                            decoration: appInputDecoration(
+                              label: isVehicle ? 'Select Vehicle' : 'Related Asset (Optional)',
+                              required: isVehicle,
                               hintText: isVehicle ? 'Choose vehicle' : 'None / General Factory Expense',
-                              border: const OutlineInputBorder(),
-                              isDense: true,
                             ),
+                            validator: isVehicle ? (v) => AppValidators.requiredDropdown(v, 'Vehicle') : null,
                             items: [
                               if (!isVehicle)
                                 const DropdownMenuItem<int?>(
@@ -2958,7 +2971,7 @@ class AddEditAssetMaintenanceDialog extends StatefulWidget {
 class _AddEditAssetMaintenanceDialogState
     extends State<AddEditAssetMaintenanceDialog> {
   List<String> _sparePartUnits = [];
-  final _formKey = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
 
   int? _selectedAssetId;
   String? _selectedAssetType;
@@ -3393,6 +3406,7 @@ class _AddEditAssetMaintenanceDialogState
 
   @override
   void dispose() {
+    _coordinator.dispose();
     _partsCostCtrl.removeListener(_updateTotalCost);
     _labourCostCtrl.removeListener(_updateTotalCost);
     _otherChargesCtrl.removeListener(_updateTotalCost);
@@ -3431,13 +3445,8 @@ class _AddEditAssetMaintenanceDialogState
   }
 
   Future<void> _save() async {
-    if (!_formKey.currentState!.validate()) return;
-    if (_selectedAssetId == null) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Please select an asset!')));
-      return;
-    }
+    if (!await _coordinator.validateAndFocus()) return;
+    if (_selectedAssetId == null) return;
 
     // Validate parts rows
     for (int i = 0; i < _partsRows.length; i++) {
@@ -3667,21 +3676,29 @@ class _AddEditAssetMaintenanceDialogState
               const Divider(height: 20),
               Expanded(
                 child: Form(
-                  key: _formKey,
+                  key: _coordinator.formKey,
+                  autovalidateMode: _coordinator.autovalidateMode,
+                  onChanged: _coordinator.onFormChanged,
                   child: SingleChildScrollView(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        const Padding(
+                          padding: EdgeInsets.only(bottom: 8),
+                          child: AppRequiredLegend(),
+                        ),
+                        ValidationSummaryBanner(coordinator: _coordinator),
                         // Asset Selector
                         if (widget.preselectedAssetId == null) ...[
                           DropdownButtonFormField<int>(
                             isExpanded: true,
                             value: _selectedAssetId,
-                            decoration: const InputDecoration(
-                              labelText: 'Select Asset *',
-                              border: OutlineInputBorder(),
-                              isDense: true,
+                            decoration: appInputDecoration(
+                              label: 'Select Asset',
+                              required: true,
+                              hintText: 'Choose asset',
                             ),
+                            validator: (v) => AppValidators.requiredDropdown(v, 'Asset'),
                             items: _assets.map((a) {
                               final typeIcon = a['asset_type'] == 'VEHICLE'
                                   ? '🚚 '
@@ -4643,7 +4660,7 @@ class UploadAssetDocumentDialog extends StatefulWidget {
 }
 
 class _UploadAssetDocumentDialogState extends State<UploadAssetDocumentDialog> {
-  final _formKey = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
   late TextEditingController _descCtrl;
 
   String _documentType = 'Repair Bill';
@@ -4678,6 +4695,7 @@ class _UploadAssetDocumentDialogState extends State<UploadAssetDocumentDialog> {
 
   @override
   void dispose() {
+    _coordinator.dispose();
     _descCtrl.dispose();
     super.dispose();
   }
@@ -4694,13 +4712,8 @@ class _UploadAssetDocumentDialogState extends State<UploadAssetDocumentDialog> {
   }
 
   Future<void> _save() async {
-    if (!_formKey.currentState!.validate()) return;
-    if (_pickedFilePath == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select an image/document!')),
-      );
-      return;
-    }
+    if (!await _coordinator.validateAndFocus()) return;
+    if (_pickedFilePath == null) return;
 
     setState(() => _isSaving = true);
     try {
@@ -4793,82 +4806,117 @@ class _UploadAssetDocumentDialogState extends State<UploadAssetDocumentDialog> {
               ),
               const Divider(height: 20),
               Form(
-                key: _formKey,
+                key: _coordinator.formKey,
+                autovalidateMode: _coordinator.autovalidateMode,
+                onChanged: _coordinator.onFormChanged,
                 child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 8),
+                      child: AppRequiredLegend(),
+                    ),
+                    ValidationSummaryBanner(coordinator: _coordinator),
                     ContextualLookupDropdown(
                       value: _documentType,
                       items: _documentTypes,
                       lookupCategory: widget.assetType == 'VEHICLE'
                           ? 'Vehicle Document Type'
                           : 'Machine Document Type',
-                      labelText: 'Document Type *',
+                      labelText: 'Document Type',
+                      isRequired: true,
                       isDense: true,
+                      validator: (v) => AppValidators.requiredDropdown(v, 'Document Type'),
                       onChanged: (val) =>
                           setState(() => _documentType = val ?? 'Repair Bill'),
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: _descCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Description / Remarks',
+                      decoration: appInputDecoration(
+                        label: 'Description / Remarks',
                         hintText: 'e.g. 2026 Insurance Policy copy',
-                        border: OutlineInputBorder(),
-                        isDense: true,
                       ),
                     ),
                     const SizedBox(height: 16),
-                    InkWell(
-                      onTap: _pickFile,
-                      borderRadius: BorderRadius.circular(8),
-                      child: Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          color: Colors.grey.shade50,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: _pickedFilePath != null
-                                ? Colors.teal
-                                : Colors.grey.shade400,
-                            style: BorderStyle.solid,
+                    FormField<String?>(
+                      key: ValueKey('upload_doc_${_pickedFilePath ?? ''}'),
+                      initialValue: _pickedFilePath,
+                      validator: (_) => (_pickedFilePath == null || _pickedFilePath!.trim().isEmpty)
+                          ? 'Please select an image or document'
+                          : null,
+                      builder: (fileState) => Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          InkWell(
+                            onTap: _pickFile,
+                            borderRadius: BorderRadius.circular(8),
+                            child: Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(16),
+                              decoration: BoxDecoration(
+                                color: Colors.grey.shade50,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: fileState.hasError
+                                      ? const Color(0xFFC62828)
+                                      : (_pickedFilePath != null
+                                          ? Colors.teal
+                                          : Colors.grey.shade400),
+                                  width: fileState.hasError ? 1.5 : 1,
+                                  style: BorderStyle.solid,
+                                ),
+                              ),
+                              child: Column(
+                                children: [
+                                  Icon(
+                                    _pickedFilePath != null
+                                        ? Icons.check_circle_rounded
+                                        : Icons.cloud_upload_outlined,
+                                    size: 38,
+                                    color: fileState.hasError
+                                        ? const Color(0xFFC62828)
+                                        : (_pickedFilePath != null
+                                            ? Colors.teal
+                                            : Colors.grey.shade600),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    _pickedFilePath != null
+                                        ? p.basename(_pickedFilePath!)
+                                        : 'Click to select Bill / Document photo *',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: 13,
+                                      color: fileState.hasError
+                                          ? const Color(0xFFC62828)
+                                          : (_pickedFilePath != null
+                                              ? Colors.teal.shade800
+                                              : Theme.of(context).colorScheme.onSurface),
+                                    ),
+                                    textAlign: TextAlign.center,
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'Supports JPG, PNG, receipts',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
-                        ),
-                        child: Column(
-                          children: [
-                            Icon(
-                              _pickedFilePath != null
-                                  ? Icons.check_circle_rounded
-                                  : Icons.cloud_upload_outlined,
-                              size: 38,
-                              color: _pickedFilePath != null
-                                  ? Colors.teal
-                                  : Colors.grey.shade600,
-                            ),
-                            const SizedBox(height: 8),
-                            Text(
-                              _pickedFilePath != null
-                                  ? p.basename(_pickedFilePath!)
-                                  : 'Click to select Bill / Document photo',
-                              style: TextStyle(
-                                fontWeight: FontWeight.w600,
-                                fontSize: 13,
-                                color: _pickedFilePath != null
-                                    ? Colors.teal.shade800
-                                    : Theme.of(context).colorScheme.onSurface,
-                              ),
-                              textAlign: TextAlign.center,
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              'Supports JPG, PNG, receipts',
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          if (fileState.hasError)
+                            Padding(
+                              padding: const EdgeInsets.only(left: 12, top: 6),
+                              child: Text(
+                                fileState.errorText!,
+                                style: const TextStyle(color: Color(0xFFC62828), fontSize: 12, fontWeight: FontWeight.w500),
                               ),
                             ),
-                          ],
-                        ),
+                        ],
                       ),
                     ),
                   ],

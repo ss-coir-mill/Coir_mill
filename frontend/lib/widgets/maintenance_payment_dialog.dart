@@ -5,6 +5,7 @@ import '../services/format_service.dart';
 import '../services/transaction_service.dart';
 import '../services/api_service.dart';
 import '../services/sync_service.dart';
+import 'form_validation_helper.dart';
 
 class MaintenancePaymentDialog extends StatefulWidget {
   final int maintenanceId;
@@ -29,7 +30,7 @@ class MaintenancePaymentDialog extends StatefulWidget {
 }
 
 class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
-  final _formKey = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
   final _maintService = AssetMaintenanceService();
   final _txnService = TransactionService();
   final _apiService = ApiService();
@@ -75,6 +76,7 @@ class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
 
   @override
   void dispose() {
+    _coordinator.dispose();
     _amountController.dispose();
     _referenceController.dispose();
     _notesController.dispose();
@@ -129,15 +131,10 @@ class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
   }
 
   Future<void> _submitVoucher() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (!await _coordinator.validateAndFocus()) return;
 
     final amt = double.tryParse(_amountController.text.trim()) ?? 0.0;
-    if (amt <= 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter an amount greater than zero.')),
-      );
-      return;
-    }
+    if (amt <= 0) return;
 
     setState(() {
       _isSubmitting = true;
@@ -356,9 +353,14 @@ class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
                         ),
                       ),
                     ],
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 8),
+                    const AppRequiredLegend(),
+                    const SizedBox(height: 8),
+                    ValidationSummaryBanner(coordinator: _coordinator),
                     Form(
-                      key: _formKey,
+                      key: _coordinator.formKey,
+                      autovalidateMode: _coordinator.autovalidateMode,
+                      onChanged: _coordinator.onFormChanged,
                       child: Column(
                         children: [
                           Builder(
@@ -428,10 +430,10 @@ class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
                                     return DropdownButtonFormField<String>(
                                       initialValue: selectedAccValue,
                                       isExpanded: true,
-                                      decoration: const InputDecoration(
-                                        labelText: 'Paid From Account *',
-                                        border: OutlineInputBorder(),
-                                        prefixIcon: Icon(Icons.account_balance),
+                                      decoration: appInputDecoration(
+                                        label: 'Paid From Account',
+                                        required: true,
+                                        prefixIcon: const Icon(Icons.account_balance),
                                       ),
                                       items: uniqueAccounts.map((acc) {
                                         final name = acc['name']?.toString() ?? 'Account';
@@ -453,13 +455,19 @@ class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
                               Expanded(
                                 child: TextFormField(
                                   controller: _amountController,
-                                  keyboardType: TextInputType.number,
-                                  decoration: InputDecoration(
-                                    labelText: 'Amount (${FormatService.currencySymbol}) *',
-                                    border: const OutlineInputBorder(),
+                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                  decoration: appInputDecoration(
+                                    label: 'Amount (${FormatService.currencySymbol})',
+                                    required: true,
+                                    hintText: 'Enter payment amount',
                                     prefixText: '${FormatService.currencySymbol} ',
                                   ),
-                                  validator: (v) => v == null || v.trim().isEmpty ? 'Amount is required' : null,
+                                  validator: (v) => AppValidators.numberField(
+                                    v,
+                                    'Amount',
+                                    required: true,
+                                    allowZero: false,
+                                  ),
                                 ),
                               ),
                             ],

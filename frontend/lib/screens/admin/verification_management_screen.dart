@@ -6,6 +6,7 @@ import '../../services/governance_service.dart';
 import '../../widgets/custom_scaffold.dart';
 import '../../widgets/request_edit_delete_dialog.dart';
 import '../../widgets/styled_tab_bar.dart';
+import '../../widgets/form_validation_helper.dart';
 
 enum VerificationScreenMode {
   adminConfig,       // Verification Management (Configuration + Grants History)
@@ -2163,54 +2164,75 @@ class _VerificationManagementScreenState
   }
 
   void _openRejectRecordDialog(String table, int id) {
+    final coordinator = FormValidationCoordinator();
     final reasonCtrl = TextEditingController();
-    showDialog(
+    showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Reject Record $table#$id'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text('A mandatory rejection reason is required:'),
-              const SizedBox(height: 8),
-              TextField(
-                controller: reasonCtrl,
-                maxLines: 3,
-                decoration: const InputDecoration(border: OutlineInputBorder(), hintText: 'State reason for rejection...'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text('Reject Record $table#$id'),
+          content: SingleChildScrollView(
+            child: Form(
+              key: coordinator.formKey,
+              autovalidateMode: coordinator.autovalidateMode,
+              onChanged: coordinator.onFormChanged,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('A mandatory rejection reason is required:'),
+                  const SizedBox(height: 8),
+                  const AppRequiredLegend(),
+                  const SizedBox(height: 8),
+                  ValidationSummaryBanner(coordinator: coordinator),
+                  TextFormField(
+                    controller: reasonCtrl,
+                    maxLines: 3,
+                    decoration: appInputDecoration(
+                      label: 'Rejection Reason',
+                      required: true,
+                      hintText: 'State reason for rejection...',
+                    ),
+                    validator: (v) => AppValidators.requiredText(v, 'Rejection Reason'),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            ElevatedButton(
+              onPressed: () async {
+                if (!await coordinator.validateAndFocus()) {
+                  setDlg(() {});
+                  return;
+                }
+                final reason = reasonCtrl.text.trim();
+                if (ctx.mounted) Navigator.pop(ctx);
+                setState(() => _isLoading = true);
+                try {
+                  await _governanceService.rejectSingleRecord(
+                    targetTable: table,
+                    targetRecordId: id,
+                    rejectionReason: reason,
+                  );
+                  _showMessage('Record rejected.');
+                  _loadAllData();
+                } catch (e) {
+                  setState(() => _isLoading = false);
+                  _showMessage('Rejection failed: $e', isError: true);
+                }
+              },
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+              child: const Text('Confirm Rejection'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-          ElevatedButton(
-            onPressed: () async {
-              if (reasonCtrl.text.trim().isEmpty) {
-                _showMessage('Rejection reason cannot be blank', isError: true);
-                return;
-              }
-              Navigator.pop(context);
-              setState(() => _isLoading = true);
-              try {
-                await _governanceService.rejectSingleRecord(
-                  targetTable: table,
-                  targetRecordId: id,
-                  rejectionReason: reasonCtrl.text.trim(),
-                );
-                _showMessage('Record rejected.');
-                _loadAllData();
-              } catch (e) {
-                setState(() => _isLoading = false);
-                _showMessage('Rejection failed: $e', isError: true);
-              }
-            },
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
-            child: const Text('Confirm Rejection'),
-          ),
-        ],
       ),
-    );
+    ).whenComplete(() {
+      coordinator.dispose();
+      reasonCtrl.dispose();
+    });
   }
 
   // ===========================================================================
@@ -2382,10 +2404,11 @@ class _VerificationManagementScreenState
   }
 
   void _openRequestDecisionDialog(int requestId, String decision) {
+    final coordinator = FormValidationCoordinator();
     final reasonCtrl = TextEditingController();
     int durationMinutes = 30;
 
-    showDialog(
+    showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setModalState) {
@@ -2395,47 +2418,59 @@ class _VerificationManagementScreenState
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
             title: Text(isAllow ? 'Allow Unlock for Correction' : 'Reject Request'),
             content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (isAllow) ...[
-                    const Text('Record will be unlocked temporarily for correction:'),
-                    const SizedBox(height: 10),
-                    DropdownButtonFormField<int>(
-                      value: durationMinutes,
-                      isExpanded: true,
-                      decoration: const InputDecoration(labelText: 'Unlock Duration', border: OutlineInputBorder()),
-                      items: const [
-                        DropdownMenuItem(value: 15, child: Text('15 Minutes', overflow: TextOverflow.ellipsis)),
-                        DropdownMenuItem(value: 30, child: Text('30 Minutes (Standard)', overflow: TextOverflow.ellipsis)),
-                        DropdownMenuItem(value: 60, child: Text('1 Hour', overflow: TextOverflow.ellipsis)),
-                        DropdownMenuItem(value: 120, child: Text('2 Hours', overflow: TextOverflow.ellipsis)),
-                      ],
-                      onChanged: (val) => setModalState(() => durationMinutes = val ?? 30),
+              child: Form(
+                key: coordinator.formKey,
+                autovalidateMode: coordinator.autovalidateMode,
+                onChanged: coordinator.onFormChanged,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (!isAllow) ...[
+                      const AppRequiredLegend(),
+                      const SizedBox(height: 8),
+                    ],
+                    ValidationSummaryBanner(coordinator: coordinator),
+                    if (isAllow) ...[
+                      const Text('Record will be unlocked temporarily for correction:'),
+                      const SizedBox(height: 10),
+                      DropdownButtonFormField<int>(
+                        value: durationMinutes,
+                        isExpanded: true,
+                        decoration: appInputDecoration(label: 'Unlock Duration', required: true),
+                        items: const [
+                          DropdownMenuItem(value: 15, child: Text('15 Minutes', overflow: TextOverflow.ellipsis)),
+                          DropdownMenuItem(value: 30, child: Text('30 Minutes (Standard)', overflow: TextOverflow.ellipsis)),
+                          DropdownMenuItem(value: 60, child: Text('1 Hour', overflow: TextOverflow.ellipsis)),
+                          DropdownMenuItem(value: 120, child: Text('2 Hours', overflow: TextOverflow.ellipsis)),
+                        ],
+                        onChanged: (val) => setModalState(() => durationMinutes = val ?? 30),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    TextFormField(
+                      controller: reasonCtrl,
+                      maxLines: 3,
+                      decoration: appInputDecoration(
+                        label: isAllow ? 'Approval Note (Optional)' : 'Rejection Reason',
+                        required: !isAllow,
+                        hintText: isAllow ? 'Optional note for audit trail' : 'Enter reason for rejecting request',
+                      ),
+                      validator: !isAllow ? (v) => AppValidators.requiredText(v, 'Rejection Reason') : null,
                     ),
-                    const SizedBox(height: 12),
                   ],
-                TextField(
-                  controller: reasonCtrl,
-                  maxLines: 3,
-                  decoration: InputDecoration(
-                    labelText: isAllow ? 'Approval Note (Optional)' : 'Rejection Reason (Required)',
-                    border: const OutlineInputBorder(),
-                  ),
                 ),
-              ],
+              ),
             ),
-          ),
-          actions: [
-              TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
               ElevatedButton(
                 onPressed: () async {
-                  if (!isAllow && reasonCtrl.text.trim().isEmpty) {
-                    _showMessage('Please provide a reason for rejection', isError: true);
+                  if (!await coordinator.validateAndFocus()) {
+                    setModalState(() {});
                     return;
                   }
-                  Navigator.pop(context);
+                  if (ctx.mounted) Navigator.pop(ctx);
                   setState(() => _isLoading = true);
                   try {
                     await _governanceService.decideEditDeleteRequest(

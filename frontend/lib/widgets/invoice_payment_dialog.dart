@@ -6,6 +6,7 @@ import '../services/calculation_service.dart';
 import '../services/format_service.dart';
 import '../services/transaction_service.dart';
 import 'contextual_lookup_dropdown.dart';
+import 'form_validation_helper.dart';
 import 'payment_splits_editor.dart';
 import 'remark_display.dart';
 
@@ -36,7 +37,7 @@ class InvoicePaymentDialog extends StatefulWidget {
 }
 
 class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
-  final _formKey = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
   final _amountCtrl = TextEditingController();
   final _discountCtrl = TextEditingController();
   final _refNoCtrl = TextEditingController();
@@ -118,6 +119,7 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
 
   @override
   void dispose() {
+    _coordinator.dispose();
     for (final s in _splitEntries) {
       s.dispose();
     }
@@ -379,7 +381,8 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
 
   Future<void> _submit() async {
     if (_saving) return;
-    if (!(_formKey.currentState?.validate() ?? false)) return;
+    setState(() => _errorMessage = null);
+    if (!await _coordinator.validateAndFocus()) return;
 
     final double amt = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
     final double disc = double.tryParse(_discountCtrl.text.trim()) ?? 0.0;
@@ -579,10 +582,17 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                     child: SingleChildScrollView(
                       padding: const EdgeInsets.all(16),
                       child: Form(
-                        key: _formKey,
+                        key: _coordinator.formKey,
+                        autovalidateMode: _coordinator.autovalidateMode,
+                        onChanged: _coordinator.onFormChanged,
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
+                            const Padding(
+                              padding: EdgeInsets.only(bottom: 8),
+                              child: AppRequiredLegend(),
+                            ),
+                            ValidationSummaryBanner(coordinator: _coordinator),
                             // Balance Summary Card
                             Container(
                               padding: const EdgeInsets.all(12),
@@ -718,11 +728,10 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                                       if (picked != null && mounted) setState(() => _paymentDate = picked);
                                     },
                                     child: InputDecorator(
-                                      decoration: const InputDecoration(
-                                        labelText: 'Payment Date *',
-                                        border: OutlineInputBorder(),
-                                        isDense: true,
-                                        suffixIcon: Icon(Icons.calendar_today, size: 16),
+                                      decoration: appInputDecoration(
+                                        label: 'Payment Date',
+                                        required: true,
+                                        suffixIcon: const Icon(Icons.calendar_today, size: 16),
                                       ),
                                       child: Text(_fmtDate(_paymentDate)),
                                     ),
@@ -735,9 +744,19 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                                     value: accNames.contains(_selectedPaymentAccount) ? _selectedPaymentAccount : null,
                                     items: accNames,
                                     lookupCategory: 'Payment Account',
-                                    labelText: 'Payment Account *',
+                                    labelText: 'Payment Account',
+                                    isRequired: true,
+                                    hintText: 'Select account',
                                     isDense: true,
+                                    validator: (v) {
+                                      final amt = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
+                                      if (amt > 0 && !_useMultiSplits && (v == null || v.trim().isEmpty)) {
+                                        return 'Please select Payment Account';
+                                      }
+                                      return null;
+                                    },
                                     onChanged: (v) => setState(() {
+                                      _errorMessage = null;
                                       _selectedPaymentAccount = v;
                                       if (!widget.isPurchase) _applySelectedCompanyAccountBankFields();
                                     }),
@@ -755,9 +774,21 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                                     value: modeNames.contains(_selectedPaymentMode) ? _selectedPaymentMode : null,
                                     items: modeNames,
                                     lookupCategory: 'Payment Mode',
-                                    labelText: 'Payment Mode *',
+                                    labelText: 'Payment Mode',
+                                    isRequired: true,
+                                    hintText: 'Select mode',
                                     isDense: true,
-                                    onChanged: (v) => setState(() => _selectedPaymentMode = v),
+                                    validator: (v) {
+                                      final amt = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
+                                      if (amt > 0 && !_useMultiSplits && (v == null || v.trim().isEmpty)) {
+                                        return 'Please select Payment Mode';
+                                      }
+                                      return null;
+                                    },
+                                    onChanged: (v) => setState(() {
+                                      _errorMessage = null;
+                                      _selectedPaymentMode = v;
+                                    }),
                                   ),
                                 ),
                                 const SizedBox(width: 10),
@@ -766,12 +797,28 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                                     key: const Key('inv_pay_amount_field'),
                                     controller: _amountCtrl,
                                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                    decoration: InputDecoration(
-                                      labelText: 'Payment Amount (${FormatService.currencySymbol}) *',
-                                      border: const OutlineInputBorder(),
-                                      isDense: true,
+                                    decoration: appInputDecoration(
+                                      label: 'Payment Amount (${FormatService.currencySymbol})',
+                                      required: true,
+                                      hintText: 'Enter payment amount',
                                     ),
-                                    onChanged: (_) => setState(() {}),
+                                    validator: (v) {
+                                      final trimmed = (v ?? '').trim();
+                                      if (trimmed.isNotEmpty && double.tryParse(trimmed) == null) {
+                                        return 'Enter a valid amount';
+                                      }
+                                      final amt = double.tryParse(trimmed) ?? 0.0;
+                                      final disc = double.tryParse(_discountCtrl.text.trim()) ?? 0.0;
+                                      if (amt < 0) return 'Amount cannot be negative';
+                                      if (amt == 0 && disc <= 0) {
+                                        return 'Payment Amount is required';
+                                      }
+                                      if (amt + disc > _maxPayable + 0.01) {
+                                        return 'Total (Paid + Discount) cannot exceed Outstanding Balance (${FormatService.currencySymbol}${_maxPayable.toStringAsFixed(2)})';
+                                      }
+                                      return null;
+                                    },
+                                    onChanged: (_) => setState(() => _errorMessage = null),
                                   ),
                                 ),
                               ],
@@ -784,13 +831,18 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                                     key: const Key('inv_pay_discount_field'),
                                     controller: _discountCtrl,
                                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                    decoration: InputDecoration(
-                                      labelText: 'Discount (${FormatService.currencySymbol})',
-                                      hintText: '0.00',
-                                      border: const OutlineInputBorder(),
-                                      isDense: true,
+                                    decoration: appInputDecoration(
+                                      label: 'Discount (${FormatService.currencySymbol})',
+                                      required: false,
+                                      hintText: 'Enter discount',
                                     ),
-                                    onChanged: (_) => setState(() {}),
+                                    validator: (v) => AppValidators.numberField(
+                                      v,
+                                      'Discount',
+                                      required: false,
+                                      allowZero: true,
+                                    ),
+                                    onChanged: (_) => setState(() => _errorMessage = null),
                                   ),
                                 ),
                               ],
@@ -1098,13 +1150,13 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                                     final chequeNoField = TextFormField(
                                       key: const Key('inv_pay_cheque_no_field'),
                                       controller: _chequeNoCtrl,
-                                      decoration: const InputDecoration(
-                                        labelText: 'Cheque Number *',
-                                        border: OutlineInputBorder(),
-                                        isDense: true,
+                                      decoration: appInputDecoration(
+                                        label: 'Cheque Number',
+                                        required: true,
+                                        hintText: 'Enter cheque number',
                                       ),
                                       validator: (v) => (modeClass == 'cheque' && (v == null || v.trim().isEmpty))
-                                          ? 'Cheque No required'
+                                          ? 'Cheque Number is required'
                                           : null,
                                     );
                                     final chequeDateField = TextFormField(

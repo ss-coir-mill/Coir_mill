@@ -12,6 +12,7 @@ import '../utils/employee_type_helper.dart';
 import '../providers/company_provider.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
 import '../widgets/employee_report_tab.dart';
+import '../widgets/form_validation_helper.dart';
 import '../widgets/governance_badge.dart';
 import '../services/governance_service.dart';
 import '../widgets/payment_splits_editor.dart';
@@ -368,10 +369,12 @@ class _EmployeesTabState extends State<EmployeesTab> {
     String conversionMode = 'auto';
     double autoConversionRate = 0.0;
     String? errorMessage;
-    final addEmpFormKey = GlobalKey<FormState>();
-    final empNameFocus = FocusNode();
+    final coordinator = FormValidationCoordinator();
 
-    if (!mounted) return;
+    if (!mounted) {
+      coordinator.dispose();
+      return;
+    }
     final cp = Provider.of<CompanyProvider>(context, listen: false);
     final bool canOverrideRate = cp.isSuperAdmin ||
         cp.hasPermission('hr.employees', 'override_conversion_rate') ||
@@ -393,7 +396,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
         autoConversionRate = 0.0;
       }
       if (conversionMode == 'auto') {
-        permissionRateCtrl.text = autoConversionRate > 0 ? autoConversionRate.toStringAsFixed(2) : '0';
+        permissionRateCtrl.text = autoConversionRate > 0 ? autoConversionRate.toStringAsFixed(2) : '';
       }
       setDialogState(() {});
     }
@@ -411,11 +414,18 @@ class _EmployeesTabState extends State<EmployeesTab> {
                 constraints: const BoxConstraints(maxWidth: 500),
                 child: SingleChildScrollView(
                   child: Form(
-                    key: addEmpFormKey,
+                    key: coordinator.formKey,
+                    autovalidateMode: coordinator.autovalidateMode,
+                    onChanged: coordinator.onFormChanged,
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        const Padding(
+                          padding: EdgeInsets.only(bottom: 8),
+                          child: AppRequiredLegend(),
+                        ),
+                        ValidationSummaryBanner(coordinator: coordinator),
                         if (errorMessage != null)
                           Container(
                             padding: const EdgeInsets.all(8),
@@ -435,40 +445,40 @@ class _EmployeesTabState extends State<EmployeesTab> {
                           ),
                         TextFormField(
                           controller: nameCtrl,
-                          focusNode: empNameFocus,
-                          decoration: const InputDecoration(
-                            labelText: 'Name *',
-                            border: OutlineInputBorder(),
-                            isDense: true,
+                          decoration: appInputDecoration(
+                            label: 'Name',
+                            required: true,
+                            hintText: 'Enter employee name',
                           ),
-                          validator: (v) => (v == null || v.trim().isEmpty) ? 'Employee Name is required' : null,
+                          onChanged: (_) {
+                            if (errorMessage != null) setDialogState(() => errorMessage = null);
+                          },
+                          validator: (v) => AppValidators.requiredText(v, 'Employee Name'),
                         ),
                     const SizedBox(height: 12),
-                    TextField(
+                    TextFormField(
                       controller: desigCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Designation',
-                        border: OutlineInputBorder(),
-                        isDense: true,
+                      decoration: appInputDecoration(
+                        label: 'Designation',
+                        hintText: 'e.g. Operator, Helper',
                       ),
                     ),
                     const SizedBox(height: 12),
-                    TextField(
+                    TextFormField(
                       controller: phoneCtrl,
                       keyboardType: TextInputType.phone,
-                      decoration: const InputDecoration(
-                        labelText: 'Phone',
-                        border: OutlineInputBorder(),
-                        isDense: true,
+                      decoration: appInputDecoration(
+                        label: 'Phone',
+                        hintText: 'Enter 10-digit mobile number',
                       ),
+                      validator: (v) => AppValidators.phone(v, required: false),
                     ),
                     const SizedBox(height: 12),
-                    TextField(
+                    TextFormField(
                       controller: addressCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Address',
-                        border: OutlineInputBorder(),
-                        isDense: true,
+                      decoration: appInputDecoration(
+                        label: 'Address',
+                        hintText: 'Enter residential address',
                       ),
                     ),
                     const SizedBox(height: 12),
@@ -559,9 +569,11 @@ class _EmployeesTabState extends State<EmployeesTab> {
                       value: wageTypes.contains(selectedWageType)
                           ? selectedWageType
                           : (wageTypes.isNotEmpty ? wageTypes.first : 'Daily'),
-                      labelText: 'Wage Type *',
+                      labelText: 'Wage Type',
+                      isRequired: true,
                       items: wageTypes,
                       lookupCategory: 'Wage Type',
+                      validator: (v) => AppValidators.requiredDropdown(v, 'Wage Type'),
                       onRefreshRequested: () async {
                         final api = Provider.of<ApiService>(context, listen: false);
                         final fresh = api.getConfigList('Wage Type', wageTypes);
@@ -581,28 +593,35 @@ class _EmployeesTabState extends State<EmployeesTab> {
                       },
                     ),
                     const SizedBox(height: 12),
-                    TextField(
+                    TextFormField(
                       controller: dailyHoursCtrl,
                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
                       onChanged: (_) => recomputeAddAutoRate(setDialogState),
-                      decoration: const InputDecoration(
-                        labelText: 'Daily Working Hours *',
-                        border: OutlineInputBorder(),
+                      decoration: appInputDecoration(
+                        label: 'Daily Working Hours',
+                        required: true,
+                        hintText: 'Enter hours (e.g. 8)',
                         suffixText: 'hrs / day',
                         helperText: 'Working hours per day (0 allowed)',
-                        isDense: true,
+                      ),
+                      validator: (v) => AppValidators.numberField(
+                        v,
+                        'Daily Working Hours',
+                        required: false,
+                        allowZero: true,
                       ),
                     ),
                     const SizedBox(height: 12),
-                    TextField(
+                    TextFormField(
                       controller: wageRateCtrl,
                       keyboardType: const TextInputType.numberWithOptions(
                         decimal: true,
                       ),
                       onChanged: (_) => recomputeAddAutoRate(setDialogState),
-                      decoration: InputDecoration(
-                        labelText: 'Salary / Wage Rate *',
-                        border: const OutlineInputBorder(),
+                      decoration: appInputDecoration(
+                        label: 'Salary / Wage Rate',
+                        required: true,
+                        hintText: 'Enter wage rate',
                         prefixText: '${FormatService.currencySymbol} ',
                         suffixText: unit,
                         helperText: selectedWageType == 'Hourly'
@@ -612,7 +631,12 @@ class _EmployeesTabState extends State<EmployeesTab> {
                             : selectedWageType == 'Weekly'
                             ? 'Salary for 1 week (e.g. 4800, or 0)'
                             : 'Salary for 1 calendar month (e.g. 25000, or 0)',
-                        isDense: true,
+                      ),
+                      validator: (v) => AppValidators.numberField(
+                        v,
+                        'Salary / Wage Rate',
+                        required: false,
+                        allowZero: true,
                       ),
                     ),
                     const SizedBox(height: 12),
@@ -731,15 +755,9 @@ class _EmployeesTabState extends State<EmployeesTab> {
                 ),
                 FilledButton(
                   onPressed: () async {
+                    if (!await coordinator.validateAndFocus()) return;
+                    if (!context.mounted) return;
                     final name = nameCtrl.text.trim();
-                    final validForm = addEmpFormKey.currentState?.validate() ?? false;
-                    if (!validForm || name.isEmpty) {
-                      if (name.isEmpty) empNameFocus.requestFocus();
-                      setDialogState(
-                        () => errorMessage = 'Employee name is required',
-                      );
-                      return;
-                    }
                     if (selectedWageType.isEmpty) {
                       setDialogState(
                         () => errorMessage = 'Wage Type is required',
@@ -748,20 +766,10 @@ class _EmployeesTabState extends State<EmployeesTab> {
                     }
                     final dhText = dailyHoursCtrl.text.trim();
                     final dailyHrs = dhText.isEmpty ? 0.0 : double.tryParse(dhText);
-                    if (dailyHrs == null || dailyHrs < 0) {
-                      setDialogState(
-                        () => errorMessage = 'Daily Working Hours cannot be negative',
-                      );
-                      return;
-                    }
+                    if (dailyHrs == null || dailyHrs < 0) return;
                     final rateText = wageRateCtrl.text.trim();
                     final rate = rateText.isEmpty ? 0.0 : double.tryParse(rateText);
-                    if (rate == null || rate < 0) {
-                      setDialogState(
-                        () => errorMessage = 'Wage Rate cannot be negative',
-                      );
-                      return;
-                    }
+                    if (rate == null || rate < 0) return;
                     final prText = permissionRateCtrl.text.trim();
                     final parsedConv = prText.isEmpty ? (conversionMode == 'manual' ? 0.0 : autoConversionRate) : double.tryParse(prText);
                     if (parsedConv == null || parsedConv < 0) {
@@ -816,7 +824,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
           },
         );
       },
-    );
+    ).whenComplete(() => coordinator.dispose());
   }
 
   void _openEmployeeDetails(Map<String, dynamic> emp) {
@@ -1373,6 +1381,8 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
   final List<PaymentSplitEntry> _advanceSplitEntries = [];
   VoidCallback? _syncListener;
   VoidCallback? _formatListener;
+  final FormValidationCoordinator _infoCoordinator = FormValidationCoordinator();
+  final FormValidationCoordinator _advanceCoordinator = FormValidationCoordinator();
 
   @override
   void initState() {
@@ -1417,6 +1427,8 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     _aadhaarCtrl.dispose();
     _advanceAmountCtrl.dispose();
     _advanceRemarksCtrl.dispose();
+    _infoCoordinator.dispose();
+    _advanceCoordinator.dispose();
     for (final s in _advanceSplitEntries) {
       s.dispose();
     }
@@ -1561,6 +1573,8 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
   }
 
   Future<void> _saveEmployeeInfo() async {
+    if (!await _infoCoordinator.validateAndFocus()) return;
+    if (!mounted) return;
     final cp = Provider.of<CompanyProvider>(context, listen: false);
     final bool isVerifLocked =
         (_empData['is_verified'] == true || _empData['is_locked'] == true) &&
@@ -1736,6 +1750,8 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       return;
     }
 
+    if (!await _advanceCoordinator.validateAndFocus()) return;
+    if (!mounted) return;
     final amount = _useAdvanceMultiSplits
         ? PaymentSplitsHelper.totalAmount(_advanceSplitEntries)
         : (double.tryParse(_advanceAmountCtrl.text) ?? 0.0);
@@ -1845,25 +1861,43 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       text: (item['remarks'] ?? '').toString(),
     );
 
+    final editCoord = FormValidationCoordinator();
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlgState) => AlertDialog(
           title: const Text('Edit Employee Advance'),
           content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: amountCtrl,
-                  readOnly: editUseMulti,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: InputDecoration(
-                    labelText: editUseMulti ? 'Total Advance Amount (Auto) *' : 'Advance Amount *',
-                    prefixText: '${FormatService.currencySymbol} ',
-                    border: const OutlineInputBorder(),
+            child: Form(
+              key: editCoord.formKey,
+              autovalidateMode: editCoord.autovalidateMode,
+              onChanged: editCoord.onFormChanged,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 8),
+                    child: AppRequiredLegend(),
                   ),
-                ),
+                  ValidationSummaryBanner(coordinator: editCoord),
+                  TextFormField(
+                    controller: amountCtrl,
+                    readOnly: editUseMulti,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: appInputDecoration(
+                      label: editUseMulti ? 'Total Advance Amount (Auto)' : 'Advance Amount',
+                      required: true,
+                      hintText: 'Enter advance amount',
+                      prefixText: '${FormatService.currencySymbol} ',
+                    ),
+                    validator: (v) => AppValidators.numberField(
+                      v,
+                      'Advance Amount',
+                      required: true,
+                      allowZero: false,
+                    ),
+                  ),
                 const SizedBox(height: 12),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
@@ -1963,19 +1997,25 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                     border: OutlineInputBorder(),
                   ),
                 ),
-              ],
+                ],
+              ),
             ),
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
             FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
+              onPressed: () async {
+                if (!await editCoord.validateAndFocus()) return;
+                if (!ctx.mounted) return;
+                Navigator.pop(ctx, true);
+              },
               child: const Text('Save Changes'),
             ),
           ],
         ),
       ),
     );
+    editCoord.dispose();
     if (confirmed != true || !mounted) {
       for (final s in editSplits) {
         s.dispose();
@@ -2198,40 +2238,53 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         final String unit = getWageRateUnit(_selectedWageType);
         return SingleChildScrollView(
           padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              TextField(
-                controller: _nameCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Name',
-                  border: OutlineInputBorder(),
+          child: Form(
+            key: _infoCoordinator.formKey,
+            autovalidateMode: _infoCoordinator.autovalidateMode,
+            onChanged: _infoCoordinator.onFormChanged,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 8),
+                  child: AppRequiredLegend(),
                 ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _desigCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Designation',
-                  border: OutlineInputBorder(),
+                ValidationSummaryBanner(coordinator: _infoCoordinator),
+                TextFormField(
+                  controller: _nameCtrl,
+                  decoration: appInputDecoration(
+                    label: 'Name',
+                    required: true,
+                    hintText: 'Enter employee name',
+                  ),
+                  validator: (v) => AppValidators.requiredText(v, 'Employee Name'),
                 ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _phoneCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Phone',
-                  border: OutlineInputBorder(),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _desigCtrl,
+                  decoration: appInputDecoration(
+                    label: 'Designation',
+                    hintText: 'e.g. Operator, Helper',
+                  ),
                 ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _addressCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Address',
-                  border: OutlineInputBorder(),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _phoneCtrl,
+                  keyboardType: TextInputType.phone,
+                  decoration: appInputDecoration(
+                    label: 'Phone',
+                    hintText: 'Enter 10-digit mobile number',
+                  ),
+                  validator: (v) => AppValidators.phone(v, required: false),
                 ),
-              ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _addressCtrl,
+                  decoration: appInputDecoration(
+                    label: 'Address',
+                    hintText: 'Enter residential address',
+                  ),
+                ),
               const SizedBox(height: 12),
               InkWell(
                 onTap: () async {
@@ -2416,30 +2469,39 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      TextField(
+                      TextFormField(
                         controller: _dailyHoursCtrl,
                         enabled: canEditComp,
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                         onChanged: (_) => setTabState(() => _recomputeEditAutoRate()),
-                        decoration: const InputDecoration(
-                          labelText: 'Daily Working Hours *',
-                          border: OutlineInputBorder(),
+                        decoration: appInputDecoration(
+                          label: 'Daily Working Hours',
+                          required: true,
+                          hintText: 'Enter hours (e.g. 8)',
                           suffixText: 'hrs / day',
                           helperText: 'Working hours per day (0 allowed)',
-                          isDense: true,
                         ),
+                        validator: (v) => canEditComp
+                            ? AppValidators.numberField(
+                                v,
+                                'Daily Working Hours',
+                                required: false,
+                                allowZero: true,
+                              )
+                            : null,
                       ),
                       const SizedBox(height: 12),
-                      TextField(
+                      TextFormField(
                         controller: _wageRateCtrl,
                         enabled: canEditComp,
                         keyboardType: const TextInputType.numberWithOptions(
                           decimal: true,
                         ),
                         onChanged: (_) => setTabState(() => _recomputeEditAutoRate()),
-                        decoration: InputDecoration(
-                          labelText: 'Salary / Wage Rate',
-                          border: const OutlineInputBorder(),
+                        decoration: appInputDecoration(
+                          label: 'Salary / Wage Rate',
+                          required: true,
+                          hintText: 'Enter wage rate',
                           prefixText: '${FormatService.currencySymbol} ',
                           suffixText: unit,
                           helperText: _selectedWageType == 'Hourly'
@@ -2449,8 +2511,15 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                               : _selectedWageType == 'Weekly'
                               ? 'Salary for 1 week (e.g. 4800, or 0)'
                               : 'Salary for 1 calendar month (e.g. 25000, or 0)',
-                          isDense: true,
                         ),
+                        validator: (v) => canEditComp
+                            ? AppValidators.numberField(
+                                v,
+                                'Salary / Wage Rate',
+                                required: false,
+                                allowZero: true,
+                              )
+                            : null,
                       ),
                       const SizedBox(height: 12),
                       Row(
@@ -2624,6 +2693,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                 ],
               ),
             ],
+          ),
           ),
         );
       },
@@ -2955,24 +3025,45 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
 
               return Padding(
                 padding: const EdgeInsets.all(16),
-                child: Column(
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _advanceAmountCtrl,
-                            readOnly: _useAdvanceMultiSplits,
-                            decoration: InputDecoration(
-                              labelText: _useAdvanceMultiSplits
-                                  ? 'Total Advance (${FormatService.currencySymbol})'
-                                  : 'Advance Amount (${FormatService.currencySymbol})',
-                              border: const OutlineInputBorder(),
-                              isDense: true,
-                            ),
-                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          ),
+                child: Form(
+                  key: _advanceCoordinator.formKey,
+                  autovalidateMode: _advanceCoordinator.autovalidateMode,
+                  onChanged: _advanceCoordinator.onFormChanged,
+                  child: Column(
+                    children: [
+                      const Align(
+                        alignment: Alignment.centerLeft,
+                        child: Padding(
+                          padding: EdgeInsets.only(bottom: 8),
+                          child: AppRequiredLegend(),
                         ),
+                      ),
+                      ValidationSummaryBanner(coordinator: _advanceCoordinator),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextFormField(
+                              controller: _advanceAmountCtrl,
+                              readOnly: _useAdvanceMultiSplits,
+                              decoration: appInputDecoration(
+                                label: _useAdvanceMultiSplits
+                                    ? 'Total Advance (${FormatService.currencySymbol})'
+                                    : 'Advance Amount (${FormatService.currencySymbol})',
+                                required: true,
+                                hintText: 'Enter advance amount',
+                              ),
+                              validator: (v) {
+                                if (_useAdvanceMultiSplits) return null;
+                                return AppValidators.numberField(
+                                  v,
+                                  'Advance Amount',
+                                  required: true,
+                                  allowZero: false,
+                                );
+                              },
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            ),
+                          ),
                         const SizedBox(width: 8),
                         OutlinedButton.icon(
                           onPressed: _selectAdvanceDate,
@@ -3130,6 +3221,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                       ),
                     ),
                   ],
+                ),
                 ),
               );
             },
@@ -3598,27 +3690,38 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
   Future<void> _rejectCurrentEmployee() async {
     final empId = int.tryParse(_empData['id'].toString()) ?? _empData['id'] as int;
     final reasonController = TextEditingController();
+    final rejectCoord = FormValidationCoordinator();
     final shouldReject = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Reject Employee Record'),
         content: SingleChildScrollView(
-          child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Enter reason for rejecting this employee record:'),
-            const SizedBox(height: 12),
-            TextField(
-              controller: reasonController,
-              decoration: const InputDecoration(
-                border: OutlineInputBorder(),
-                hintText: 'e.g. Incomplete documentation or incorrect wage',
-              ),
-              maxLines: 2,
+          child: Form(
+            key: rejectCoord.formKey,
+            autovalidateMode: rejectCoord.autovalidateMode,
+            onChanged: rejectCoord.onFormChanged,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Enter reason for rejecting this employee record:'),
+                const SizedBox(height: 8),
+                const AppRequiredLegend(),
+                const SizedBox(height: 8),
+                ValidationSummaryBanner(coordinator: rejectCoord),
+                TextFormField(
+                  controller: reasonController,
+                  decoration: appInputDecoration(
+                    label: 'Reason for Rejection',
+                    required: true,
+                    hintText: 'e.g. Incomplete documentation or incorrect wage',
+                  ),
+                  validator: (v) => AppValidators.requiredText(v, 'Reason for Rejection'),
+                  maxLines: 2,
+                ),
+              ],
             ),
-          ],
-        ),
+          ),
         ),
         actions: [
           TextButton(
@@ -3627,8 +3730,9 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
           ),
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () {
-              if (reasonController.text.trim().isEmpty) return;
+            onPressed: () async {
+              if (!await rejectCoord.validateAndFocus()) return;
+              if (!ctx.mounted) return;
               Navigator.pop(ctx, true);
             },
             child: const Text('Reject'),
@@ -3636,6 +3740,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         ],
       ),
     );
+    rejectCoord.dispose();
 
     if (shouldReject == true) {
       try {

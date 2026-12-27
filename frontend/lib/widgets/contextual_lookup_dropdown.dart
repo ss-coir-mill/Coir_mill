@@ -4,6 +4,7 @@ import '../providers/company_provider.dart';
 import '../services/api_service.dart';
 import '../screens/config_screen.dart';
 import '../screens/payment_account_screen.dart';
+import 'form_validation_helper.dart';
 
 /// A robust, reusable dropdown form field for lookups that provides a
 /// role-governed "+ Add Value" option at the bottom.
@@ -29,6 +30,7 @@ class ContextualLookupDropdown extends StatefulWidget {
   final InputDecoration? decoration;
   final bool isExpanded;
   final bool enabled;
+  final bool isRequired;
   final Future<void> Function()? onRefreshRequested;
 
   const ContextualLookupDropdown({
@@ -44,6 +46,7 @@ class ContextualLookupDropdown extends StatefulWidget {
     this.decoration,
     this.isExpanded = true,
     this.enabled = true,
+    this.isRequired = false,
     this.onRefreshRequested,
   });
 
@@ -219,13 +222,22 @@ class _ContextualLookupDropdownState extends State<ContextualLookupDropdown> {
       );
     }
 
-    final effectiveDecoration = (widget.decoration ??
+    final baseDecoration = widget.decoration ??
         InputDecoration(
           labelText: widget.labelText,
-          hintText: widget.hintText,
+          hintText: widget.hintText ??
+              (widget.labelText != null ? 'Select ${widget.labelText}' : null),
           border: const OutlineInputBorder(),
           isDense: widget.isDense,
-        ));
+        );
+    final effectiveDecoration = widget.isRequired
+        ? withRequiredDecoration(
+            baseDecoration,
+            label: widget.labelText,
+            required: true,
+            hintText: widget.hintText ?? baseDecoration.hintText,
+          )
+        : baseDecoration;
 
     return DropdownButtonFormField<String>(
       value: (_selectedValue != null && uniqueItems.contains(_selectedValue))

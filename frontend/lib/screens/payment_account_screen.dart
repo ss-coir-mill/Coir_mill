@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/company_provider.dart';
+import '../widgets/form_validation_helper.dart';
 import '../services/api_service.dart';
 import '../services/format_service.dart';
 import '../services/transaction_service.dart';
@@ -713,6 +714,7 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
   late String _commonAccountKey;
   late String _accType;
   late List<String> _availableTypes;
+  final FormValidationCoordinator _coordinator = FormValidationCoordinator();
   bool _isSaving = false;
   String? _dialogError;
 
@@ -742,8 +744,10 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
     _branchCtrl = TextEditingController(text: extraData['branch']?.toString() ?? '');
     _upiIdCtrl = TextEditingController(text: extraData['upi_id']?.toString() ?? '');
     final rawOpen = item?['opening_balance'] ?? extraData['opening_balance'];
-    final initialOpeningBal = (rawOpen is num ? rawOpen.toDouble() : double.tryParse(rawOpen?.toString() ?? '')) ?? 0.0;
-    _openingBalanceCtrl = TextEditingController(text: initialOpeningBal.toStringAsFixed(2));
+    final initialOpeningBal = (rawOpen is num ? rawOpen.toDouble() : double.tryParse(rawOpen?.toString() ?? ''));
+    _openingBalanceCtrl = TextEditingController(
+      text: (item != null && initialOpeningBal != null) ? initialOpeningBal.toStringAsFixed(2) : '',
+    );
 
     _accType = extraData['account_type']?.toString() ??
         (item?['name']?.toString().toLowerCase().contains('cash') == true
@@ -768,19 +772,16 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
     _branchCtrl.dispose();
     _upiIdCtrl.dispose();
     _openingBalanceCtrl.dispose();
+    _coordinator.dispose();
     super.dispose();
   }
 
   Future<void> _save() async {
+    if (!await _coordinator.validateAndFocus()) {
+      setState(() {});
+      return;
+    }
     final trimmedName = _nameCtrl.text.trim();
-    if (trimmedName.isEmpty) {
-      setState(() => _dialogError = 'Account Name is required.');
-      return;
-    }
-    if (_accType.trim().isEmpty) {
-      setState(() => _dialogError = 'Account Type is required.');
-      return;
-    }
     final openText = _openingBalanceCtrl.text.trim().replaceAll(',', '').replaceAll(' ', '');
     final parsedOpen = openText.isEmpty ? 0.0 : double.tryParse(openText);
     if (parsedOpen == null) {
@@ -788,32 +789,7 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
       return;
     }
     final exactOpenBal = double.parse(parsedOpen.toStringAsFixed(2));
-
-    final kind = classifyPaymentAccountType(_accType);
     final upiText = _upiIdCtrl.text.trim();
-    if (kind == PaymentAccountKind.bank) {
-      if (_bankNameCtrl.text.trim().isEmpty) {
-        setState(() => _dialogError = 'Bank Name is required for $_accType.');
-        return;
-      }
-      if (_accNumberCtrl.text.trim().isEmpty) {
-        setState(() => _dialogError = 'Account Number is required for $_accType.');
-        return;
-      }
-      final ifscClean = _ifscCtrl.text.trim().toUpperCase();
-      if (ifscClean.isNotEmpty && !RegExp(r'^[A-Z0-9]{4,15}$').hasMatch(ifscClean)) {
-        setState(() => _dialogError = 'Please enter a valid alphanumeric IFSC Code without spaces.');
-        return;
-      }
-    } else if (kind == PaymentAccountKind.upi) {
-      if (upiText.isEmpty || !upiText.contains('@') || upiText.contains(' ')) {
-        setState(() => _dialogError = 'Please enter a valid UPI ID (e.g. business@upi).');
-        return;
-      }
-    } else if (upiText.isNotEmpty && (!upiText.contains('@') || upiText.contains(' '))) {
-      setState(() => _dialogError = 'Please enter a valid UPI ID (e.g. business@upi).');
-      return;
-    }
 
     setState(() {
       _isSaving = true;
@@ -874,140 +850,224 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
     return AlertDialog(
       title: Text(widget.item == null ? 'Add Payment Account' : 'Edit Payment Account'),
       content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              key: const Key('pa_name_field'),
-              controller: _nameCtrl,
-              decoration: const InputDecoration(labelText: 'Account Alias (Name)', border: OutlineInputBorder()),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              key: const Key('pa_opening_balance_field'),
-              controller: _openingBalanceCtrl,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              decoration: InputDecoration(labelText: 'Opening Balance (${FormatService.currencySymbol})', border: const OutlineInputBorder()),
-            ),
-            const SizedBox(height: 12),
-            DropdownButtonFormField<String>(
-              key: const Key('pa_type_dropdown'),
-              initialValue: _accType,
-              isExpanded: true,
-              items: _availableTypes.map((e) => DropdownMenuItem(value: e, child: Text(e, overflow: TextOverflow.ellipsis))).toList(),
-              onChanged: (val) => setState(() {
-                _accType = val ?? _accType;
-                _dialogError = null;
-              }),
-              decoration: const InputDecoration(labelText: 'Account Type *', border: OutlineInputBorder()),
-            ),
-            const SizedBox(height: 12),
-            if (accountKind == PaymentAccountKind.bank) ...[
-              TextField(
-                key: const Key('pa_bank_name_field'),
-                controller: _bankNameCtrl,
-                decoration: const InputDecoration(labelText: 'Bank Name *', border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                key: const Key('pa_account_number_field'),
-                controller: _accNumberCtrl,
-                decoration: const InputDecoration(labelText: 'Account Number *', border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                key: const Key('pa_holder_name_field'),
-                controller: _holderNameCtrl,
-                decoration: const InputDecoration(labelText: 'Account Holder Name', border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                key: const Key('pa_ifsc_field'),
-                controller: _ifscCtrl,
-                textCapitalization: TextCapitalization.characters,
-                decoration: const InputDecoration(labelText: 'IFSC Code', hintText: 'e.g. SBIN0001234', border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                key: const Key('pa_branch_field'),
-                controller: _branchCtrl,
-                decoration: const InputDecoration(labelText: 'Branch Name', border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                key: const Key('pa_upi_id_field'),
-                controller: _upiIdCtrl,
-                decoration: const InputDecoration(labelText: 'Linked UPI ID (Optional)', hintText: 'e.g. business@sbi', border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 12),
-            ] else if (accountKind == PaymentAccountKind.upi) ...[
-              TextField(
-                key: const Key('pa_upi_id_field'),
-                controller: _upiIdCtrl,
-                decoration: const InputDecoration(labelText: 'UPI ID *', hintText: 'e.g. business@upi', border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                key: const Key('pa_holder_name_field'),
-                controller: _holderNameCtrl,
-                decoration: const InputDecoration(labelText: 'Account Holder Name', border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                key: const Key('pa_bank_name_field'),
-                controller: _bankNameCtrl,
-                decoration: const InputDecoration(labelText: 'Linked Bank Name (Optional)', border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 12),
-            ],
-            const SizedBox(height: 12),
-            SwitchListTile(
-              title: const Text('Status (Active / Inactive)'),
-              value: _isActive,
-              onChanged: (val) => setState(() {
-                _isActive = val;
-                if (!val) _isDefault = false;
-              }),
-            ),
-            if (canSetDefaultAccount(context))
-              SwitchListTile(
-                title: const Text('Default Payment Account'),
-                subtitle: const Text(
-                  'Automatically pre-selects this account across transactions & Daily Ledger balance view',
-                  style: TextStyle(fontSize: 11.5),
+        child: Form(
+          key: _coordinator.formKey,
+          autovalidateMode: _coordinator.autovalidateMode,
+          onChanged: _coordinator.onFormChanged,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const AppRequiredLegend(),
+              const SizedBox(height: 8),
+              ValidationSummaryBanner(coordinator: _coordinator),
+              TextFormField(
+                key: const Key('pa_name_field'),
+                controller: _nameCtrl,
+                decoration: appInputDecoration(
+                  label: 'Account Alias (Name)',
+                  required: true,
+                  hintText: 'e.g. SBI Main Account',
                 ),
-                value: _isDefault,
+                validator: (v) => AppValidators.requiredText(v, 'Account Alias (Name)'),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                key: const Key('pa_opening_balance_field'),
+                controller: _openingBalanceCtrl,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+                decoration: appInputDecoration(
+                  label: 'Opening Balance (${FormatService.currencySymbol})',
+                  hintText: 'Enter opening balance',
+                ),
+                validator: (v) => AppValidators.numberField(
+                  v,
+                  'Opening Balance',
+                  required: false,
+                  allowZero: true,
+                  allowNegative: true,
+                ),
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                key: const Key('pa_type_dropdown'),
+                initialValue: _accType,
+                isExpanded: true,
+                items: _availableTypes.map((e) => DropdownMenuItem(value: e, child: Text(e, overflow: TextOverflow.ellipsis))).toList(),
+                onChanged: (val) {
+                  setState(() {
+                    _accType = val ?? _accType;
+                    _dialogError = null;
+                  });
+                  _coordinator.onFormChanged();
+                },
+                validator: (v) => AppValidators.requiredDropdown(v, 'Account Type'),
+                decoration: appInputDecoration(label: 'Account Type', required: true),
+              ),
+              const SizedBox(height: 12),
+              if (accountKind == PaymentAccountKind.bank) ...[
+                TextFormField(
+                  key: const Key('pa_bank_name_field'),
+                  controller: _bankNameCtrl,
+                  decoration: appInputDecoration(
+                    label: 'Bank Name',
+                    required: true,
+                    hintText: 'e.g. State Bank of India',
+                  ),
+                  validator: (v) => AppValidators.requiredText(v, 'Bank Name'),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  key: const Key('pa_account_number_field'),
+                  controller: _accNumberCtrl,
+                  decoration: appInputDecoration(
+                    label: 'Account Number',
+                    required: true,
+                    hintText: 'Enter bank account number',
+                  ),
+                  validator: (v) => AppValidators.requiredText(v, 'Account Number'),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  key: const Key('pa_holder_name_field'),
+                  controller: _holderNameCtrl,
+                  decoration: appInputDecoration(
+                    label: 'Account Holder Name',
+                    hintText: 'Enter account holder name',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  key: const Key('pa_ifsc_field'),
+                  controller: _ifscCtrl,
+                  textCapitalization: TextCapitalization.characters,
+                  decoration: appInputDecoration(
+                    label: 'IFSC Code',
+                    hintText: 'e.g. SBIN0001234',
+                  ),
+                  validator: (v) {
+                    final clean = (v ?? '').trim().toUpperCase();
+                    if (clean.isEmpty) return null;
+                    if (!RegExp(r'^[A-Z0-9]{4,15}$').hasMatch(clean)) {
+                      return 'Enter a valid alphanumeric IFSC code without spaces';
+                    }
+                    return null;
+                  },
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  key: const Key('pa_branch_field'),
+                  controller: _branchCtrl,
+                  decoration: appInputDecoration(
+                    label: 'Branch Name',
+                    hintText: 'Enter branch name',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  key: const Key('pa_upi_id_field'),
+                  controller: _upiIdCtrl,
+                  decoration: appInputDecoration(
+                    label: 'Linked UPI ID (Optional)',
+                    hintText: 'e.g. business@sbi',
+                  ),
+                  validator: (v) {
+                    final upi = (v ?? '').trim();
+                    if (upi.isEmpty) return null;
+                    if (!upi.contains('@') || upi.contains(' ')) {
+                      return 'Enter a valid UPI ID (e.g. business@upi)';
+                    }
+                    return null;
+                  },
+                ),
+                const SizedBox(height: 12),
+              ] else if (accountKind == PaymentAccountKind.upi) ...[
+                TextFormField(
+                  key: const Key('pa_upi_id_field'),
+                  controller: _upiIdCtrl,
+                  decoration: appInputDecoration(
+                    label: 'UPI ID',
+                    required: true,
+                    hintText: 'e.g. business@upi',
+                  ),
+                  validator: (v) {
+                    final upi = (v ?? '').trim();
+                    if (upi.isEmpty) return 'UPI ID is required';
+                    if (!upi.contains('@') || upi.contains(' ')) {
+                      return 'Enter a valid UPI ID (e.g. business@upi)';
+                    }
+                    return null;
+                  },
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  key: const Key('pa_holder_name_field'),
+                  controller: _holderNameCtrl,
+                  decoration: appInputDecoration(
+                    label: 'Account Holder Name',
+                    hintText: 'Enter account holder name',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  key: const Key('pa_bank_name_field'),
+                  controller: _bankNameCtrl,
+                  decoration: appInputDecoration(
+                    label: 'Linked Bank Name (Optional)',
+                    hintText: 'Enter linked bank name',
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              const SizedBox(height: 12),
+              SwitchListTile(
+                title: const Text('Status (Active / Inactive)'),
+                value: _isActive,
                 onChanged: (val) => setState(() {
-                  _isDefault = val;
-                  if (val) _isActive = true;
+                  _isActive = val;
+                  if (!val) _isDefault = false;
                 }),
               ),
-            SwitchListTile(
-              title: const Text('Common for All Companies in Organization'),
-              subtitle: const Text(
-                'Visible across all companies in this Organization; adding or deducting updates balance in all companies',
-                style: TextStyle(fontSize: 11.5),
-              ),
-              value: _isCommonOrg,
-              onChanged: (val) => setState(() => _isCommonOrg = val),
-            ),
-            if (_dialogError != null) ...[
-              const SizedBox(height: 8),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: Colors.red.shade50,
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: Colors.red.shade300),
+              if (canSetDefaultAccount(context))
+                SwitchListTile(
+                  title: const Text('Default Payment Account'),
+                  subtitle: const Text(
+                    'Automatically pre-selects this account across transactions & Daily Ledger balance view',
+                    style: TextStyle(fontSize: 11.5),
+                  ),
+                  value: _isDefault,
+                  onChanged: (val) => setState(() {
+                    _isDefault = val;
+                    if (val) _isActive = true;
+                  }),
                 ),
-                child: Text(
-                  _dialogError!,
-                  style: TextStyle(color: Colors.red.shade800, fontSize: 12),
+              SwitchListTile(
+                title: const Text('Common for All Companies in Organization'),
+                subtitle: const Text(
+                  'Visible across all companies in this Organization; adding or deducting updates balance in all companies',
+                  style: TextStyle(fontSize: 11.5),
                 ),
+                value: _isCommonOrg,
+                onChanged: (val) => setState(() => _isCommonOrg = val),
               ),
+              if (_dialogError != null) ...[
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Colors.red.shade50,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: Colors.red.shade300),
+                  ),
+                  child: Text(
+                    _dialogError!,
+                    style: TextStyle(color: Colors.red.shade800, fontSize: 12),
+                  ),
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
       actions: [

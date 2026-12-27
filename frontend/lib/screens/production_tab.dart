@@ -4,6 +4,7 @@ import '../services/api_service.dart';
 import '../services/calculation_service.dart';
 import '../services/format_service.dart';
 import '../widgets/remark_display.dart';
+import '../widgets/form_validation_helper.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class ProductionTab extends StatefulWidget {
@@ -782,9 +783,10 @@ class ProductionAddEditDialog extends StatefulWidget {
 }
 
 class _ProductionAddEditDialogState extends State<ProductionAddEditDialog> {
+  final _coordinator = FormValidationCoordinator();
   final _priQtyCtrl = TextEditingController();
   final _secQtyCtrl = TextEditingController();
-  final _manualRmQtyCtrl = TextEditingController(text: '1.0');
+  final _manualRmQtyCtrl = TextEditingController();
   final _remarksCtrl = TextEditingController();
   bool _isUpdatingQty = false;
   bool _saveAsPermanentRatio = true;
@@ -936,6 +938,7 @@ class _ProductionAddEditDialogState extends State<ProductionAddEditDialog> {
 
   @override
   void dispose() {
+    _coordinator.dispose();
     _priQtyCtrl.dispose();
     _secQtyCtrl.dispose();
     _manualRmQtyCtrl.dispose();
@@ -1018,6 +1021,7 @@ class _ProductionAddEditDialogState extends State<ProductionAddEditDialog> {
 
   Future<void> _handleSave() async {
     if (_saving) return;
+    if (!await _coordinator.validateAndFocus()) return;
     final prod = _findProduct(_selectedProdId);
     final bool hasSec = _hasSecondary(prod);
     final bool autoConv = _isAutoConvert(prod);
@@ -1147,41 +1151,55 @@ class _ProductionAddEditDialogState extends State<ProductionAddEditDialog> {
         child: SizedBox(
           width: double.maxFinite,
           child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (_errorMessage != null) ...[
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(10),
-                    margin: const EdgeInsets.only(bottom: 10),
-                    decoration: BoxDecoration(
-                      color: Colors.red.shade50,
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: Colors.red.shade300),
-                    ),
-                    child: Text(_errorMessage!, style: TextStyle(color: Colors.red.shade900, fontSize: 12)),
+            child: Form(
+              key: _coordinator.formKey,
+              autovalidateMode: _coordinator.autovalidateMode,
+              onChanged: _coordinator.onFormChanged,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 8),
+                    child: AppRequiredLegend(),
                   ),
-                ],
-                DropdownButtonFormField<int>(
-                  key: const Key('prod_product_dropdown'),
-                  value: _selectedProdId,
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: "Product to Produce", border: OutlineInputBorder(), isDense: true),
-                  items: _candidateProducts
-                      .map(
-                        (p) => DropdownMenuItem<int>(
-                          value: _toInt(p['id']),
-                          child: Text(
-                            CalculationService.formatProductDisplayName(p['name'], product: p),
-                            overflow: TextOverflow.ellipsis,
+                  ValidationSummaryBanner(coordinator: _coordinator),
+                  if (_errorMessage != null) ...[
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      margin: const EdgeInsets.only(bottom: 10),
+                      decoration: BoxDecoration(
+                        color: Colors.red.shade50,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: Colors.red.shade300),
+                      ),
+                      child: Text(_errorMessage!, style: TextStyle(color: Colors.red.shade900, fontSize: 12)),
+                    ),
+                  ],
+                  DropdownButtonFormField<int>(
+                    key: const Key('prod_product_dropdown'),
+                    value: _selectedProdId,
+                    isExpanded: true,
+                    decoration: appInputDecoration(
+                      label: "Product to Produce",
+                      required: true,
+                      hintText: "Select product",
+                    ),
+                    validator: (v) => AppValidators.requiredDropdown(v, 'Product'),
+                    items: _candidateProducts
+                        .map(
+                          (p) => DropdownMenuItem<int>(
+                            value: _toInt(p['id']),
+                            child: Text(
+                              CalculationService.formatProductDisplayName(p['name'], product: p),
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: _saving ? null : _onProductChanged,
-                ),
+                        )
+                        .toList(),
+                    onChanged: _saving ? null : _onProductChanged,
+                  ),
                 if (hasSec) ...[
                   const SizedBox(height: 6),
                   Text(
@@ -1197,35 +1215,68 @@ class _ProductionAddEditDialogState extends State<ProductionAddEditDialog> {
                 const SizedBox(height: 10),
                 LayoutBuilder(
                   builder: (ctx, box) {
-                    final priField = TextField(
-                      key: const Key('prod_pri_qty_field'),
-                      enabled: !_saving,
-                      controller: _priQtyCtrl,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                      decoration: InputDecoration(
-                        labelText: "Primary Qty ($pUnit)",
-                        hintText: "0",
-                        isDense: true,
-                        border: const OutlineInputBorder(),
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                    final priField = FormField<String>(
+                      initialValue: _priQtyCtrl.text,
+                      validator: (_) {
+                        if (!autoConv && hasSec) {
+                          final sec = double.tryParse(_secQtyCtrl.text.replaceAll(',', '').trim()) ?? 0.0;
+                          if (_priQtyCtrl.text.trim().isEmpty && sec > 0) return null;
+                        }
+                        return AppValidators.numberField(
+                          _priQtyCtrl.text.replaceAll(',', ''),
+                          'Primary Quantity',
+                          required: true,
+                          allowZero: false,
+                        );
+                      },
+                      builder: (priState) => TextField(
+                        key: const Key('prod_pri_qty_field'),
+                        enabled: !_saving,
+                        controller: _priQtyCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        decoration: appInputDecoration(
+                          label: "Primary Qty ($pUnit)",
+                          required: !hasSec || autoConv,
+                          hintText: "Enter quantity",
+                          errorText: priState.errorText,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                        ),
+                        onChanged: (v) {
+                          priState.didChange(v);
+                          _onQtyChanged(v, fromPrimary: true);
+                        },
                       ),
-                      onChanged: (v) => _onQtyChanged(v, fromPrimary: true),
                     );
-                    final secField = TextField(
-                      key: const Key('prod_sec_qty_field'),
-                      enabled: !_saving && hasSec,
-                      controller: _secQtyCtrl,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                      decoration: InputDecoration(
-                        labelText: hasSec ? "Secondary Qty ($sUnit)" : "Secondary Qty",
-                        hintText: hasSec ? "0" : "N/A",
-                        filled: !hasSec,
-                        fillColor: !hasSec ? Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45) : null,
-                        isDense: true,
-                        border: const OutlineInputBorder(),
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                    final secField = FormField<String>(
+                      initialValue: _secQtyCtrl.text,
+                      validator: hasSec
+                          ? (_) => AppValidators.numberField(
+                                _secQtyCtrl.text.replaceAll(',', ''),
+                                'Secondary Quantity',
+                                required: false,
+                                allowZero: true,
+                              )
+                          : null,
+                      builder: (secState) => TextField(
+                        key: const Key('prod_sec_qty_field'),
+                        enabled: !_saving && hasSec,
+                        controller: _secQtyCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        decoration: appInputDecoration(
+                          label: hasSec ? "Secondary Qty ($sUnit)" : "Secondary Qty",
+                          hintText: hasSec ? "Enter qty" : "N/A",
+                          errorText: secState.errorText,
+                          filled: !hasSec,
+                          fillColor: !hasSec ? Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45) : null,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                        ),
+                        onChanged: !hasSec
+                            ? null
+                            : (v) {
+                                secState.didChange(v);
+                                _onQtyChanged(v, fromPrimary: false);
+                              },
                       ),
-                      onChanged: !hasSec ? null : (v) => _onQtyChanged(v, fromPrimary: false),
                     );
                     if (box.maxWidth < 300) {
                       return Column(
@@ -1434,14 +1485,19 @@ class _ProductionAddEditDialogState extends State<ProductionAddEditDialog> {
                             ],
                           ),
                           const SizedBox(height: 8),
-                          TextField(
+                          TextFormField(
                             controller: _manualRmQtyCtrl,
                             enabled: !_saving,
                             keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                            decoration: InputDecoration(
-                              labelText: "Raw Material consumed per 1 $pUnit",
-                              hintText: "1.0",
-                              isDense: true,
+                            decoration: appInputDecoration(
+                              label: "Raw Material consumed per 1 $pUnit",
+                              hintText: "Enter qty (default 1.0)",
+                            ),
+                            validator: (v) => AppValidators.numberField(
+                              v,
+                              'Raw Material consumption',
+                              required: false,
+                              allowZero: true,
                             ),
                             onChanged: (_) => setState(() {}),
                           ),
@@ -1470,7 +1526,12 @@ class _ProductionAddEditDialogState extends State<ProductionAddEditDialog> {
                 DropdownButtonFormField<int>(
                   value: _selectedEmpId,
                   isExpanded: true,
-                  decoration: const InputDecoration(labelText: "Handled by Employee", border: OutlineInputBorder(), isDense: true),
+                  decoration: appInputDecoration(
+                    label: "Handled by Employee",
+                    required: true,
+                    hintText: "Select employee",
+                  ),
+                  validator: (v) => AppValidators.requiredDropdown(v, 'Handled by Employee'),
                   items: widget.employees
                       .map(
                         (e) => DropdownMenuItem<int>(
@@ -1524,6 +1585,7 @@ class _ProductionAddEditDialogState extends State<ProductionAddEditDialog> {
                   ),
                 ),
               ],
+            ),
             ),
           ),
         ),

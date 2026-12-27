@@ -11,6 +11,7 @@ import '../services/pdf_invoice_service.dart';
 import '../services/purchase_invoice_service.dart';
 import '../services/transaction_service.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
+import '../widgets/form_validation_helper.dart';
 import '../widgets/invoice_payment_dialog.dart';
 import '../widgets/party_balance_summary_card.dart';
 import '../widgets/payment_splits_editor.dart';
@@ -49,11 +50,11 @@ class _PurchaseInvoiceItemDraft {
     this.autoConvert = false,
     this.qtySource = 'primary',
     this.priceSource = 'primary',
-    String initialPriQty = '1',
+    String initialPriQty = '',
     String initialSecQty = '',
-    String initialPriPrice = '0',
+    String initialPriPrice = '',
     String initialSecPrice = '',
-    String initialGstRate = '0',
+    String initialGstRate = '',
   })  : descCtrl = TextEditingController(text: description),
         hsnCtrl = TextEditingController(text: hsn),
         priQtyCtrl = TextEditingController(text: initialPriQty),
@@ -107,7 +108,7 @@ class PurchaseInvoiceFormDialog extends StatefulWidget {
 }
 
 class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
-  final _formKey = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
   late final PurchaseInvoiceService _svc;
   String? _idempotencyKey;
 
@@ -301,6 +302,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
 
   @override
   void dispose() {
+    _coordinator.dispose();
     _invNoCtrl.dispose();
     _vendorNameCtrl.dispose();
     _vendorGstinCtrl.dispose();
@@ -1216,10 +1218,11 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
 
   Future<void> _handleSave() async {
     if (_saving) return;
-    if (!(_formKey.currentState?.validate() ?? false)) {
-      setState(() => _errorMessage = 'Please complete all required invoice fields.');
+    if (!await _coordinator.validateAndFocus()) {
+      setState(() => _errorMessage = null);
       return;
     }
+    if (!mounted) return;
     if (_vendorNameCtrl.text.trim().isEmpty) {
       setState(() => _errorMessage = 'Please select a Vendor or enter Vendor Name.');
       return;
@@ -1862,10 +1865,17 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(14),
             child: Form(
-              key: _formKey,
+              key: _coordinator.formKey,
+              autovalidateMode: _coordinator.autovalidateMode,
+              onChanged: _coordinator.onFormChanged,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 8),
+                    child: AppRequiredLegend(),
+                  ),
+                  ValidationSummaryBanner(coordinator: _coordinator),
                   if (_errorMessage != null) ...[
                     Container(
                       padding: const EdgeInsets.all(10),
@@ -2042,14 +2052,14 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                           key: const Key('pinv_vendor_name_field'),
                           controller: _vendorNameCtrl,
                           readOnly: _isPurchaseLinked,
-                          decoration: InputDecoration(
-                            labelText: 'Vendor Name *',
-                            border: const OutlineInputBorder(),
-                            isDense: true,
+                          decoration: appInputDecoration(
+                            label: 'Vendor Name',
+                            required: true,
+                            hintText: 'Enter vendor name',
                             filled: _isPurchaseLinked,
                             fillColor: _isPurchaseLinked ? Colors.grey.shade100 : null,
                           ),
-                          validator: (v) => (v == null || v.trim().isEmpty) ? 'Vendor Name is required' : null,
+                          validator: (v) => AppValidators.requiredText(v, 'Vendor Name'),
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -2332,10 +2342,16 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                     key: Key('pinv_item_${i}_pri_qty'),
                                     controller: it.priQtyCtrl,
                                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                    decoration: InputDecoration(
-                                      labelText: 'Primary Qty (${it.primaryUnit})',
-                                      border: const OutlineInputBorder(),
-                                      isDense: true,
+                                    decoration: appInputDecoration(
+                                      label: 'Primary Qty (${it.primaryUnit})',
+                                      required: true,
+                                      hintText: 'Enter qty',
+                                    ),
+                                    validator: (v) => AppValidators.numberField(
+                                      v,
+                                      'Primary Qty',
+                                      required: true,
+                                      allowZero: false,
                                     ),
                                     onChanged: (_) => setState(() {
                                       _syncItemDualUnit(it, 'pri_qty');
@@ -2350,13 +2366,11 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                     controller: it.secQtyCtrl,
                                     readOnly: !hasSec,
                                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                    decoration: InputDecoration(
-                                      labelText: hasSec ? 'Secondary Qty (${it.secondaryUnit})' : 'Secondary Qty',
-                                      hintText: hasSec ? '0' : 'N/A',
+                                    decoration: appInputDecoration(
+                                      label: hasSec ? 'Secondary Qty (${it.secondaryUnit})' : 'Secondary Qty',
+                                      hintText: hasSec ? 'Enter qty' : 'N/A',
                                       filled: !hasSec,
                                       fillColor: !hasSec ? Colors.grey.shade100 : null,
-                                      border: const OutlineInputBorder(),
-                                      isDense: true,
                                     ),
                                     onChanged: !hasSec
                                         ? null
@@ -2376,10 +2390,15 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                     key: Key('pinv_item_${i}_pri_price'),
                                     controller: it.priPriceCtrl,
                                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                    decoration: InputDecoration(
-                                      labelText: 'Unit Price / ${it.primaryUnit} (${FormatService.currencySymbol})',
-                                      border: const OutlineInputBorder(),
-                                      isDense: true,
+                                    decoration: appInputDecoration(
+                                      label: 'Unit Price / ${it.primaryUnit} (${FormatService.currencySymbol})',
+                                      hintText: 'Enter unit price',
+                                    ),
+                                    validator: (v) => AppValidators.numberField(
+                                      v,
+                                      'Unit Price',
+                                      required: false,
+                                      allowZero: true,
                                     ),
                                     onChanged: (_) => setState(() {
                                       _syncItemDualUnit(it, 'pri_price');
@@ -2394,13 +2413,11 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                     controller: it.secPriceCtrl,
                                     readOnly: !hasSec,
                                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                    decoration: InputDecoration(
-                                      labelText: hasSec ? 'Unit Price / ${it.secondaryUnit} (${FormatService.currencySymbol})' : 'Unit Price / Sec',
-                                      hintText: hasSec ? '0' : 'N/A',
+                                    decoration: appInputDecoration(
+                                      label: hasSec ? 'Unit Price / ${it.secondaryUnit} (${FormatService.currencySymbol})' : 'Unit Price / Sec',
+                                      hintText: hasSec ? 'Enter unit price' : 'N/A',
                                       filled: !hasSec,
                                       fillColor: !hasSec ? Colors.grey.shade100 : null,
-                                      border: const OutlineInputBorder(),
-                                      isDense: true,
                                     ),
                                     onChanged: !hasSec
                                         ? null
@@ -2417,10 +2434,16 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                     key: Key('pinv_item_${i}_gst'),
                                     controller: it.gstRateCtrl,
                                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                    decoration: const InputDecoration(
-                                      labelText: 'GST %',
-                                      border: OutlineInputBorder(),
-                                      isDense: true,
+                                    decoration: appInputDecoration(
+                                      label: 'GST %',
+                                      hintText: 'e.g. 5',
+                                    ),
+                                    validator: (v) => AppValidators.numberField(
+                                      v,
+                                      'GST %',
+                                      required: false,
+                                      allowZero: true,
+                                      max: 100,
                                     ),
                                     onChanged: (_) => setState(() => _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal, clearManualTotal: true)),
                                   ),
@@ -3026,7 +3049,15 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                           items: paymentAccountNames,
                           lookupCategory: 'Payment Account',
                           labelText: 'Payment Account',
+                          isRequired: (double.tryParse(_paidAmountCtrl.text.trim()) ?? 0.0) > 0 && !_useMultiSplits,
                           isDense: true,
+                          validator: (v) {
+                            final paid = double.tryParse(_paidAmountCtrl.text.trim()) ?? 0.0;
+                            if (paid > 0 && !_useMultiSplits && (v == null || v.trim().isEmpty)) {
+                              return 'Select Payment Account';
+                            }
+                            return null;
+                          },
                           onRefreshRequested: () async {
                             final refreshed = await Provider.of<ApiService>(context, listen: false)
                                 .getAppConfigurations(category: 'Payment Account', status: 'Active');

@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../services/asset_maintenance_service.dart';
 import 'document_capture_helper.dart';
+import 'form_validation_helper.dart';
 
 class MaintenanceDocumentDialog extends StatefulWidget {
   final int maintenanceId;
@@ -20,7 +21,7 @@ class MaintenanceDocumentDialog extends StatefulWidget {
 }
 
 class _MaintenanceDocumentDialogState extends State<MaintenanceDocumentDialog> {
-  final _formKey = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
   final _maintService = AssetMaintenanceService();
 
   bool _isLoading = true;
@@ -52,6 +53,7 @@ class _MaintenanceDocumentDialogState extends State<MaintenanceDocumentDialog> {
 
   @override
   void dispose() {
+    _coordinator.dispose();
     _titleController.dispose();
     super.dispose();
   }
@@ -94,13 +96,8 @@ class _MaintenanceDocumentDialogState extends State<MaintenanceDocumentDialog> {
   }
 
   Future<void> _upload() async {
-    if (!_formKey.currentState!.validate()) return;
-    if (_pickedFileBytes == null || _pickedFileName == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please choose a file to upload.')),
-      );
-      return;
-    }
+    if (!await _coordinator.validateAndFocus()) return;
+    if (_pickedFileBytes == null || _pickedFileName == null) return;
 
     setState(() => _isUploading = true);
 
@@ -243,23 +240,29 @@ class _MaintenanceDocumentDialogState extends State<MaintenanceDocumentDialog> {
                       'Attach New Workshop Document / Invoice',
                       style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 8),
+                    const AppRequiredLegend(),
+                    const SizedBox(height: 8),
+                    ValidationSummaryBanner(coordinator: _coordinator),
                     Form(
-                      key: _formKey,
+                      key: _coordinator.formKey,
+                      autovalidateMode: _coordinator.autovalidateMode,
+                      onChanged: _coordinator.onFormChanged,
                       child: Column(
                         children: [
                           Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Expanded(
                                 flex: 3,
                                 child: TextFormField(
                                   controller: _titleController,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Document Title *',
+                                  decoration: appInputDecoration(
+                                    label: 'Document Title',
+                                    required: true,
                                     hintText: 'e.g. Workshop Final Tax Invoice',
-                                    border: OutlineInputBorder(),
                                   ),
-                                  validator: (v) => v == null || v.trim().isEmpty ? 'Required' : null,
+                                  validator: (v) => AppValidators.requiredText(v, 'Document Title'),
                                 ),
                               ),
                               const SizedBox(width: 12),
@@ -268,7 +271,7 @@ class _MaintenanceDocumentDialogState extends State<MaintenanceDocumentDialog> {
                                 child: DropdownButtonFormField<String>(
                                   value: _category,
                                   isExpanded: true,
-                                  decoration: const InputDecoration(labelText: 'Category', border: OutlineInputBorder()),
+                                  decoration: appInputDecoration(label: 'Category', required: false),
                                   items: _categories.map((c) => DropdownMenuItem(value: c, child: Text(c, overflow: TextOverflow.ellipsis))).toList(),
                                   onChanged: (val) => setState(() => _category = val ?? _category),
                                 ),
@@ -277,69 +280,95 @@ class _MaintenanceDocumentDialogState extends State<MaintenanceDocumentDialog> {
                           ),
                           const SizedBox(height: 16),
 
-                          // File picker & camera capture box
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-                            decoration: BoxDecoration(
-                              color: theme.brightness == Brightness.dark
-                                  ? Colors.blue.withValues(alpha: 0.12)
-                                  : Colors.blue.shade50.withValues(alpha: 0.5),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(
-                                color: _pickedFileName != null ? Colors.green : Colors.blue.shade300,
-                                width: _pickedFileName != null ? 1.5 : 1,
-                              ),
-                            ),
-                            child: Column(
+                          // File picker & camera capture box wrapped in FormField so missing file validates & scrolls inline
+                          FormField<Uint8List?>(
+                            key: ValueKey('doc_bytes_${_pickedFileBytes?.length ?? 0}'),
+                            initialValue: _pickedFileBytes,
+                            validator: (_) => (_pickedFileBytes == null || _pickedFileName == null)
+                                ? 'Please choose a file or take a photo'
+                                : null,
+                            builder: (fileState) => Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                if (_pickedFileName != null &&
-                                    _pickedFileBytes != null &&
-                                    DocumentCaptureHelper.isImageFile(_pickedFileName!)) ...[
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(6),
-                                    child: Image.memory(_pickedFileBytes!, height: 120, fit: BoxFit.contain),
-                                  ),
-                                  const SizedBox(height: 8),
-                                ] else ...[
-                                  Icon(
-                                    _pickedFileName != null ? Icons.check_circle : Icons.cloud_upload_outlined,
-                                    size: 32,
-                                    color: _pickedFileName != null ? Colors.green : Colors.blue,
-                                  ),
-                                  const SizedBox(height: 6),
-                                ],
-                                Text(
-                                  _pickedFileName != null
-                                      ? 'Selected: $_pickedFileName (${DocumentCaptureHelper.formatFileSize(_pickedFileSize ?? 0)})'
-                                      : 'Choose a file or capture a photo with camera (Max 10 MB)',
-                                  style: TextStyle(
-                                    fontWeight: _pickedFileName != null ? FontWeight.bold : FontWeight.normal,
-                                    color: _pickedFileName != null
-                                        ? (theme.brightness == Brightness.dark ? Colors.greenAccent.shade100 : Colors.green.shade900)
-                                        : (theme.brightness == Brightness.dark ? Colors.blue.shade200 : Colors.blue.shade900),
-                                    fontSize: 13,
-                                  ),
-                                  textAlign: TextAlign.center,
-                                ),
-                                const SizedBox(height: 10),
-                                Wrap(
-                                  spacing: 10,
-                                  runSpacing: 8,
-                                  alignment: WrapAlignment.center,
-                                  children: [
-                                    FilledButton.tonalIcon(
-                                      onPressed: _isUploading ? null : _pickFile,
-                                      icon: const Icon(Icons.file_open, size: 16),
-                                      label: const Text('Choose File'),
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                                  decoration: BoxDecoration(
+                                    color: theme.brightness == Brightness.dark
+                                        ? Colors.blue.withValues(alpha: 0.12)
+                                        : Colors.blue.shade50.withValues(alpha: 0.5),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: fileState.hasError
+                                          ? const Color(0xFFC62828)
+                                          : (_pickedFileName != null ? Colors.green : Colors.blue.shade300),
+                                      width: (fileState.hasError || _pickedFileName != null) ? 1.5 : 1,
                                     ),
-                                    FilledButton.tonalIcon(
-                                      onPressed: _isUploading ? null : _takePhoto,
-                                      icon: const Icon(Icons.camera_alt_outlined, size: 16),
-                                      label: const Text('Take Photo'),
-                                    ),
-                                  ],
+                                  ),
+                                  child: Column(
+                                    children: [
+                                      if (_pickedFileName != null &&
+                                          _pickedFileBytes != null &&
+                                          DocumentCaptureHelper.isImageFile(_pickedFileName!)) ...[
+                                        ClipRRect(
+                                          borderRadius: BorderRadius.circular(6),
+                                          child: Image.memory(_pickedFileBytes!, height: 120, fit: BoxFit.contain),
+                                        ),
+                                        const SizedBox(height: 8),
+                                      ] else ...[
+                                        Icon(
+                                          _pickedFileName != null ? Icons.check_circle : Icons.cloud_upload_outlined,
+                                          size: 32,
+                                          color: fileState.hasError
+                                              ? const Color(0xFFC62828)
+                                              : (_pickedFileName != null ? Colors.green : Colors.blue),
+                                        ),
+                                        const SizedBox(height: 6),
+                                      ],
+                                      Text(
+                                        _pickedFileName != null
+                                            ? 'Selected: $_pickedFileName (${DocumentCaptureHelper.formatFileSize(_pickedFileSize ?? 0)})'
+                                            : 'Choose a file or capture a photo with camera (Max 10 MB) *',
+                                        style: TextStyle(
+                                          fontWeight: _pickedFileName != null ? FontWeight.bold : FontWeight.normal,
+                                          color: fileState.hasError
+                                              ? const Color(0xFFC62828)
+                                              : (_pickedFileName != null
+                                                  ? (theme.brightness == Brightness.dark ? Colors.greenAccent.shade100 : Colors.green.shade900)
+                                                  : (theme.brightness == Brightness.dark ? Colors.blue.shade200 : Colors.blue.shade900)),
+                                          fontSize: 13,
+                                        ),
+                                        textAlign: TextAlign.center,
+                                      ),
+                                      const SizedBox(height: 10),
+                                      Wrap(
+                                        spacing: 10,
+                                        runSpacing: 8,
+                                        alignment: WrapAlignment.center,
+                                        children: [
+                                          FilledButton.tonalIcon(
+                                            onPressed: _isUploading ? null : _pickFile,
+                                            icon: const Icon(Icons.file_open, size: 16),
+                                            label: const Text('Choose File'),
+                                          ),
+                                          FilledButton.tonalIcon(
+                                            onPressed: _isUploading ? null : _takePhoto,
+                                            icon: const Icon(Icons.camera_alt_outlined, size: 16),
+                                            label: const Text('Take Photo'),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
                                 ),
+                                if (fileState.hasError)
+                                  Padding(
+                                    padding: const EdgeInsets.only(left: 12, top: 6),
+                                    child: Text(
+                                      fileState.errorText!,
+                                      style: const TextStyle(color: Color(0xFFC62828), fontSize: 12, fontWeight: FontWeight.w500),
+                                    ),
+                                  ),
                               ],
                             ),
                           ),

@@ -1,4 +1,4 @@
-import '../../widgets/maintenance_form_dialog.dart';
+import 'maintenance_form_screen.dart';
 import '../../widgets/maintenance_payment_dialog.dart';
 import '../../widgets/maintenance_document_dialog.dart';
 import '../../widgets/document_capture_helper.dart';
@@ -270,14 +270,15 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
       return;
     }
 
-    final saved = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => MaintenanceFormDialog(
-        preselectedAssetId: preselectedAssetId,
-        onSaved: () {
-          _loadAllData();
-        },
+    final saved = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => MaintenanceFormScreen(
+          preselectedAssetId: preselectedAssetId,
+          onSaved: () {
+            _loadAllData();
+          },
+        ),
       ),
     );
     if (saved == true) {
@@ -286,14 +287,15 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
   }
 
   Future<void> _showEditMaintenanceDialog(Map<String, dynamic> maint) async {
-    final saved = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => MaintenanceFormDialog(
-        existingRecord: maint,
-        onSaved: () {
-          _loadAllData();
-        },
+    final saved = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => MaintenanceFormScreen(
+          existingRecord: maint,
+          onSaved: () {
+            _loadAllData();
+          },
+        ),
       ),
     );
     if (saved == true) {

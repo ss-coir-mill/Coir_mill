@@ -96,7 +96,7 @@ void main() {
     expect(find.text('Edit Payment Account'), findsOneWidget);
 
     await tester.enterText(
-      find.widgetWithText(TextField, 'Account Alias (Name)'),
+      find.widgetWithText(TextField, 'Account Alias (Name) *'),
       'SBI Main Account',
     );
     await tester.enterText(

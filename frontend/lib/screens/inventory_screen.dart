@@ -5,6 +5,7 @@ import '../services/calculation_service.dart';
 import '../services/format_service.dart';
 import '../services/sync_service.dart';
 import '../widgets/custom_scaffold.dart';
+import '../widgets/form_validation_helper.dart';
 import '../providers/company_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -745,7 +746,7 @@ class AdjustStockDialog extends StatefulWidget {
 }
 
 class _AdjustStockDialogState extends State<AdjustStockDialog> {
-  final _formKey = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
   late final TextEditingController _openingPrimaryCtrl;
   late final TextEditingController _openingSecondaryCtrl;
   late final TextEditingController _adjPrimaryCtrl;
@@ -841,13 +842,13 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
           : '',
     );
     _adjPrimaryCtrl = TextEditingController(
-      text: initAdj != null ? CalculationService.formatStockQuantity(initAdjPri) : '0',
+      text: initAdj != null ? CalculationService.formatStockQuantity(initAdjPri) : '',
     );
     _adjSecondaryCtrl = TextEditingController(
       text: _hasSecondary
           ? (initAdj != null && initAdjSec != null
               ? CalculationService.formatStockQuantity(initAdjSec)
-              : '0')
+              : '')
           : '',
     );
     _reasonCtrl = TextEditingController(
@@ -860,6 +861,7 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
 
   @override
   void dispose() {
+    _coordinator.dispose();
     _openingPrimaryCtrl.dispose();
     _openingSecondaryCtrl.dispose();
     _adjPrimaryCtrl.dispose();
@@ -934,7 +936,7 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
     try {
       final trimmed = rawValue.trim();
       if (trimmed.isEmpty) {
-        _setCtrlText(targetCtrl, '0');
+        _setCtrlText(targetCtrl, '');
         return;
       }
       if (trimmed == '-' || trimmed == '+') return;
@@ -966,7 +968,8 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
       });
       return;
     }
-    if (!(_formKey.currentState?.validate() ?? false)) return;
+    if (!await _coordinator.validateAndFocus()) return;
+    if (!mounted) return;
 
     final double newOpenPri = CalculationService.roundStockQuantity(
       _parseNonNegOr(_openingPrimaryCtrl.text, _openingPrimary),
@@ -1103,11 +1106,18 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
         ),
         child: SingleChildScrollView(
           child: Form(
-            key: _formKey,
+            key: _coordinator.formKey,
+            autovalidateMode: _coordinator.autovalidateMode,
+            onChanged: _coordinator.onFormChanged,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 8),
+                  child: AppRequiredLegend(),
+                ),
+                ValidationSummaryBanner(coordinator: _coordinator),
                 // 1. Product Name
                 _readOnlyBox('1. Product Name', _productName, fieldKey: const Key('adjust_product_name_readonly')),
                 const SizedBox(height: 10),
@@ -1202,9 +1212,9 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
                   controller: _adjPrimaryCtrl,
                   enabled: !_isSubmitting,
                   keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
-                  decoration: InputDecoration(
-                    labelText: '7. Primary Unit Adjustment ($_primaryUnit)',
-                    border: const OutlineInputBorder(),
+                  decoration: appInputDecoration(
+                    label: '7. Primary Unit Adjustment ($_primaryUnit)',
+                    hintText: 'Enter adjustment (e.g. +10 or -5)',
                     helperText: _hasSecondary && _autoSyncUnits
                         ? 'Auto Convert ON: + add or − deduct $_primaryUnit (auto-updates $_secondaryUnit)'
                         : 'Enter positive (+10) or negative (-5) $_primaryUnit adjustment independently',
@@ -1220,9 +1230,9 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
                     controller: _adjSecondaryCtrl,
                     enabled: !_isSubmitting && (!_autoSyncUnits || _hasValidConv),
                     keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
-                    decoration: InputDecoration(
-                      labelText: '8. Secondary Unit Adjustment ($_secondaryUnit)',
-                      border: const OutlineInputBorder(),
+                    decoration: appInputDecoration(
+                      label: '8. Secondary Unit Adjustment ($_secondaryUnit)',
+                      hintText: 'Enter adjustment (e.g. +1 or -1)',
                       helperText: _autoSyncUnits
                           ? 'Auto Convert ON: + add or − deduct $_secondaryUnit (1 $_secondaryUnit = ${CalculationService.formatStockQuantity(_convFactor)} $_primaryUnit)'
                           : 'Auto Convert OFF: independent $_secondaryUnit adjustment (+1 or -1)',
@@ -1237,11 +1247,20 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
                   key: const Key('adjust_reason_field'),
                   controller: _reasonCtrl,
                   enabled: !_isSubmitting,
-                  decoration: const InputDecoration(
-                    labelText: '9. Adjustment Reason *',
-                    border: OutlineInputBorder(),
+                  decoration: appInputDecoration(
+                    label: '9. Adjustment Reason',
+                    required: true,
+                    hintText: 'Enter reason (e.g. Damage, Physical Count)',
                     helperText: 'Required for Stock Adjustments (e.g. Shrinkage, Damage, Physical Count)',
                   ),
+                  validator: (v) {
+                    final pri = double.tryParse(_adjPrimaryCtrl.text.trim()) ?? 0.0;
+                    final sec = _hasSecondary ? (double.tryParse(_adjSecondaryCtrl.text.trim()) ?? 0.0) : 0.0;
+                    if ((pri.abs() >= 1e-9 || sec.abs() >= 1e-9) && (v == null || v.trim().isEmpty)) {
+                      return 'Adjustment Reason is required';
+                    }
+                    return null;
+                  },
                 ),
                 const SizedBox(height: 12),
                 // 10. Adjustment Date

@@ -7,22 +7,30 @@ import '../../services/asset_config_service.dart';
 import '../../services/format_service.dart';
 import '../../widgets/document_capture_helper.dart';
 import '../../widgets/dynamic_form_renderer.dart';
+import '../../widgets/form_validation_helper.dart';
 
 class AssetFormScreen extends StatefulWidget {
   final Map<String, dynamic>? asset; // If null, mode is Create; else Edit
+  final AssetService? assetService;
+  final AssetConfigService? configService;
 
-  const AssetFormScreen({super.key, this.asset});
+  const AssetFormScreen({
+    super.key,
+    this.asset,
+    this.assetService,
+    this.configService,
+  });
 
   @override
   State<AssetFormScreen> createState() => _AssetFormScreenState();
 }
 
 class _AssetFormScreenState extends State<AssetFormScreen> {
-  final _formKey = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
   final GlobalKey<DynamicFormRendererState> _dynamicFormKey = GlobalKey<DynamicFormRendererState>();
 
-  final AssetService _assetService = AssetService();
-  final AssetConfigService _configService = AssetConfigService();
+  late final AssetService _assetService = widget.assetService ?? AssetService();
+  late final AssetConfigService _configService = widget.configService ?? AssetConfigService();
   final DateFormat _dateFormat = DateFormat('yyyy-MM-dd');
 
   bool _isLoading = false;
@@ -97,14 +105,6 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
     return true;
   }
 
-  bool get _hasAnyCoreFieldEnabled {
-    if (!_showCoreSpecs) return false;
-    final dynamic coreFields = _formSchema?['asset_type']?['core_fields'] ?? _selectedType?['core_fields'];
-    if (coreFields == null) return true;
-    if (coreFields is List) return coreFields.isNotEmpty;
-    return true;
-  }
-
   @override
   void initState() {
     super.initState();
@@ -150,6 +150,7 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
 
   @override
   void dispose() {
+    _coordinator.dispose();
     _codeCtrl.dispose();
     _nameCtrl.dispose();
     _modelCtrl.dispose();
@@ -232,6 +233,9 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
       _locationCtrl.text = assetData['location'] ?? _locationCtrl.text;
       if (assetData['purchase_cost'] != null) {
         _costCtrl.text = assetData['purchase_cost'].toString();
+      }
+      if (assetData['salvage_value'] != null) {
+        _salvageCtrl.text = assetData['salvage_value'].toString();
       }
       _notesCtrl.text = assetData['notes'] ?? _notesCtrl.text;
       if (assetData['purchase_date'] != null) {
@@ -333,10 +337,10 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
     DateTime? effDate = DateTime.now();
     DateTime? expDate = trackExpiry ? DateTime.now().add(const Duration(days: 365)) : null;
 
+    final dlgCoordinator = FormValidationCoordinator();
     String? selectedFileName;
     Uint8List? fileBytes;
     int? fileSize;
-    String? fileError;
 
     final attached = await showDialog<Map<String, dynamic>>(
       context: context,
@@ -353,174 +357,213 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
               ],
             ),
             content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  TextFormField(
-                    controller: titleCtrl,
-                    decoration: const InputDecoration(labelText: 'Document Title *', isDense: true, border: OutlineInputBorder()),
-                  ),
-                  const SizedBox(height: 12),
-                  TextFormField(
-                    controller: docNumCtrl,
-                    decoration: const InputDecoration(labelText: 'Document / Registration Number', hintText: 'e.g. TN38-BZ-4500 or POL-1234', isDense: true, border: OutlineInputBorder()),
-                  ),
-                  const SizedBox(height: 12),
-
-                  // File & Camera Attachment Box
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: selectedFileName != null ? Colors.teal.shade50 : Colors.grey.shade50,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: selectedFileName != null ? Colors.teal.shade300 : Colors.grey.shade300),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (selectedFileName != null &&
-                            fileBytes != null &&
-                            DocumentCaptureHelper.isImageFile(selectedFileName!)) ...[
-                          Center(
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(6),
-                              child: Image.memory(fileBytes!, height: 120, fit: BoxFit.contain),
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                        ],
-                        Row(
-                          children: [
-                            Icon(
-                              selectedFileName != null ? Icons.check_circle : Icons.attach_file,
-                              color: selectedFileName != null ? Colors.teal.shade700 : Colors.grey.shade700,
-                              size: 20,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                selectedFileName ?? 'No file selected (PDF, JPG, PNG)',
-                                style: TextStyle(
-                                  fontWeight: selectedFileName != null ? FontWeight.bold : FontWeight.normal,
-                                  fontSize: 12,
-                                  color: selectedFileName != null ? Colors.teal.shade900 : Colors.black54,
-                                ),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            if (fileSize != null)
-                              Text(
-                                DocumentCaptureHelper.formatFileSize(fileSize!),
-                                style: TextStyle(fontSize: 11, color: Colors.teal.shade800),
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            FilledButton.tonalIcon(
-                              onPressed: () async {
-                                setModalState(() => fileError = null);
-                                final res = await DocumentCaptureHelper.pickFile(context);
-                                if (res != null) {
-                                  setModalState(() {
-                                    selectedFileName = res.fileName;
-                                    fileBytes = res.bytes;
-                                    fileSize = res.sizeBytes;
-                                    if (titleCtrl.text.trim().isEmpty) {
-                                      titleCtrl.text = res.fileName;
-                                    }
-                                  });
-                                }
-                              },
-                              icon: const Icon(Icons.file_open, size: 16),
-                              label: Text(selectedFileName != null ? 'Change File' : 'Choose File', style: const TextStyle(fontSize: 12)),
-                            ),
-                            FilledButton.tonalIcon(
-                              onPressed: () async {
-                                setModalState(() => fileError = null);
-                                final res = await DocumentCaptureHelper.takePhotoWithPreview(context);
-                                if (res != null) {
-                                  setModalState(() {
-                                    selectedFileName = res.fileName;
-                                    fileBytes = res.bytes;
-                                    fileSize = res.sizeBytes;
-                                    if (titleCtrl.text.trim().isEmpty) {
-                                      titleCtrl.text = res.fileName;
-                                    }
-                                  });
-                                }
-                              },
-                              icon: const Icon(Icons.camera_alt_outlined, size: 16),
-                              label: const Text('Take Photo', style: TextStyle(fontSize: 12)),
-                            ),
-                            if (selectedFileName != null)
-                              IconButton(
-                                icon: const Icon(Icons.close, color: Colors.red, size: 18),
-                                onPressed: () {
-                                  setModalState(() {
-                                    selectedFileName = null;
-                                    fileBytes = null;
-                                    fileSize = null;
-                                  });
-                                },
-                              ),
-                          ],
-                        ),
-                        if (fileError != null) ...[
-                          const SizedBox(height: 4),
-                          Text(fileError!, style: const TextStyle(color: Colors.red, fontSize: 11)),
-                        ],
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  Row(
-                    children: [
-                      Expanded(
-                        child: InkWell(
-                          onTap: () async {
-                            final p = await showDatePicker(
-                              context: context,
-                              initialDate: effDate ?? DateTime.now(),
-                              firstDate: DateTime(1990),
-                              lastDate: DateTime.now().add(const Duration(days: 365)),
-                            );
-                            if (p != null) setModalState(() => effDate = p);
-                          },
-                          child: InputDecorator(
-                            decoration: const InputDecoration(labelText: 'Effective Date', isDense: true, border: OutlineInputBorder()),
-                            child: Text(effDate != null ? FormatService.formatDate(effDate!) : 'Select Date', style: const TextStyle(fontSize: 12)),
-                          ),
-                        ),
+              child: Form(
+                key: dlgCoordinator.formKey,
+                autovalidateMode: dlgCoordinator.autovalidateMode,
+                onChanged: dlgCoordinator.onFormChanged,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const AppRequiredLegend(),
+                    const SizedBox(height: 8),
+                    ValidationSummaryBanner(coordinator: dlgCoordinator),
+                    TextFormField(
+                      controller: titleCtrl,
+                      decoration: appInputDecoration(
+                        label: 'Document Title',
+                        required: true,
+                        hintText: 'Enter document title',
                       ),
-                      if (trackExpiry) ...[
-                        const SizedBox(width: 8),
+                      validator: (v) => AppValidators.requiredText(v, 'Document Title'),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: docNumCtrl,
+                      decoration: appInputDecoration(
+                        label: 'Document / Registration Number',
+                        hintText: 'e.g. TN38-BZ-4500 or POL-1234',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    // File & Camera Attachment Box
+                    FormField<Uint8List?>(
+                      initialValue: fileBytes,
+                      validator: (_) => (fileBytes == null || selectedFileName == null)
+                          ? 'Please select a file or take a photo'
+                          : null,
+                      builder: (fileState) => Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: selectedFileName != null ? Colors.teal.shade50 : Colors.grey.shade50,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: fileState.hasError
+                                    ? Theme.of(context).colorScheme.error
+                                    : (selectedFileName != null ? Colors.teal.shade300 : Colors.grey.shade300),
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (selectedFileName != null &&
+                                    fileBytes != null &&
+                                    DocumentCaptureHelper.isImageFile(selectedFileName!)) ...[
+                                  Center(
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(6),
+                                      child: Image.memory(fileBytes!, height: 120, fit: BoxFit.contain),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                ],
+                                Row(
+                                  children: [
+                                    Icon(
+                                      selectedFileName != null ? Icons.check_circle : Icons.attach_file,
+                                      color: selectedFileName != null ? Colors.teal.shade700 : Colors.grey.shade700,
+                                      size: 20,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        selectedFileName ?? 'No file selected (PDF, JPG, PNG) *',
+                                        style: TextStyle(
+                                          fontWeight: selectedFileName != null ? FontWeight.bold : FontWeight.normal,
+                                          fontSize: 12,
+                                          color: selectedFileName != null ? Colors.teal.shade900 : Colors.black54,
+                                        ),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    if (fileSize != null)
+                                      Text(
+                                        DocumentCaptureHelper.formatFileSize(fileSize!),
+                                        style: TextStyle(fontSize: 11, color: Colors.teal.shade800),
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: [
+                                    FilledButton.tonalIcon(
+                                      onPressed: () async {
+                                        final res = await DocumentCaptureHelper.pickFile(context);
+                                        if (res != null) {
+                                          setModalState(() {
+                                            selectedFileName = res.fileName;
+                                            fileBytes = res.bytes;
+                                            fileSize = res.sizeBytes;
+                                            if (titleCtrl.text.trim().isEmpty) {
+                                              titleCtrl.text = res.fileName;
+                                            }
+                                          });
+                                          fileState.didChange(fileBytes);
+                                          dlgCoordinator.onFormChanged();
+                                        }
+                                      },
+                                      icon: const Icon(Icons.file_open, size: 16),
+                                      label: Text(selectedFileName != null ? 'Change File' : 'Choose File', style: const TextStyle(fontSize: 12)),
+                                    ),
+                                    FilledButton.tonalIcon(
+                                      onPressed: () async {
+                                        final res = await DocumentCaptureHelper.takePhotoWithPreview(context);
+                                        if (res != null) {
+                                          setModalState(() {
+                                            selectedFileName = res.fileName;
+                                            fileBytes = res.bytes;
+                                            fileSize = res.sizeBytes;
+                                            if (titleCtrl.text.trim().isEmpty) {
+                                              titleCtrl.text = res.fileName;
+                                            }
+                                          });
+                                          fileState.didChange(fileBytes);
+                                          dlgCoordinator.onFormChanged();
+                                        }
+                                      },
+                                      icon: const Icon(Icons.camera_alt_outlined, size: 16),
+                                      label: const Text('Take Photo', style: TextStyle(fontSize: 12)),
+                                    ),
+                                    if (selectedFileName != null)
+                                      IconButton(
+                                        icon: const Icon(Icons.close, color: Colors.red, size: 18),
+                                        onPressed: () {
+                                          setModalState(() {
+                                            selectedFileName = null;
+                                            fileBytes = null;
+                                            fileSize = null;
+                                          });
+                                          fileState.didChange(null);
+                                          dlgCoordinator.onFormChanged();
+                                        },
+                                      ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (fileState.hasError)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 6, left: 4),
+                              child: Text(
+                                fileState.errorText!,
+                                style: TextStyle(color: Theme.of(context).colorScheme.error, fontSize: 12),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    Row(
+                      children: [
                         Expanded(
                           child: InkWell(
                             onTap: () async {
                               final p = await showDatePicker(
                                 context: context,
-                                initialDate: expDate ?? DateTime.now().add(const Duration(days: 365)),
-                                firstDate: DateTime(2000),
-                                lastDate: DateTime.now().add(const Duration(days: 3650)),
+                                initialDate: effDate ?? DateTime.now(),
+                                firstDate: DateTime(1990),
+                                lastDate: DateTime.now().add(const Duration(days: 365)),
                               );
-                              if (p != null) setModalState(() => expDate = p);
+                              if (p != null) setModalState(() => effDate = p);
                             },
                             child: InputDecorator(
-                              decoration: const InputDecoration(labelText: 'Expiry Date *', isDense: true, border: OutlineInputBorder()),
-                              child: Text(expDate != null ? FormatService.formatDate(expDate!) : 'Select Date', style: const TextStyle(fontSize: 12)),
+                              decoration: appInputDecoration(label: 'Effective Date'),
+                              child: Text(effDate != null ? FormatService.formatDate(effDate!) : 'Select Date', style: const TextStyle(fontSize: 12)),
                             ),
                           ),
                         ),
+                        if (trackExpiry) ...[
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: InkWell(
+                              onTap: () async {
+                                final p = await showDatePicker(
+                                  context: context,
+                                  initialDate: expDate ?? DateTime.now().add(const Duration(days: 365)),
+                                  firstDate: DateTime(2000),
+                                  lastDate: DateTime.now().add(const Duration(days: 3650)),
+                                );
+                                if (p != null) setModalState(() => expDate = p);
+                              },
+                              child: InputDecorator(
+                                decoration: appInputDecoration(label: 'Expiry Date'),
+                                child: Text(expDate != null ? FormatService.formatDate(expDate!) : 'Select Date', style: const TextStyle(fontSize: 12)),
+                              ),
+                            ),
+                          ),
+                        ],
                       ],
-                    ],
-                  ),
-                ],
+                    ),
+                  ],
+                ),
               ),
             ),
             actions: [
@@ -528,15 +571,12 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
               FilledButton.icon(
                 icon: const Icon(Icons.check, size: 16),
                 label: const Text('Attach File'),
-                onPressed: () {
-                  if (titleCtrl.text.trim().isEmpty) {
-                    setModalState(() => fileError = 'Please enter a Document Title.');
+                onPressed: () async {
+                  if (!await dlgCoordinator.validateAndFocus()) {
+                    setModalState(() {});
                     return;
                   }
-                  if (fileBytes == null || selectedFileName == null) {
-                    setModalState(() => fileError = 'Please select a file or take a photo before attaching.');
-                    return;
-                  }
+                  if (!ctx.mounted) return;
                   Navigator.pop(ctx, {
                     'requirement_id': reqId > 0 ? reqId : null,
                     'document_category': docReq?['document_code'] ?? 'General',
@@ -555,7 +595,11 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
           );
         },
       ),
-    );
+    ).whenComplete(() {
+      dlgCoordinator.dispose();
+      titleCtrl.dispose();
+      docNumCtrl.dispose();
+    });
 
     if (attached != null) {
       setState(() {
@@ -569,17 +613,11 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
   }
 
   Future<void> _handleSave() async {
-    if (!(_formKey.currentState?.validate() ?? true)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please complete all highlighted required fields before saving.'),
-          backgroundColor: Colors.red,
-        ),
-      );
+    if (!await _coordinator.validateAndFocus()) {
+      setState(() {});
       return;
     }
     if (_selectedType == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select an Asset Type.')));
       return;
     }
 
@@ -766,123 +804,155 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
               final allowMultiple = dr['allow_multiple'] == true;
               final trackExpiry = dr['track_expiry'] == true;
               final attachedDocs = _stagedDocuments[reqId] ?? [];
-              final isMissing = isReq && attachedDocs.isEmpty;
 
-              return Container(
-                margin: const EdgeInsets.only(bottom: 12),
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: isMissing ? Colors.red.shade50.withValues(alpha: 0.5) : Colors.grey.shade50,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: isMissing ? Colors.red.shade300 : Colors.grey.shade300,
-                  ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+              return FormField<int>(
+                initialValue: attachedDocs.length,
+                validator: (_) {
+                  final count = (_stagedDocuments[reqId] ?? []).length;
+                  if (isReq && count == 0) {
+                    return 'Mandatory document "$reqName" must be attached';
+                  }
+                  return null;
+                },
+                builder: (docState) {
+                  final isMissing = docState.hasError || (isReq && attachedDocs.isEmpty);
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: isMissing ? Colors.red.shade50.withValues(alpha: 0.5) : Colors.grey.shade50,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: docState.hasError
+                            ? Theme.of(context).colorScheme.error
+                            : (isMissing ? Colors.red.shade300 : Colors.grey.shade300),
+                      ),
+                    ),
+                    child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(reqName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                              if (dr['description'] != null && (dr['description'] as String).isNotEmpty)
-                                Text(dr['description'] as String, style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
-                            ],
-                          ),
-                        ),
-                        Wrap(
-                          spacing: 4,
-                          runSpacing: 4,
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: isReq ? Colors.red.shade100 : Colors.grey.shade200,
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: Text(
-                                isReq ? 'MANDATORY' : 'OPTIONAL',
-                                style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: isReq ? Colors.red.shade900 : Colors.grey.shade800),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  AppRequiredLabel(
+                                    reqName,
+                                    isRequired: isReq,
+                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                                  ),
+                                  if (dr['description'] != null && (dr['description'] as String).isNotEmpty)
+                                    Text(dr['description'] as String, style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+                                ],
                               ),
                             ),
-                            if (allowMultiple)
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                decoration: BoxDecoration(color: Colors.blue.shade100, borderRadius: BorderRadius.circular(4)),
-                                child: Text('MULTIPLE', style: TextStyle(fontSize: 10, color: Colors.blue.shade900, fontWeight: FontWeight.bold)),
-                              ),
-                            if (trackExpiry)
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                decoration: BoxDecoration(color: Colors.amber.shade100, borderRadius: BorderRadius.circular(4)),
-                                child: Text('EXPIRY TRACKED', style: TextStyle(fontSize: 10, color: Colors.amber.shade900, fontWeight: FontWeight.bold)),
-                              ),
-                          ],
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-
-                    // Attached documents list
-                    if (attachedDocs.isNotEmpty) ...[
-                      Column(
-                        children: attachedDocs.map((doc) {
-                          final docNum = doc['document_number'] != null ? ' • Ref: ${doc['document_number']}' : '';
-                          final expStr = doc['expiry_date'] != null ? ' • Expires: ${FormatService.formatDate(doc['expiry_date'])}' : '';
-                          return Container(
-                            margin: const EdgeInsets.only(bottom: 6),
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                            decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(6), border: Border.all(color: Colors.teal.shade200)),
-                            child: Row(
+                            Wrap(
+                              spacing: 4,
+                              runSpacing: 4,
                               children: [
-                                Icon(Icons.picture_as_pdf, color: Colors.teal.shade700, size: 18),
-                                const SizedBox(width: 8),
-                                Expanded(
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: isReq ? Colors.red.shade100 : Colors.grey.shade200,
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
                                   child: Text(
-                                    '${doc['file_name']}$docNum$expStr',
-                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
-                                    overflow: TextOverflow.ellipsis,
+                                    isReq ? 'MANDATORY' : 'OPTIONAL',
+                                    style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: isReq ? Colors.red.shade900 : Colors.grey.shade800),
                                   ),
                                 ),
-                                IconButton(
-                                  icon: const Icon(Icons.close, size: 16, color: Colors.red),
-                                  padding: EdgeInsets.zero,
-                                  constraints: const BoxConstraints(),
-                                  onPressed: () {
-                                    setState(() {
-                                      _stagedDocuments[reqId]?.remove(doc);
-                                    });
-                                  },
-                                ),
+                                if (allowMultiple)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(color: Colors.blue.shade100, borderRadius: BorderRadius.circular(4)),
+                                    child: Text('MULTIPLE', style: TextStyle(fontSize: 10, color: Colors.blue.shade900, fontWeight: FontWeight.bold)),
+                                  ),
+                                if (trackExpiry)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(color: Colors.amber.shade100, borderRadius: BorderRadius.circular(4)),
+                                    child: Text('EXPIRY TRACKED', style: TextStyle(fontSize: 10, color: Colors.amber.shade900, fontWeight: FontWeight.bold)),
+                                  ),
                               ],
                             ),
-                          );
-                        }).toList(),
-                      ),
-                      const SizedBox(height: 4),
-                    ],
-
-                    // Action button
-                    if (attachedDocs.isEmpty || allowMultiple)
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: TextButton.icon(
-                          style: TextButton.styleFrom(
-                            foregroundColor: Colors.teal.shade800,
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            visualDensity: VisualDensity.compact,
-                          ),
-                          icon: const Icon(Icons.add_circle_outline, size: 16),
-                          label: Text(attachedDocs.isEmpty ? 'Attach $reqName' : 'Attach Another Document'),
-                          onPressed: () => _openAttachDocumentModal(dr),
+                          ],
                         ),
-                      ),
-                  ],
-                ),
+                        const SizedBox(height: 8),
+
+                        // Attached documents list
+                        if (attachedDocs.isNotEmpty) ...[
+                          Column(
+                            children: attachedDocs.map((doc) {
+                              final docNum = doc['document_number'] != null ? ' • Ref: ${doc['document_number']}' : '';
+                              final expStr = doc['expiry_date'] != null ? ' • Expires: ${FormatService.formatDate(doc['expiry_date'])}' : '';
+                              return Container(
+                                margin: const EdgeInsets.only(bottom: 6),
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(6), border: Border.all(color: Colors.teal.shade200)),
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.picture_as_pdf, color: Colors.teal.shade700, size: 18),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        '${doc['file_name']}$docNum$expStr',
+                                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    IconButton(
+                                      icon: const Icon(Icons.close, size: 16, color: Colors.red),
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(),
+                                      onPressed: () {
+                                        setState(() {
+                                          _stagedDocuments[reqId]?.remove(doc);
+                                        });
+                                        docState.didChange((_stagedDocuments[reqId] ?? []).length);
+                                        _coordinator.onFormChanged();
+                                      },
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                          const SizedBox(height: 4),
+                        ],
+
+                        // Action button
+                        if (attachedDocs.isEmpty || allowMultiple)
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton.icon(
+                              style: TextButton.styleFrom(
+                                foregroundColor: Colors.teal.shade800,
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              icon: const Icon(Icons.add_circle_outline, size: 16),
+                              label: Text(attachedDocs.isEmpty ? 'Attach $reqName' : 'Attach Another Document'),
+                              onPressed: () async {
+                                await _openAttachDocumentModal(dr);
+                                docState.didChange((_stagedDocuments[reqId] ?? []).length);
+                                _coordinator.onFormChanged();
+                              },
+                            ),
+                          ),
+                        if (docState.hasError)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text(
+                              docState.errorText!,
+                              style: TextStyle(color: Theme.of(context).colorScheme.error, fontSize: 12),
+                            ),
+                          ),
+                      ],
+                    ),
+                  );
+                },
               );
             }),
             if (generalDocs.isNotEmpty) ...[
@@ -943,12 +1013,94 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
     );
   }
 
+  bool get _hasBasicCoreFields =>
+      _isCoreFieldEnabled('asset_code') ||
+      _isCoreFieldEnabled('name') ||
+      _isCoreFieldEnabled('model') ||
+      _isCoreFieldEnabled('serial_number') ||
+      _isCoreFieldEnabled('location') ||
+      _isCoreFieldEnabled('status');
+
+  bool get _hasValuationCoreFields =>
+      _isCoreFieldEnabled('purchase_date') ||
+      _isCoreFieldEnabled('purchase_cost') ||
+      _isCoreFieldEnabled('salvage_value');
+
+  bool get _hasDynamicSpecFields {
+    if (_formSchema == null) return false;
+    final sections = (_formSchema!['sections'] as List?) ?? [];
+    final unsectioned = (_formSchema!['unsectioned_fields'] as List?) ?? [];
+    final hasSecFields = sections.any((s) => ((s is Map ? s['fields'] : null) as List?)?.isNotEmpty == true);
+    return hasSecFields || unsectioned.isNotEmpty;
+  }
+
+  Widget _buildResponsivePair(double maxWidth, Widget first, Widget? second) {
+    if (second == null) return first;
+    if (maxWidth >= 680) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(child: first),
+          const SizedBox(width: 12),
+          Expanded(child: second),
+        ],
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        first,
+        const SizedBox(height: 12),
+        second,
+      ],
+    );
+  }
+
+  Widget _buildSectionTitleRow({
+    required IconData icon,
+    required Color color,
+    required String title,
+    String? subtitle,
+  }) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.1),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Icon(icon, color: color, size: 18),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+              if (subtitle != null && subtitle.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(subtitle, style: const TextStyle(fontSize: 12, color: Colors.black54)),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final screenWidth = MediaQuery.of(context).size.width;
     return Scaffold(
       appBar: AppBar(
-        title: Text(_isEdit ? 'Edit Asset: ${widget.asset?['asset_code']}' : 'Register Physical Asset'),
+        title: Text(_isEdit ? 'Edit Asset: ${widget.asset?['asset_code']}' : 'Add Physical Asset'),
         actions: [
+          TextButton(
+            onPressed: _isLoading ? null : () => Navigator.of(context).maybePop(false),
+            child: const Text('CANCEL', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w600)),
+          ),
           TextButton.icon(
             onPressed: _isLoading ? null : _handleSave,
             icon: const Icon(Icons.check, color: Colors.white),
@@ -956,320 +1108,416 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
           ),
         ],
       ),
+      bottomNavigationBar: SafeArea(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surface,
+            border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.05),
+                blurRadius: 6,
+                offset: const Offset(0, -2),
+              ),
+            ],
+          ),
+          child: LayoutBuilder(
+            builder: (ctx, constraints) {
+              final isNarrow = constraints.maxWidth < 460;
+              final cancelBtn = OutlinedButton.icon(
+                onPressed: _isLoading ? null : () => Navigator.of(context).maybePop(false),
+                icon: const Icon(Icons.close, size: 18),
+                label: const Text('Cancel'),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                ),
+              );
+              final saveBtn = FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: Colors.teal.shade700,
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                onPressed: _isLoading ? null : _handleSave,
+                icon: _isLoading
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Icon(Icons.save),
+                label: Text(
+                  _isEdit ? 'SAVE ASSET CHANGES' : 'REGISTER PHYSICAL ASSET',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              );
+              if (isNarrow) {
+                return Row(
+                  children: [
+                    cancelBtn,
+                    const SizedBox(width: 10),
+                    Expanded(child: saveBtn),
+                  ],
+                );
+              }
+              return Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  cancelBtn,
+                  const SizedBox(width: 12),
+                  saveBtn,
+                ],
+              );
+            },
+          ),
+        ),
+      ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
-          : Form(
-              key: _formKey,
-              child: ListView(
-                padding: const EdgeInsets.all(16),
-                children: [
-                  // ── Category / Type Selection ───────────────────────────────
-                  Card(
-                    margin: const EdgeInsets.only(bottom: 16),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text('Asset Classification', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                          const SizedBox(height: 12),
-                          DropdownButtonFormField<Map<String, dynamic>>(
-                            value: _selectedType,
-                            isExpanded: true,
-                            decoration: const InputDecoration(
-                              labelText: 'Asset Category / Type *',
-                              border: OutlineInputBorder(),
-                            ),
-                            items: _assetTypes.map((t) {
-                              return DropdownMenuItem(
-                                value: t,
-                                child: Text(
-                                  '${t['name']} (${t['category']})',
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              );
-                            }).toList(),
-                            onChanged: _isEdit ? null : _onTypeChanged,
-                            validator: (v) => v == null ? 'Asset Type is required' : null,
-                          ),
-                        ],
-                      ),
+          : Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1080),
+                child: Form(
+                  key: _coordinator.formKey,
+                  autovalidateMode: _coordinator.autovalidateMode,
+                  onChanged: _coordinator.onFormChanged,
+                  child: ListView(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: screenWidth < 600 ? 12 : 20,
+                      vertical: 16,
                     ),
-                  ),
+                    children: [
+                      const AppRequiredLegend(),
+                      const SizedBox(height: 8),
+                      ValidationSummaryBanner(coordinator: _coordinator),
 
-                  // ── Unified Asset Fields (Core Specifications + Category Attributes) ─────────────────
-                  Card(
-                    margin: const EdgeInsets.only(bottom: 16),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              const Icon(Icons.tune, color: Colors.teal, size: 20),
-                              const SizedBox(width: 8),
-                              const Text('Asset Fields', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                              const Spacer(),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                decoration: BoxDecoration(
-                                  color: Colors.teal.shade50,
-                                  borderRadius: BorderRadius.circular(6),
-                                  border: Border.all(color: Colors.teal.shade200),
-                                ),
-                                child: Text('Unified Specifications', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.teal.shade800)),
-                              ),
-                            ],
+                      // ── Section 1: Category & Basic Details ──────────────────
+                      Card(
+                        margin: const EdgeInsets.only(bottom: 16),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: LayoutBuilder(
+                            builder: (context, constraints) {
+                              final maxW = constraints.maxWidth;
+                              final basicFields = <Widget>[
+                                if (_isCoreFieldEnabled('asset_code'))
+                                  TextFormField(
+                                    controller: _codeCtrl,
+                                    enabled: !_isEdit,
+                                    decoration: appInputDecoration(
+                                      label: 'Asset Code / Registration No',
+                                      required: true,
+                                      hintText: 'e.g. TN-38-BZ-4500 or MC-001',
+                                      suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('asset_code'))
+                                          ? const Tooltip(message: 'Mandatory Protected Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))
+                                          : null,
+                                    ),
+                                    validator: (v) => AppValidators.requiredText(v, 'Asset Code / Registration No'),
+                                  ),
+                                if (_isCoreFieldEnabled('name'))
+                                  TextFormField(
+                                    controller: _nameCtrl,
+                                    decoration: appInputDecoration(
+                                      label: 'Asset Name / Title',
+                                      required: true,
+                                      hintText: 'e.g. Tata 1618 Tipper, Fiber Decorticator',
+                                      suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('name'))
+                                          ? const Tooltip(message: 'Mandatory Protected Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))
+                                          : null,
+                                    ),
+                                    validator: (v) => AppValidators.requiredText(v, 'Asset Name / Title'),
+                                  ),
+                                if (_isCoreFieldEnabled('model'))
+                                  TextFormField(
+                                    controller: _modelCtrl,
+                                    decoration: appInputDecoration(
+                                      label: 'Model / Make',
+                                      hintText: 'Manufacturer or brand model',
+                                      suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('model'))
+                                          ? const Tooltip(message: 'Mandatory Protected Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))
+                                          : null,
+                                    ),
+                                  ),
+                                if (_isCoreFieldEnabled('serial_number'))
+                                  TextFormField(
+                                    controller: _serialCtrl,
+                                    decoration: appInputDecoration(
+                                      label: 'Serial / Engine No',
+                                      hintText: 'Chassis, engine, or serial number',
+                                      suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('serial_number'))
+                                          ? const Tooltip(message: 'Mandatory Protected Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))
+                                          : null,
+                                    ),
+                                  ),
+                                if (_isCoreFieldEnabled('location'))
+                                  TextFormField(
+                                    controller: _locationCtrl,
+                                    decoration: appInputDecoration(
+                                      label: 'Physical Location / Shed',
+                                      hintText: 'Plant, shed, or department location',
+                                      suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('location'))
+                                          ? const Tooltip(message: 'Mandatory Protected Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))
+                                          : null,
+                                    ),
+                                  ),
+                                if (_isCoreFieldEnabled('status'))
+                                  DropdownButtonFormField<String>(
+                                    value: _status,
+                                    isExpanded: true,
+                                    decoration: appInputDecoration(
+                                      label: 'Lifecycle Status',
+                                      suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('status'))
+                                          ? const Tooltip(message: 'Mandatory Protected Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))
+                                          : null,
+                                    ),
+                                    items: const [
+                                      DropdownMenuItem(value: 'Active', child: Text('Active', overflow: TextOverflow.ellipsis)),
+                                      DropdownMenuItem(value: 'Under Maintenance', child: Text('Under Maintenance', overflow: TextOverflow.ellipsis)),
+                                      DropdownMenuItem(value: 'Breakdown', child: Text('Breakdown', overflow: TextOverflow.ellipsis)),
+                                      DropdownMenuItem(value: 'Decommissioned', child: Text('Decommissioned', overflow: TextOverflow.ellipsis)),
+                                      DropdownMenuItem(value: 'Disposed', child: Text('Disposed', overflow: TextOverflow.ellipsis)),
+                                    ],
+                                    onChanged: (val) => setState(() => _status = val ?? 'Active'),
+                                  ),
+                              ];
+
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  _buildSectionTitleRow(
+                                    icon: Icons.inventory_2_outlined,
+                                    color: Colors.teal.shade700,
+                                    title: 'Basic Details & Category',
+                                    subtitle: 'Choose the asset category and core identification details',
+                                  ),
+                                  const Divider(height: 20),
+                                  DropdownButtonFormField<Map<String, dynamic>>(
+                                    value: _selectedType,
+                                    isExpanded: true,
+                                    decoration: appInputDecoration(
+                                      label: 'Asset Category / Type',
+                                      required: true,
+                                      hintText: 'Select asset category / type',
+                                    ),
+                                    items: _assetTypes.map((t) {
+                                      return DropdownMenuItem(
+                                        value: t,
+                                        child: Text(
+                                          '${t['name']} (${t['category']})',
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      );
+                                    }).toList(),
+                                    onChanged: _isEdit ? null : (val) {
+                                      _onTypeChanged(val);
+                                      _coordinator.onFormChanged();
+                                    },
+                                    validator: (v) => AppValidators.requiredDropdown(v, 'Asset Category / Type'),
+                                  ),
+                                  if (_hasBasicCoreFields) ...[
+                                    const SizedBox(height: 14),
+                                    for (int i = 0; i < basicFields.length; i += 2) ...[
+                                      _buildResponsivePair(
+                                        maxW,
+                                        basicFields[i],
+                                        (i + 1 < basicFields.length) ? basicFields[i + 1] : null,
+                                      ),
+                                      if (i + 2 < basicFields.length) const SizedBox(height: 12),
+                                    ],
+                                  ],
+                                ],
+                              );
+                            },
                           ),
-                          const Divider(height: 20),
-                          if (_hasAnyCoreFieldEnabled) ...[
-                            LayoutBuilder(
+                        ),
+                      ),
+
+                      // ── Section 2: Acquisition & Valuation ──────────────────
+                      if (_hasValuationCoreFields)
+                        Card(
+                          margin: const EdgeInsets.only(bottom: 16),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          child: Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: LayoutBuilder(
                               builder: (context, constraints) {
+                                final maxW = constraints.maxWidth;
+                                final valFields = <Widget>[
+                                  if (_isCoreFieldEnabled('purchase_date'))
+                                    Builder(
+                                      builder: (context) {
+                                        final isExpiry = _isCoreFieldExpiry('purchase_date');
+                                        return InkWell(
+                                          onTap: () async {
+                                            final picked = await showDatePicker(
+                                              context: context,
+                                              initialDate: _purchaseDate ?? DateTime.now(),
+                                              firstDate: DateTime(1990),
+                                              lastDate: isExpiry ? DateTime(2045) : DateTime.now(),
+                                            );
+                                            if (picked != null) setState(() => _purchaseDate = picked);
+                                          },
+                                          child: InputDecorator(
+                                            decoration: InputDecoration(
+                                              labelText: 'Purchase / Acquisition Date',
+                                              border: const OutlineInputBorder(),
+                                              suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('purchase_date'))
+                                                  ? const Tooltip(message: 'Mandatory Protected Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))
+                                                  : Icon(
+                                                      isExpiry ? Icons.event_available : Icons.calendar_today,
+                                                      color: isExpiry ? Colors.deepOrange.shade700 : null,
+                                                    ),
+                                            ),
+                                            child: Row(
+                                              children: [
+                                                Expanded(
+                                                  child: Text(_purchaseDate != null ? FormatService.formatDate(_purchaseDate!) : 'Select Date'),
+                                                ),
+                                                if (isExpiry)
+                                                  Container(
+                                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                    decoration: BoxDecoration(
+                                                      color: Colors.deepOrange.shade50,
+                                                      borderRadius: BorderRadius.circular(4),
+                                                      border: Border.all(color: Colors.deepOrange.shade300),
+                                                    ),
+                                                    child: Text(
+                                                      'Expiry Date',
+                                                      style: TextStyle(
+                                                        fontSize: 10,
+                                                        fontWeight: FontWeight.bold,
+                                                        color: Colors.deepOrange.shade800,
+                                                      ),
+                                                    ),
+                                                  ),
+                                              ],
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                  if (_isCoreFieldEnabled('purchase_cost'))
+                                    TextFormField(
+                                      controller: _costCtrl,
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      decoration: appInputDecoration(
+                                        label: 'Asset Purchase Cost (${FormatService.currencySymbol})',
+                                        hintText: 'Original purchase value (for valuation & TCO)',
+                                        prefixText: '${FormatService.currencySymbol} ',
+                                        suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('purchase_cost'))
+                                            ? const Tooltip(message: 'Mandatory Protected Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))
+                                            : null,
+                                      ),
+                                      validator: (v) => AppValidators.numberField(v, 'Asset Purchase Cost', required: false, allowZero: true),
+                                    ),
+                                  if (_isCoreFieldEnabled('salvage_value'))
+                                    TextFormField(
+                                      controller: _salvageCtrl,
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      decoration: appInputDecoration(
+                                        label: 'Salvage / Residual Value (${FormatService.currencySymbol})',
+                                        hintText: 'Estimated end-of-life scrap/resale value',
+                                        prefixText: '${FormatService.currencySymbol} ',
+                                        suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('salvage_value'))
+                                            ? const Tooltip(message: 'Mandatory Protected Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))
+                                            : null,
+                                      ),
+                                      validator: (v) => AppValidators.numberField(v, 'Salvage Value', required: false, allowZero: true),
+                                    ),
+                                ];
+
                                 return Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    if (_isCoreFieldEnabled('asset_code')) ...[
-                                      TextFormField(
-                                        controller: _codeCtrl,
-                                        enabled: !_isEdit,
-                                        decoration: InputDecoration(
-                                          labelText: 'Asset Code / Registration No * [Core]',
-                                          hintText: 'e.g. TN-38-BZ-4500 or MC-001',
-                                          border: const OutlineInputBorder(),
-                                          suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('asset_code'))
-                                              ? const Tooltip(message: 'Admin Protected Core Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))
-                                              : null,
-                                        ),
-                                        validator: (v) => (v == null || v.trim().isEmpty) ? 'Asset code is required' : null,
+                                    _buildSectionTitleRow(
+                                      icon: Icons.account_balance_wallet_outlined,
+                                      color: Colors.indigo.shade700,
+                                      title: 'Acquisition & Valuation',
+                                      subtitle: 'Asset purchase value and residual value (used for Valuation & TCO — separate from maintenance expenses)',
+                                    ),
+                                    const Divider(height: 20),
+                                    for (int i = 0; i < valFields.length; i += 2) ...[
+                                      _buildResponsivePair(
+                                        maxW,
+                                        valFields[i],
+                                        (i + 1 < valFields.length) ? valFields[i + 1] : null,
                                       ),
-                                      const SizedBox(height: 12),
-                                    ],
-                                    if (_isCoreFieldEnabled('name')) ...[
-                                      TextFormField(
-                                        controller: _nameCtrl,
-                                        decoration: InputDecoration(
-                                          labelText: 'Asset Name / Description * [Core]',
-                                          hintText: 'e.g. Tata 1618 Tipper, Fiber Decorticator',
-                                          border: const OutlineInputBorder(),
-                                          suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('name'))
-                                              ? const Tooltip(message: 'Admin Protected Core Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))
-                                              : null,
-                                        ),
-                                        validator: (v) => (v == null || v.trim().isEmpty) ? 'Asset name is required' : null,
-                                      ),
-                                      const SizedBox(height: 12),
-                                    ],
-                                    if (_isCoreFieldEnabled('model')) ...[
-                                      TextFormField(
-                                        controller: _modelCtrl,
-                                        decoration: InputDecoration(
-                                          labelText: 'Model / Make [Core]',
-                                          border: const OutlineInputBorder(),
-                                          suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('model'))
-                                              ? const Tooltip(message: 'Admin Protected Core Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))
-                                              : null,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 12),
-                                    ],
-                                    if (_isCoreFieldEnabled('serial_number')) ...[
-                                      TextFormField(
-                                        controller: _serialCtrl,
-                                        decoration: InputDecoration(
-                                          labelText: 'Serial / Engine No [Core]',
-                                          border: const OutlineInputBorder(),
-                                          suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('serial_number'))
-                                              ? const Tooltip(message: 'Admin Protected Core Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))
-                                              : null,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 12),
-                                    ],
-                                    if (_isCoreFieldEnabled('location')) ...[
-                                      TextFormField(
-                                        controller: _locationCtrl,
-                                        decoration: InputDecoration(
-                                          labelText: 'Physical Location / Shed [Core]',
-                                          border: const OutlineInputBorder(),
-                                          suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('location'))
-                                              ? const Tooltip(message: 'Admin Protected Core Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))
-                                              : null,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 12),
-                                    ],
-                                    if (_isCoreFieldEnabled('status')) ...[
-                                      DropdownButtonFormField<String>(
-                                        value: _status,
-                                        isExpanded: true,
-                                        decoration: InputDecoration(
-                                          labelText: 'Lifecycle Status [Core]',
-                                          border: const OutlineInputBorder(),
-                                          suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('status'))
-                                              ? const Tooltip(message: 'Admin Protected Core Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))
-                                              : null,
-                                        ),
-                                        items: const [
-                                          DropdownMenuItem(value: 'Active', child: Text('Active', overflow: TextOverflow.ellipsis)),
-                                          DropdownMenuItem(value: 'Under Maintenance', child: Text('Under Maintenance', overflow: TextOverflow.ellipsis)),
-                                          DropdownMenuItem(value: 'Breakdown', child: Text('Breakdown', overflow: TextOverflow.ellipsis)),
-                                          DropdownMenuItem(value: 'Decommissioned', child: Text('Decommissioned', overflow: TextOverflow.ellipsis)),
-                                          DropdownMenuItem(value: 'Disposed', child: Text('Disposed', overflow: TextOverflow.ellipsis)),
-                                        ],
-                                        onChanged: (val) => setState(() => _status = val ?? 'Active'),
-                                      ),
-                                      const SizedBox(height: 12),
-                                    ],
-                                    if (_isCoreFieldEnabled('purchase_date')) ...[
-                                      Builder(
-                                        builder: (context) {
-                                          final isExpiry = _isCoreFieldExpiry('purchase_date');
-                                          return InkWell(
-                                            onTap: () async {
-                                              final picked = await showDatePicker(
-                                                context: context,
-                                                initialDate: _purchaseDate ?? DateTime.now(),
-                                                firstDate: DateTime(1990),
-                                                lastDate: isExpiry ? DateTime(2045) : DateTime.now(),
-                                              );
-                                              if (picked != null) setState(() => _purchaseDate = picked);
-                                            },
-                                            child: InputDecorator(
-                                              decoration: InputDecoration(
-                                                labelText: 'Purchase / Acquisition Date [Core]',
-                                                border: const OutlineInputBorder(),
-                                                suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('purchase_date'))
-                                                    ? const Tooltip(message: 'Admin Protected Core Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))
-                                                    : Icon(
-                                                        isExpiry ? Icons.event_available : Icons.calendar_today,
-                                                        color: isExpiry ? Colors.deepOrange.shade700 : null,
-                                                      ),
-                                              ),
-                                              child: Row(
-                                                children: [
-                                                  Expanded(
-                                                    child: Text(_purchaseDate != null ? FormatService.formatDate(_purchaseDate!) : 'Select Date'),
-                                                  ),
-                                                  if (isExpiry)
-                                                    Container(
-                                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                                      decoration: BoxDecoration(
-                                                        color: Colors.deepOrange.shade50,
-                                                        borderRadius: BorderRadius.circular(4),
-                                                        border: Border.all(color: Colors.deepOrange.shade300),
-                                                      ),
-                                                      child: Text(
-                                                        'Expiry Date',
-                                                        style: TextStyle(
-                                                          fontSize: 10,
-                                                          fontWeight: FontWeight.bold,
-                                                          color: Colors.deepOrange.shade800,
-                                                        ),
-                                                      ),
-                                                    ),
-                                                ],
-                                              ),
-                                            ),
-                                          );
-                                        },
-                                      ),
-                                      const SizedBox(height: 12),
-                                    ],
-                                    if (_isCoreFieldEnabled('purchase_cost')) ...[
-                                      TextFormField(
-                                        controller: _costCtrl,
-                                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                        decoration: InputDecoration(
-                                          labelText: 'Purchase Cost (${FormatService.currencySymbol}) [Core]',
-                                          prefixText: '${FormatService.currencySymbol} ',
-                                          border: const OutlineInputBorder(),
-                                          suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('purchase_cost'))
-                                              ? const Tooltip(message: 'Admin Protected Core Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))
-                                              : null,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 12),
-                                    ],
-                                    if (_isCoreFieldEnabled('salvage_value')) ...[
-                                      TextFormField(
-                                        controller: _salvageCtrl,
-                                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                        decoration: InputDecoration(
-                                          labelText: 'Salvage / Residual Value (${FormatService.currencySymbol}) [Core]',
-                                          prefixText: '${FormatService.currencySymbol} ',
-                                          border: const OutlineInputBorder(),
-                                          suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('salvage_value'))
-                                              ? const Tooltip(message: 'Admin Protected Core Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))
-                                              : null,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 12),
+                                      if (i + 2 < valFields.length) const SizedBox(height: 12),
                                     ],
                                   ],
                                 );
                               },
                             ),
-                          ],
-                          if (_formSchema != null) ...[
-                            DynamicFormRenderer(
-                              key: _dynamicFormKey,
-                              schema: _formSchema!,
-                              initialValues: Map<int, dynamic>.from(_initialDynamicValues),
-                              embedInCard: false,
-                              unsectionedTitle: null,
-                              isSystemAdmin: _isSystemAdmin,
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ),
+                          ),
+                        ),
 
-                  // ── Statutory & Compliance Document Requirements (Phase 1) ───
-                  _buildDocumentRequirementsSection(),
-
-                  // ── General Notes ──────────────────────────────────────────
-                  Card(
-                    margin: const EdgeInsets.only(bottom: 24),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text('Additional Notes & Remarks', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                          const SizedBox(height: 12),
-                          TextFormField(
-                            controller: _notesCtrl,
-                            maxLines: 3,
-                            decoration: const InputDecoration(
-                              hintText: 'Any special remarks or warranty conditions...',
-                              border: OutlineInputBorder(),
+                      // ── Section 3: Category Specifications ─────────────────
+                      if (_hasDynamicSpecFields && _formSchema != null)
+                        Card(
+                          margin: const EdgeInsets.only(bottom: 16),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          child: Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                _buildSectionTitleRow(
+                                  icon: Icons.tune,
+                                  color: Colors.teal.shade700,
+                                  title: '${_selectedType?['name'] ?? 'Category'} Specifications',
+                                  subtitle: 'Category-specific technical & operational details',
+                                ),
+                                const Divider(height: 20),
+                                DynamicFormRenderer(
+                                  key: _dynamicFormKey,
+                                  schema: _formSchema!,
+                                  initialValues: Map<int, dynamic>.from(_initialDynamicValues),
+                                  embedInCard: false,
+                                  unsectionedTitle: null,
+                                  isSystemAdmin: _isSystemAdmin,
+                                ),
+                              ],
                             ),
                           ),
-                        ],
-                      ),
-                    ),
-                  ),
+                        ),
 
-                  // ── Save Button ────────────────────────────────────────────
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                    onPressed: _isLoading ? null : _handleSave,
-                    icon: const Icon(Icons.save),
-                    label: Text(
-                      _isEdit ? 'SAVE ASSET CHANGES' : 'REGISTER PHYSICAL ASSET',
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                    ),
+                      // ── Section 4: Statutory & Compliance Documents ────────
+                      _buildDocumentRequirementsSection(),
+
+                      // ── Section 5: Additional Notes & Remarks ──────────────
+                      Card(
+                        margin: const EdgeInsets.only(bottom: 24),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _buildSectionTitleRow(
+                                icon: Icons.notes_outlined,
+                                color: Colors.blueGrey.shade700,
+                                title: 'Additional Notes & Remarks',
+                                subtitle: 'Optional observations, warranty terms, or installation notes',
+                              ),
+                              const SizedBox(height: 12),
+                              TextFormField(
+                                controller: _notesCtrl,
+                                maxLines: 3,
+                                decoration: const InputDecoration(
+                                  hintText: 'Enter any special remarks or warranty conditions...',
+                                  border: OutlineInputBorder(),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 32),
-                ],
+                ),
               ),
             ),
     );

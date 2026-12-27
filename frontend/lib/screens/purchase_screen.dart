@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../providers/company_provider.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
+import '../widgets/form_validation_helper.dart';
 import '../services/purchase_invoice_service.dart';
 import '../services/pdf_invoice_service.dart';
 import '../widgets/bulk_payment_dialog.dart';
@@ -2171,7 +2172,7 @@ class PurchaseAddEditDialog extends StatefulWidget {
 }
 
 class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
-  final _formKey = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
 
   late List<dynamic> _vendorsList;
   late final List<dynamic> _candidateMaterials;
@@ -2377,6 +2378,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
 
   @override
   void dispose() {
+    _coordinator.dispose();
     _manualGrandTotalCtrl.dispose();
     for (final it in _items) {
       it.dispose();
@@ -2556,8 +2558,8 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
 
   Future<void> _handleSave() async {
     if (_saving) return;
-    if (!(_formKey.currentState?.validate() ?? false)) {
-      setState(() => _errorMessage = 'Please complete all required fields.');
+    if (!await _coordinator.validateAndFocus()) {
+      setState(() => _errorMessage = null);
       return;
     }
 
@@ -2721,11 +2723,18 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
           width: double.maxFinite,
           child: SingleChildScrollView(
             child: Form(
-              key: _formKey,
+              key: _coordinator.formKey,
+              autovalidateMode: _coordinator.autovalidateMode,
+              onChanged: _coordinator.onFormChanged,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 8),
+                    child: AppRequiredLegend(),
+                  ),
+                  ValidationSummaryBanner(coordinator: _coordinator),
                   if (_errorMessage != null) ...[
                     Container(
                       width: double.infinity,
@@ -2748,10 +2757,10 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                         child: DropdownButtonFormField<int>(
                           value: _selectedVendorId,
                           isExpanded: true,
-                          decoration: const InputDecoration(
-                            labelText: 'Vendor *',
-                            isDense: true,
-                            border: OutlineInputBorder(),
+                          decoration: appInputDecoration(
+                            label: 'Vendor',
+                            required: true,
+                            hintText: 'Select vendor',
                           ),
                           items: _vendorsList
                               .map((v) => DropdownMenuItem<int>(
@@ -2763,7 +2772,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                                   ))
                               .toList(),
                           onChanged: _saving ? null : (v) => setState(() => _selectedVendorId = v),
-                          validator: (v) => v == null ? 'Please select a vendor' : null,
+                          validator: (v) => AppValidators.requiredDropdown(v, 'Vendor'),
                         ),
                       ),
                       const SizedBox(width: 6),
@@ -3032,13 +3041,24 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                                 enabled: !_saving,
                                 controller: it.priQtyCtrl,
                                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                decoration: InputDecoration(
-                                  labelText: 'Quantity ($pUnit)',
-                                  hintText: '0',
-                                  isDense: true,
-                                  border: const OutlineInputBorder(),
+                                decoration: appInputDecoration(
+                                  label: 'Quantity ($pUnit)',
+                                  required: true,
+                                  hintText: 'Enter quantity',
                                   contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                                 ),
+                                validator: (v) {
+                                  if (!it.autoConvert && hasSec) {
+                                    final sec = double.tryParse(it.secQtyCtrl.text.trim()) ?? 0.0;
+                                    if ((v == null || v.trim().isEmpty) && sec > 0) return null;
+                                  }
+                                  return AppValidators.numberField(
+                                    v,
+                                    'Quantity',
+                                    required: true,
+                                    allowZero: false,
+                                  );
+                                },
                                 onChanged: (v) => _syncPairedField(
                                   it,
                                   v,
@@ -3053,15 +3073,21 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                                 enabled: !_saving && hasSec,
                                 controller: it.secQtyCtrl,
                                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                decoration: InputDecoration(
-                                  labelText: hasSec ? 'Quantity ($sUnitDisplay)' : 'Quantity ($pUnit)',
-                                  hintText: hasSec ? '0' : 'N/A',
+                                decoration: appInputDecoration(
+                                  label: hasSec ? 'Quantity ($sUnitDisplay)' : 'Quantity ($pUnit)',
+                                  hintText: hasSec ? 'Enter qty' : 'N/A',
                                   filled: !hasSec,
                                   fillColor: !hasSec ? Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45) : null,
-                                  isDense: true,
-                                  border: const OutlineInputBorder(),
                                   contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                                 ),
+                                validator: hasSec
+                                    ? (v) => AppValidators.numberField(
+                                          v,
+                                          'Secondary Quantity',
+                                          required: false,
+                                          allowZero: true,
+                                        )
+                                    : null,
                                 onChanged: !hasSec
                                     ? null
                                     : (v) => _syncPairedField(
@@ -3365,6 +3391,7 @@ Future<Map<String, dynamic>?> showQuickVendorFormDialog(
     return null;
   }
 
+  final vendorCoordinator = FormValidationCoordinator();
   final result = await showDialog<Map<String, dynamic>?>(
     context: context,
     builder: (dialogCtx) => StatefulBuilder(
@@ -3373,34 +3400,73 @@ Future<Map<String, dynamic>?> showQuickVendorFormDialog(
         content: SizedBox(
           width: 460,
           child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  key: const Key('vendor_form_name_field'),
-                  controller: nameCtrl,
-                  decoration: const InputDecoration(labelText: 'Vendor Name *'),
-                ),
-                TextField(
-                  controller: contactCtrl,
-                  decoration: const InputDecoration(labelText: 'Contact Person'),
-                ),
-                TextField(
-                  controller: phoneCtrl,
-                  decoration: const InputDecoration(labelText: 'Phone'),
-                ),
-                TextField(
-                  controller: addressCtrl,
-                  decoration: const InputDecoration(labelText: 'Address'),
-                ),
-                TextField(
-                  controller: gstinCtrl,
-                  decoration: const InputDecoration(labelText: 'GSTIN'),
-                ),
-                TextField(
-                  controller: stateCtrl,
-                  decoration: const InputDecoration(labelText: 'State'),
-                ),
+            child: Form(
+              key: vendorCoordinator.formKey,
+              autovalidateMode: vendorCoordinator.autovalidateMode,
+              onChanged: vendorCoordinator.onFormChanged,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 8),
+                    child: AppRequiredLegend(),
+                  ),
+                  ValidationSummaryBanner(coordinator: vendorCoordinator),
+                  TextFormField(
+                    key: const Key('vendor_form_name_field'),
+                    controller: nameCtrl,
+                    decoration: appInputDecoration(
+                      label: 'Vendor Name',
+                      required: true,
+                      hintText: 'Enter vendor or business name',
+                    ),
+                    validator: (v) => AppValidators.requiredText(v, 'Vendor Name'),
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: contactCtrl,
+                    decoration: appInputDecoration(
+                      label: 'Contact Person',
+                      hintText: 'Enter contact person name',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: phoneCtrl,
+                    keyboardType: TextInputType.phone,
+                    decoration: appInputDecoration(
+                      label: 'Phone',
+                      hintText: 'Enter phone number',
+                    ),
+                    validator: (v) => AppValidators.phone(v, required: false),
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: addressCtrl,
+                    decoration: appInputDecoration(
+                      label: 'Address',
+                      hintText: 'Enter address',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: gstinCtrl,
+                    textCapitalization: TextCapitalization.characters,
+                    decoration: appInputDecoration(
+                      label: 'GSTIN',
+                      hintText: 'e.g. 33AAAAA0000A1Z5',
+                    ),
+                    validator: (v) => AppValidators.gstin(v, required: false),
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: stateCtrl,
+                    decoration: appInputDecoration(
+                      label: 'State',
+                      hintText: 'Enter state',
+                    ),
+                  ),
                 const SizedBox(height: 12),
                 ContextualLookupDropdown(
                   value: selectedGroup,
@@ -3541,6 +3607,7 @@ Future<Map<String, dynamic>?> showQuickVendorFormDialog(
                 }),
               ],
             ),
+            ),
           ),
         ),
         actions: [
@@ -3551,13 +3618,9 @@ Future<Map<String, dynamic>?> showQuickVendorFormDialog(
           ElevatedButton(
             key: const Key('vendor_form_save_btn'),
             onPressed: () async {
+              if (!await vendorCoordinator.validateAndFocus()) return;
+              if (!dialogCtx.mounted) return;
               final cleanName = nameCtrl.text.trim();
-              if (cleanName.isEmpty) {
-                ScaffoldMessenger.of(dialogCtx).showSnackBar(
-                  const SnackBar(content: Text('Vendor Name is required')),
-                );
-                return;
-              }
               final data = <String, dynamic>{
                 'name': cleanName,
                 'contact_person': contactCtrl.text.trim(),

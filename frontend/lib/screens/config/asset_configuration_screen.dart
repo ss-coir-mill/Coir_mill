@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../services/asset_config_service.dart';
 import '../../services/format_service.dart';
 import '../../widgets/styled_tab_bar.dart';
+import '../../widgets/form_validation_helper.dart';
 import 'asset_category_create_screen.dart';
 
 /// Unified Asset Configuration Screen
@@ -103,8 +104,8 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
     },
     {
       'field_code': 'purchase_cost',
-      'field_name': 'Purchase Cost',
-      'description': 'Original purchase invoice cost or capitalization amount',
+      'field_name': 'Asset Purchase Cost',
+      'description': 'Original acquisition price used for Asset Valuation & TCO (NOT maintenance expense)',
       'field_type': 'currency',
       'unit': '₹',
       'is_required': false,
@@ -1171,12 +1172,13 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
       return name.contains(q) || code.contains(q) || cat.contains(q);
     }).toList();
 
+    final isCompactBar = MediaQuery.of(context).size.width < 600;
     return DefaultTabController(
       length: 2,
       initialIndex: (widget.initialTabIndex >= 0 && widget.initialTabIndex < 2) ? widget.initialTabIndex : 0,
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('Asset Configuration'),
+          title: const Text('Asset Configuration', overflow: TextOverflow.ellipsis),
           bottom: const AppStyledTabBar(
             tabs: [
               Tab(icon: Icon(Icons.category_outlined), text: 'Asset Category Configuration'),
@@ -1199,20 +1201,32 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                 tooltip: 'Admin Core Field Defaults',
                 onPressed: _showAdminCoreFieldsDialog,
               ),
-            Padding(
-              padding: const EdgeInsets.only(right: 12),
-              child: FilledButton.icon(
-                style: FilledButton.styleFrom(backgroundColor: Colors.teal.shade700),
+            if (isCompactBar)
+              IconButton(
+                icon: const Icon(Icons.add_circle_outline),
+                tooltip: 'Create Category',
                 onPressed: () {
                   Navigator.push(
                     context,
                     MaterialPageRoute(builder: (_) => const AssetCategoryCreateScreen()),
                   ).then((_) => _loadCategories());
                 },
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('Create Category'),
+              )
+            else
+              Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(backgroundColor: Colors.teal.shade700),
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const AssetCategoryCreateScreen()),
+                    ).then((_) => _loadCategories());
+                  },
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('Create Category'),
+                ),
               ),
-            ),
           ],
         ),
         body: TabBarView(
@@ -1549,6 +1563,7 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
   }
 
   Future<void> _showAddFieldDialog() async {
+    final coordinator = FormValidationCoordinator();
     final labelCtrl = TextEditingController();
     final codeCtrl = TextEditingController();
     final descCtrl = TextEditingController();
@@ -1561,7 +1576,7 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
     bool isExpiryDate = false;
     bool isAdminProtected = false;
 
-    await showDialog(
+    await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setDialogState) {
@@ -1584,182 +1599,197 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
             content: SingleChildScrollView(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 480),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (_isAdmin) ...[
-                      const Text('Field Source *', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                      const SizedBox(height: 6),
-                      SegmentedButton<String>(
-                        segments: const [
-                          ButtonSegment<String>(
-                            value: 'SUGGESTION',
-                            label: Text('Suggestion Field'),
-                            icon: Icon(Icons.tune, size: 16),
-                          ),
-                          ButtonSegment<String>(
-                            value: 'CORE',
-                            label: Text('Core Field'),
-                            icon: Icon(Icons.view_headline, size: 16),
-                          ),
-                        ],
-                        selected: {fieldSource},
-                        onSelectionChanged: (Set<String> newSelection) {
-                          setDialogState(() {
-                            fieldSource = newSelection.first;
-                            if (fieldSource == 'CORE') {
-                              selectedCategory = 'Core Configuration Fields';
-                            } else {
-                              selectedCategory = 'Common Asset Fields';
-                            }
-                          });
+                child: Form(
+                  key: coordinator.formKey,
+                  autovalidateMode: coordinator.autovalidateMode,
+                  onChanged: coordinator.onFormChanged,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const AppRequiredLegend(),
+                      const SizedBox(height: 8),
+                      ValidationSummaryBanner(coordinator: coordinator),
+                      if (_isAdmin) ...[
+                        const AppRequiredLabel('Field Source', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                        const SizedBox(height: 6),
+                        SegmentedButton<String>(
+                          segments: const [
+                            ButtonSegment<String>(
+                              value: 'SUGGESTION',
+                              label: Text('Suggestion Field'),
+                              icon: Icon(Icons.tune, size: 16),
+                            ),
+                            ButtonSegment<String>(
+                              value: 'CORE',
+                              label: Text('Core Field'),
+                              icon: Icon(Icons.view_headline, size: 16),
+                            ),
+                          ],
+                          selected: {fieldSource},
+                          onSelectionChanged: (Set<String> newSelection) {
+                            setDialogState(() {
+                              fieldSource = newSelection.first;
+                              if (fieldSource == 'CORE') {
+                                selectedCategory = 'Core Configuration Fields';
+                              } else {
+                                selectedCategory = 'Common Asset Fields';
+                              }
+                            });
+                            coordinator.onFormChanged();
+                          },
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      TextFormField(
+                        controller: labelCtrl,
+                        decoration: appInputDecoration(
+                          label: 'Display Label',
+                          required: true,
+                          hintText: 'e.g. Engine Oil Grade / Chassis VIN',
+                        ),
+                        validator: (v) => AppValidators.requiredText(v, 'Display Label'),
+                        onChanged: (val) {
+                          if (codeCtrl.text.isEmpty || codeCtrl.text == val.toLowerCase().replaceAll(RegExp(r'[^a-z0-9_]'), '_')) {
+                            final autoCode = val.trim().toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '_').replaceAll(RegExp(r'^_+|_+$'), '');
+                            codeCtrl.text = autoCode;
+                            setDialogState(() {});
+                          }
                         },
                       ),
                       const SizedBox(height: 12),
-                    ],
-                    TextField(
-                      controller: labelCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Display Label *',
-                        hintText: 'e.g. Engine Oil Grade / Chassis VIN',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                      onChanged: (val) {
-                        if (codeCtrl.text.isEmpty || codeCtrl.text == val.toLowerCase().replaceAll(RegExp(r'[^a-z0-9_]'), '_')) {
-                          final autoCode = val.trim().toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '_').replaceAll(RegExp(r'^_+|_+$'), '');
-                          codeCtrl.text = autoCode;
-                          setDialogState(() {});
-                        }
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: codeCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Field Key / Code *',
-                        hintText: 'e.g. engine_oil_grade',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    if (!isCore) ...[
-                      DropdownButtonFormField<String>(
-                        isExpanded: true,
-                        value: selectedCategory,
-                        decoration: const InputDecoration(
-                          labelText: 'Industry Group / Category *',
-                          border: OutlineInputBorder(),
-                          isDense: true,
+                      TextFormField(
+                        controller: codeCtrl,
+                        decoration: appInputDecoration(
+                          label: 'Field Key / Code',
+                          required: true,
+                          hintText: 'e.g. engine_oil_grade',
                         ),
-                        items: _industryGroups
-                            .where((g) => g != 'All')
-                            .map((g) => DropdownMenuItem(value: g, child: Text(g, style: const TextStyle(fontSize: 13))))
-                            .toList(),
-                        onChanged: (val) => setDialogState(() => selectedCategory = val ?? selectedCategory),
+                        validator: (v) => AppValidators.requiredText(v, 'Field Key / Code'),
                       ),
                       const SizedBox(height: 12),
-                    ],
-                    Row(
-                      children: [
-                        Expanded(
-                          child: DropdownButtonFormField<String>(
-                            isExpanded: true,
-                            value: selectedType,
-                            decoration: const InputDecoration(
-                              labelText: 'Data Type *',
-                              border: OutlineInputBorder(),
-                              isDense: true,
-                            ),
-                            items: [
-                              const DropdownMenuItem(value: 'text', child: Text('Text')),
-                              const DropdownMenuItem(value: 'number', child: Text('Number')),
-                              const DropdownMenuItem(value: 'decimal', child: Text('Decimal')),
-                              DropdownMenuItem(value: 'currency', child: Text('Currency (${FormatService.currencySymbol})')),
-                              const DropdownMenuItem(value: 'date', child: Text('Date')),
-                              const DropdownMenuItem(value: 'dropdown', child: Text('Dropdown')),
-                              const DropdownMenuItem(value: 'multi_select', child: Text('Multi-select')),
-                              const DropdownMenuItem(value: 'boolean', child: Text('Boolean (Yes/No)')),
-                              const DropdownMenuItem(value: 'textarea', child: Text('Textarea / Long text')),
-                              const DropdownMenuItem(value: 'gps', child: Text('GPS Coordinates')),
-                            ],
-                            onChanged: (val) => setDialogState(() {
-                              selectedType = val ?? 'text';
-                              if (selectedType != 'date') {
-                                isExpiryDate = false;
-                              }
-                            }),
+                      if (!isCore) ...[
+                        DropdownButtonFormField<String>(
+                          isExpanded: true,
+                          value: selectedCategory,
+                          decoration: appInputDecoration(
+                            label: 'Industry Group / Category',
+                            required: true,
                           ),
+                          items: _industryGroups
+                              .where((g) => g != 'All')
+                              .map((g) => DropdownMenuItem(value: g, child: Text(g, style: const TextStyle(fontSize: 13))))
+                              .toList(),
+                          validator: (v) => AppValidators.requiredDropdown(v, 'Industry Group / Category'),
+                          onChanged: (val) {
+                            setDialogState(() => selectedCategory = val ?? selectedCategory);
+                            coordinator.onFormChanged();
+                          },
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: TextField(
-                            controller: unitCtrl,
-                            decoration: InputDecoration(
-                              labelText: 'Unit (optional)',
-                              hintText: 'e.g. kg, HP, Ltr, ${FormatService.currencySymbol}',
-                              border: const OutlineInputBorder(),
-                              isDense: true,
+                        const SizedBox(height: 12),
+                      ],
+                      Row(
+                        children: [
+                          Expanded(
+                            child: DropdownButtonFormField<String>(
+                              isExpanded: true,
+                              value: selectedType,
+                              decoration: appInputDecoration(
+                                label: 'Data Type',
+                                required: true,
+                              ),
+                              items: [
+                                const DropdownMenuItem(value: 'text', child: Text('Text')),
+                                const DropdownMenuItem(value: 'number', child: Text('Number')),
+                                const DropdownMenuItem(value: 'decimal', child: Text('Decimal')),
+                                DropdownMenuItem(value: 'currency', child: Text('Currency (${FormatService.currencySymbol})')),
+                                const DropdownMenuItem(value: 'date', child: Text('Date')),
+                                const DropdownMenuItem(value: 'dropdown', child: Text('Dropdown')),
+                                const DropdownMenuItem(value: 'multi_select', child: Text('Multi-select')),
+                                const DropdownMenuItem(value: 'boolean', child: Text('Boolean (Yes/No)')),
+                                const DropdownMenuItem(value: 'textarea', child: Text('Textarea / Long text')),
+                                const DropdownMenuItem(value: 'gps', child: Text('GPS Coordinates')),
+                              ],
+                              validator: (v) => AppValidators.requiredDropdown(v, 'Data Type'),
+                              onChanged: (val) {
+                                setDialogState(() {
+                                  selectedType = val ?? 'text';
+                                  if (selectedType != 'date') {
+                                    isExpiryDate = false;
+                                  }
+                                });
+                                coordinator.onFormChanged();
+                              },
                             ),
                           ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: TextFormField(
+                              controller: unitCtrl,
+                              decoration: appInputDecoration(
+                                label: 'Unit (optional)',
+                                hintText: 'e.g. kg, HP, Ltr, ${FormatService.currencySymbol}',
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (isDropdown) ...[
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          controller: optionsCtrl,
+                          decoration: appInputDecoration(
+                            label: 'Dropdown Options (comma separated)',
+                            required: true,
+                            hintText: 'e.g. Grade A, Grade B, Grade C',
+                          ),
+                          validator: (v) {
+                            final opts = (v ?? '').split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
+                            if (opts.isEmpty) return 'Enter at least one dropdown option';
+                            return null;
+                          },
                         ),
                       ],
-                    ),
-                    if (isDropdown) ...[
                       const SizedBox(height: 12),
-                      TextField(
-                        controller: optionsCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Dropdown Options (comma separated) *',
-                          hintText: 'e.g. Grade A, Grade B, Grade C',
-                          border: OutlineInputBorder(),
-                          isDense: true,
+                      TextFormField(
+                        controller: descCtrl,
+                        decoration: appInputDecoration(
+                          label: 'Description / Help Text',
+                          hintText: 'Brief instructions or purpose for this field',
                         ),
+                        maxLines: 2,
                       ),
+                      const SizedBox(height: 8),
+                      if (selectedType == 'date')
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Indicates Expiry Date', style: TextStyle(fontSize: 13)),
+                          subtitle: const Text('Mark this date field to track expiry or renewal deadlines', style: TextStyle(fontSize: 11)),
+                          value: isExpiryDate,
+                          onChanged: (v) => setDialogState(() => isExpiryDate = v),
+                        ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Required by Default', style: TextStyle(fontSize: 13)),
+                        value: isRequired,
+                        onChanged: (v) => setDialogState(() => isRequired = v),
+                      ),
+                      if (_isAdmin)
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Row(
+                            children: [
+                              Icon(Icons.shield, size: 16, color: Colors.amber.shade900),
+                              const SizedBox(width: 6),
+                              const Text('Admin Protected', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                            ],
+                          ),
+                          subtitle: const Text('Permanently mandatory across all asset categories', style: TextStyle(fontSize: 11)),
+                          value: isAdminProtected,
+                          onChanged: (v) => setDialogState(() => isAdminProtected = v),
+                        ),
                     ],
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: descCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Description / Help Text',
-                        hintText: 'Brief instructions or purpose for this field',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                      maxLines: 2,
-                    ),
-                    const SizedBox(height: 8),
-                    if (selectedType == 'date')
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('Indicates Expiry Date', style: TextStyle(fontSize: 13)),
-                        subtitle: const Text('Mark this date field to track expiry or renewal deadlines', style: TextStyle(fontSize: 11)),
-                        value: isExpiryDate,
-                        onChanged: (v) => setDialogState(() => isExpiryDate = v),
-                      ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Required by Default', style: TextStyle(fontSize: 13)),
-                      value: isRequired,
-                      onChanged: (v) => setDialogState(() => isRequired = v),
-                    ),
-                    if (_isAdmin)
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Row(
-                          children: [
-                            Icon(Icons.shield, size: 16, color: Colors.amber.shade900),
-                            const SizedBox(width: 6),
-                            const Text('Admin Protected', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-                          ],
-                        ),
-                        subtitle: const Text('Permanently mandatory across all asset categories', style: TextStyle(fontSize: 11)),
-                        value: isAdminProtected,
-                        onChanged: (v) => setDialogState(() => isAdminProtected = v),
-                      ),
-                  ],
+                  ),
                 ),
               ),
             ),
@@ -1768,13 +1798,28 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
               FilledButton(
                 style: FilledButton.styleFrom(backgroundColor: Colors.teal.shade800),
                 onPressed: () async {
+                  if (!await coordinator.validateAndFocus()) {
+                    setDialogState(() {});
+                    return;
+                  }
                   final messenger = ScaffoldMessenger.of(context);
                   final nav = Navigator.of(ctx);
                   final label = labelCtrl.text.trim();
                   final code = codeCtrl.text.trim().toLowerCase();
-                  if (label.isEmpty || code.isEmpty) {
+
+                  final existingPool = [..._allLookupFields, ..._coreFields, ..._libraryCatalogFields];
+                  final dupExists = existingPool.any((existing) {
+                    final eCode = (existing['field_code'] ?? '').toString().trim().toLowerCase();
+                    final eLabel = (existing['display_label'] ?? existing['field_name'] ?? '').toString().trim().toLowerCase();
+                    final eName = (existing['field_name'] ?? '').toString().trim().toLowerCase();
+                    return eCode == code || eLabel == label.toLowerCase() || eName == label.toLowerCase();
+                  });
+                  if (dupExists) {
                     messenger.showSnackBar(
-                      const SnackBar(content: Text('Please fill in label and code.'), backgroundColor: Colors.red),
+                      SnackBar(
+                        content: Text('Duplicate field: "$label" ($code) already exists in Field Lookup.'),
+                        backgroundColor: Colors.red.shade700,
+                      ),
                     );
                     return;
                   }
@@ -1830,10 +1875,18 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
           );
         },
       ),
-    );
+    ).whenComplete(() {
+      coordinator.dispose();
+      labelCtrl.dispose();
+      codeCtrl.dispose();
+      descCtrl.dispose();
+      unitCtrl.dispose();
+      optionsCtrl.dispose();
+    });
   }
 
   Future<void> _showEditFieldDialog(Map<String, dynamic> field) async {
+    final coordinator = FormValidationCoordinator();
     final fieldId = int.tryParse(field['id']?.toString() ?? '') ?? 0;
     final isCore = field['source'] == 'core' || field['category'] == 'Core Configuration Fields';
     final code = (field['field_code'] as String? ?? '').toLowerCase();
@@ -1883,128 +1936,144 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
             content: SingleChildScrollView(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 480),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (isCore)
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        margin: const EdgeInsets.only(bottom: 12),
-                        decoration: BoxDecoration(
-                          color: Colors.indigo.shade50,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: Colors.indigo.shade200),
+                child: Form(
+                  key: coordinator.formKey,
+                  autovalidateMode: coordinator.autovalidateMode,
+                  onChanged: coordinator.onFormChanged,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const AppRequiredLegend(),
+                      const SizedBox(height: 8),
+                      ValidationSummaryBanner(coordinator: coordinator),
+                      if (isCore)
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          margin: const EdgeInsets.only(bottom: 12),
+                          decoration: BoxDecoration(
+                            color: Colors.indigo.shade50,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: Colors.indigo.shade200),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.info_outline, size: 18, color: Colors.indigo.shade800),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'Core Configuration Field: Key ($code) and Data Type ($selectedType) are fixed.',
+                                  style: TextStyle(fontSize: 11, color: Colors.indigo.shade900),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                        child: Row(
+                      TextFormField(
+                        controller: labelCtrl,
+                        decoration: appInputDecoration(
+                          label: 'Display Label',
+                          required: true,
+                          hintText: 'Enter field display label',
+                        ),
+                        validator: (v) => AppValidators.requiredText(v, 'Display Label'),
+                      ),
+                      const SizedBox(height: 12),
+                      if (isCore) ...[
+                        TextFormField(
+                          controller: unitCtrl,
+                          decoration: appInputDecoration(
+                            label: 'Unit (e.g. ${FormatService.currencySymbol}, kg, HP)',
+                            hintText: 'Optional unit',
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                      ] else ...[
+                        DropdownButtonFormField<String>(
+                          isExpanded: true,
+                          value: selectedCategory,
+                          decoration: appInputDecoration(
+                            label: 'Industry Group / Category',
+                            required: true,
+                          ),
+                          items: _industryGroups
+                              .where((g) => g != 'All')
+                              .map((g) => DropdownMenuItem(value: g, child: Text(g, style: const TextStyle(fontSize: 13))))
+                              .toList(),
+                          validator: (v) => AppValidators.requiredDropdown(v, 'Industry Group / Category'),
+                          onChanged: (val) {
+                            setDialogState(() => selectedCategory = val ?? selectedCategory);
+                            coordinator.onFormChanged();
+                          },
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
                           children: [
-                            Icon(Icons.info_outline, size: 18, color: Colors.indigo.shade800),
-                            const SizedBox(width: 8),
                             Expanded(
-                              child: Text(
-                                'Core Configuration Field: Key ($code) and Data Type ($selectedType) are fixed.',
-                                style: TextStyle(fontSize: 11, color: Colors.indigo.shade900),
+                              child: DropdownButtonFormField<String>(
+                                isExpanded: true,
+                                value: selectedType,
+                                decoration: appInputDecoration(
+                                  label: 'Data Type',
+                                  required: true,
+                                ),
+                                items: [
+                                  const DropdownMenuItem(value: 'text', child: Text('Text')),
+                                  const DropdownMenuItem(value: 'number', child: Text('Number')),
+                                  const DropdownMenuItem(value: 'decimal', child: Text('Decimal')),
+                                  DropdownMenuItem(value: 'currency', child: Text('Currency (${FormatService.currencySymbol})')),
+                                  const DropdownMenuItem(value: 'date', child: Text('Date')),
+                                  const DropdownMenuItem(value: 'dropdown', child: Text('Dropdown')),
+                                  const DropdownMenuItem(value: 'multi_select', child: Text('Multi-select')),
+                                  const DropdownMenuItem(value: 'boolean', child: Text('Boolean (Yes/No)')),
+                                  const DropdownMenuItem(value: 'textarea', child: Text('Textarea')),
+                                  const DropdownMenuItem(value: 'gps', child: Text('GPS Coordinates')),
+                                ],
+                                validator: (v) => AppValidators.requiredDropdown(v, 'Data Type'),
+                                onChanged: (val) {
+                                  setDialogState(() => selectedType = val ?? selectedType);
+                                  coordinator.onFormChanged();
+                                },
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: TextFormField(
+                                controller: unitCtrl,
+                                decoration: appInputDecoration(
+                                  label: 'Unit',
+                                  hintText: 'Optional unit',
+                                ),
                               ),
                             ),
                           ],
                         ),
-                      ),
-                    TextField(
-                      controller: labelCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Display Label *',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    if (isCore) ...[
-                      TextField(
-                        controller: unitCtrl,
-                        decoration: InputDecoration(
-                          labelText: 'Unit (e.g. ${FormatService.currencySymbol}, kg, HP)',
-                          border: const OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                    ] else ...[
-                      DropdownButtonFormField<String>(
-                        isExpanded: true,
-                        value: selectedCategory,
-                        decoration: const InputDecoration(
-                          labelText: 'Industry Group / Category *',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                        items: _industryGroups
-                            .where((g) => g != 'All')
-                            .map((g) => DropdownMenuItem(value: g, child: Text(g, style: const TextStyle(fontSize: 13))))
-                            .toList(),
-                        onChanged: (val) => setDialogState(() => selectedCategory = val ?? selectedCategory),
-                      ),
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: DropdownButtonFormField<String>(
-                              isExpanded: true,
-                              value: selectedType,
-                              decoration: const InputDecoration(
-                                labelText: 'Data Type *',
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                              ),
-                              items: [
-                                const DropdownMenuItem(value: 'text', child: Text('Text')),
-                                const DropdownMenuItem(value: 'number', child: Text('Number')),
-                                const DropdownMenuItem(value: 'decimal', child: Text('Decimal')),
-                                DropdownMenuItem(value: 'currency', child: Text('Currency (${FormatService.currencySymbol})')),
-                                const DropdownMenuItem(value: 'date', child: Text('Date')),
-                                const DropdownMenuItem(value: 'dropdown', child: Text('Dropdown')),
-                                const DropdownMenuItem(value: 'multi_select', child: Text('Multi-select')),
-                                const DropdownMenuItem(value: 'boolean', child: Text('Boolean (Yes/No)')),
-                                const DropdownMenuItem(value: 'textarea', child: Text('Textarea')),
-                                const DropdownMenuItem(value: 'gps', child: Text('GPS Coordinates')),
-                              ],
-                              onChanged: (val) => setDialogState(() => selectedType = val ?? selectedType),
+                        if (isDropdown) ...[
+                          const SizedBox(height: 12),
+                          TextFormField(
+                            controller: optionsCtrl,
+                            decoration: appInputDecoration(
+                              label: 'Dropdown Options (comma separated)',
+                              required: true,
+                              hintText: 'e.g. Grade A, Grade B',
                             ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: TextField(
-                              controller: unitCtrl,
-                              decoration: const InputDecoration(
-                                labelText: 'Unit',
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                              ),
-                            ),
+                            validator: (v) {
+                              final opts = (v ?? '').split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
+                              if (opts.isEmpty) return 'Enter at least one dropdown option';
+                              return null;
+                            },
                           ),
                         ],
-                      ),
-                      if (isDropdown) ...[
                         const SizedBox(height: 12),
-                        TextField(
-                          controller: optionsCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'Dropdown Options (comma separated)',
-                            border: OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                        ),
                       ],
-                      const SizedBox(height: 12),
-                    ],
-                    TextField(
-                      controller: descCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Description / Help Text',
-                        border: OutlineInputBorder(),
-                        isDense: true,
+                      TextFormField(
+                        controller: descCtrl,
+                        decoration: appInputDecoration(
+                          label: 'Description / Help Text',
+                          hintText: 'Optional help text',
+                        ),
+                        maxLines: 2,
                       ),
-                      maxLines: 2,
-                    ),
                     const SizedBox(height: 8),
                     if (!isCore)
                       SwitchListTile(
@@ -2045,21 +2114,20 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                   ],
                 ),
               ),
+              ),
             ),
             actions: [
               TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
               FilledButton(
                 style: FilledButton.styleFrom(backgroundColor: Colors.teal.shade800),
                 onPressed: () async {
+                  if (!await coordinator.validateAndFocus()) {
+                    setDialogState(() {});
+                    return;
+                  }
                   final messenger = ScaffoldMessenger.of(context);
                   final nav = Navigator.of(ctx);
                   final label = labelCtrl.text.trim();
-                  if (label.isEmpty) {
-                    messenger.showSnackBar(
-                      const SnackBar(content: Text('Display label cannot be empty.'), backgroundColor: Colors.red),
-                    );
-                    return;
-                  }
 
                   List<String>? optList;
                   if (isDropdown && optionsCtrl.text.trim().isNotEmpty) {
@@ -2122,7 +2190,13 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
           );
         },
       ),
-    );
+    ).whenComplete(() {
+      coordinator.dispose();
+      labelCtrl.dispose();
+      descCtrl.dispose();
+      unitCtrl.dispose();
+      optionsCtrl.dispose();
+    });
   }
 
   Future<void> _toggleFieldActive(Map<String, dynamic> field) async {
@@ -2263,41 +2337,62 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
               borderRadius: BorderRadius.circular(10),
               border: Border.all(color: Colors.amber.shade300),
             ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(Icons.tune, size: 24, color: Colors.amber.shade900),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Central Field Lookup (Master Catalog)',
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.brown.shade900),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        _isAdmin
-                            ? 'Central repository of Core Configuration Fields and Reusable Suggestion Fields. System Administrators can add suggestion fields, edit field specifications, and designate Admin Protection across all asset categories.'
-                            : 'Central repository of Core Configuration Fields and Reusable Suggestion Fields available across all asset categories.',
-                        style: TextStyle(fontSize: 12, color: Colors.brown.shade800, height: 1.3),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                FilledButton.icon(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final addBtn = FilledButton.icon(
                   icon: const Icon(Icons.add, size: 16),
                   label: const Text('Add Field', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                   style: FilledButton.styleFrom(
                     backgroundColor: Colors.teal.shade800,
                     foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                   ),
                   onPressed: _showAddFieldDialog,
-                ),
-              ],
+                );
+                final infoCol = Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.tune, size: 24, color: Colors.amber.shade900),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Field Lookup Catalog',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.brown.shade900),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            _isAdmin
+                                ? 'Reusable asset fields shared across categories. Add new fields or edit labels, field types, and required settings. Purchase & valuation fields apply only to Asset Valuation/TCO (separate from maintenance expenses).'
+                                : 'Reusable asset fields shared across categories. Purchase & valuation fields apply only to Asset Valuation/TCO (separate from maintenance expenses).',
+                            style: TextStyle(fontSize: 12, color: Colors.brown.shade800, height: 1.3),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                );
+                if (constraints.maxWidth < 540) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      infoCol,
+                      const SizedBox(height: 10),
+                      Align(alignment: Alignment.centerRight, child: addBtn),
+                    ],
+                  );
+                }
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: infoCol),
+                    const SizedBox(width: 12),
+                    addBtn,
+                  ],
+                );
+              },
             ),
           ),
           const SizedBox(height: 14),
@@ -2447,6 +2542,38 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
               final isActive = cf['is_active'] != false;
               final isExpiryDate = type == 'date' && _isFieldExpiryDate(cf);
               final isCore = source == 'core' || category == 'Core Configuration Fields';
+              final isValuationField = code == 'purchase_cost' || code == 'common_landed_cost' || code == 'salvage_value' || code == 'purchase_date';
+
+              String friendlyTypeLabel(String raw) {
+                switch (raw.toLowerCase()) {
+                  case 'short_text':
+                  case 'text':
+                    return 'Text';
+                  case 'long_text':
+                  case 'textarea':
+                    return 'Long Text';
+                  case 'integer':
+                  case 'number':
+                    return 'Number';
+                  case 'decimal':
+                    return 'Decimal';
+                  case 'currency':
+                    return 'Currency';
+                  case 'date':
+                    return 'Date';
+                  case 'dropdown':
+                    return 'Dropdown';
+                  case 'multi_select':
+                    return 'Multi-Select';
+                  case 'boolean':
+                  case 'yes_no':
+                    return 'Yes / No';
+                  case 'employee_lookup':
+                    return 'Employee Picker';
+                  default:
+                    return raw;
+                }
+              }
 
               String rawOptions = '';
               if (cf['options_json'] != null) {
@@ -2457,6 +2584,48 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                   }
                 } catch (_) {}
               }
+
+              final actionControls = <Widget>[
+                IconButton(
+                  icon: const Icon(Icons.edit_outlined, size: 18),
+                  tooltip: 'Edit Field Properties',
+                  onPressed: () => _showEditFieldDialog(cf),
+                ),
+                if (!isCore && !isProtected)
+                  IconButton(
+                    icon: Icon(
+                      isActive ? Icons.toggle_on : Icons.toggle_off,
+                      color: isActive ? Colors.teal : Colors.grey,
+                      size: 26,
+                    ),
+                    tooltip: isActive ? 'Deactivate field' : 'Activate field',
+                    onPressed: () => _toggleFieldActive(cf),
+                  ),
+                if (_isAdmin)
+                  if (isProtected)
+                    OutlinedButton.icon(
+                      icon: Icon(Icons.lock_open, size: 15, color: Colors.orange.shade900),
+                      label: const Text('Remove Protection', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.orange.shade900,
+                        side: BorderSide(color: Colors.orange.shade400, width: 1.5),
+                        backgroundColor: Colors.orange.shade50,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      ),
+                      onPressed: () => _confirmAndToggleCoreFieldProtection(code, name, true),
+                    )
+                  else
+                    FilledButton.icon(
+                      icon: const Icon(Icons.lock, size: 15),
+                      label: const Text('Make Protected', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.teal.shade700,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      ),
+                      onPressed: () => _confirmAndToggleCoreFieldProtection(code, name, false),
+                    ),
+              ];
 
               return Card(
                 margin: const EdgeInsets.only(bottom: 8),
@@ -2475,203 +2644,204 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                 ),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      CircleAvatar(
-                        radius: 20,
-                        backgroundColor: !isActive
-                            ? Colors.grey.shade300
-                            : (isProtected && _isAdmin
-                                ? Colors.amber.shade100
-                                : (source == 'core' ? Colors.indigo.shade50 : Colors.teal.shade50)),
-                        child: Icon(
-                          isProtected && _isAdmin
-                              ? Icons.lock
-                              : (source == 'core' ? Icons.view_headline : Icons.tune),
-                          size: 20,
-                          color: !isActive
-                              ? Colors.grey.shade600
-                              : (isProtected && _isAdmin
-                                  ? Colors.amber.shade900
-                                  : (source == 'core' ? Colors.indigo.shade800 : Colors.teal.shade800)),
-                        ),
-                      ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Wrap(
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              spacing: 6,
-                              runSpacing: 4,
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final isNarrowCard = constraints.maxWidth < 600;
+                      final detailsBlock = Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          CircleAvatar(
+                            radius: 20,
+                            backgroundColor: !isActive
+                                ? Colors.grey.shade300
+                                : (isProtected && _isAdmin
+                                    ? Colors.amber.shade100
+                                    : (source == 'core' ? Colors.indigo.shade50 : Colors.teal.shade50)),
+                            child: Icon(
+                              isProtected && _isAdmin
+                                  ? Icons.lock
+                                  : (source == 'core' ? Icons.view_headline : Icons.tune),
+                              size: 20,
+                              color: !isActive
+                                  ? Colors.grey.shade600
+                                  : (isProtected && _isAdmin
+                                      ? Colors.amber.shade900
+                                      : (source == 'core' ? Colors.indigo.shade800 : Colors.teal.shade800)),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
+                                Wrap(
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  children: [
+                                    Text(
+                                      name,
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 14,
+                                        color: !isActive ? Colors.grey.shade600 : null,
+                                        decoration: !isActive ? TextDecoration.lineThrough : null,
+                                      ),
+                                    ),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: source == 'core'
+                                            ? Colors.indigo.shade50
+                                            : (source == 'custom' ? Colors.purple.shade50 : Colors.teal.shade50),
+                                        borderRadius: BorderRadius.circular(4),
+                                        border: Border.all(
+                                          color: source == 'core'
+                                              ? Colors.indigo.shade200
+                                              : (source == 'custom' ? Colors.purple.shade200 : Colors.teal.shade200),
+                                        ),
+                                      ),
+                                      child: Text(
+                                        source == 'core' ? 'Standard Asset' : (source == 'custom' ? 'Custom' : 'Reusable'),
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.bold,
+                                          color: source == 'core'
+                                              ? Colors.indigo.shade800
+                                              : (source == 'custom' ? Colors.purple.shade800 : Colors.teal.shade800),
+                                        ),
+                                      ),
+                                    ),
+                                    if (isValuationField)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: Colors.indigo.shade50,
+                                          borderRadius: BorderRadius.circular(4),
+                                          border: Border.all(color: Colors.indigo.shade300),
+                                        ),
+                                        child: Text(
+                                          'Asset Purchase & Valuation',
+                                          style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.indigo.shade900),
+                                        ),
+                                      ),
+                                    if (category.isNotEmpty && source != 'core')
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: Colors.blueGrey.shade50,
+                                          borderRadius: BorderRadius.circular(4),
+                                          border: Border.all(color: Colors.blueGrey.shade200),
+                                        ),
+                                        child: Text(
+                                          category,
+                                          style: TextStyle(fontSize: 10, color: Colors.blueGrey.shade800),
+                                        ),
+                                      ),
+                                    if (isExpiryDate)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: Colors.deepOrange.shade50,
+                                          borderRadius: BorderRadius.circular(4),
+                                          border: Border.all(color: Colors.deepOrange.shade300),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(Icons.event_available, size: 10, color: Colors.deepOrange.shade800),
+                                            const SizedBox(width: 3),
+                                            Text(
+                                              'Expiry Date',
+                                              style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.deepOrange.shade800),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    if (!isActive)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: Colors.red.shade50,
+                                          borderRadius: BorderRadius.circular(4),
+                                          border: Border.all(color: Colors.red.shade200),
+                                        ),
+                                        child: Text(
+                                          'Inactive',
+                                          style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.red.shade800),
+                                        ),
+                                      ),
+                                    if (isProtected && _isAdmin)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: Colors.amber.shade100,
+                                          borderRadius: BorderRadius.circular(4),
+                                          border: Border.all(color: Colors.amber.shade400),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(Icons.lock, size: 10, color: Colors.amber.shade900),
+                                            const SizedBox(width: 3),
+                                            Text(
+                                              'Admin Protected',
+                                              style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.amber.shade900),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
                                 Text(
-                                  name,
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 14,
-                                    color: !isActive ? Colors.grey.shade600 : null,
-                                    decoration: !isActive ? TextDecoration.lineThrough : null,
-                                  ),
+                                  'Type: ${friendlyTypeLabel(type.toString())}$unit • ID: $code',
+                                  style: TextStyle(fontSize: 12, color: Colors.grey.shade800, fontWeight: FontWeight.w500),
                                 ),
-                                // Source Badge
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                                  decoration: BoxDecoration(
-                                    color: source == 'core'
-                                        ? Colors.indigo.shade50
-                                        : (source == 'custom' ? Colors.purple.shade50 : Colors.teal.shade50),
-                                    borderRadius: BorderRadius.circular(4),
-                                    border: Border.all(
-                                      color: source == 'core'
-                                          ? Colors.indigo.shade200
-                                          : (source == 'custom' ? Colors.purple.shade200 : Colors.teal.shade200),
-                                    ),
-                                  ),
-                                  child: Text(
-                                    source == 'core' ? 'Core' : (source == 'custom' ? 'Custom' : 'Suggestion'),
-                                    style: TextStyle(
-                                      fontSize: 9,
-                                      fontWeight: FontWeight.bold,
-                                      color: source == 'core'
-                                          ? Colors.indigo.shade800
-                                          : (source == 'custom' ? Colors.purple.shade800 : Colors.teal.shade800),
-                                    ),
-                                  ),
-                                ),
-                                if (category.isNotEmpty && source != 'core')
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                                    decoration: BoxDecoration(
-                                      color: Colors.blueGrey.shade50,
-                                      borderRadius: BorderRadius.circular(4),
-                                      border: Border.all(color: Colors.blueGrey.shade200),
-                                    ),
-                                    child: Text(
-                                      category,
-                                      style: TextStyle(fontSize: 9, color: Colors.blueGrey.shade800),
-                                    ),
-                                  ),
-                                if (isExpiryDate)
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                    decoration: BoxDecoration(
-                                      color: Colors.deepOrange.shade50,
-                                      borderRadius: BorderRadius.circular(4),
-                                      border: Border.all(color: Colors.deepOrange.shade300),
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(Icons.event_available, size: 10, color: Colors.deepOrange.shade800),
-                                        const SizedBox(width: 3),
-                                        Text(
-                                          'Expiry Date',
-                                          style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Colors.deepOrange.shade800),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                if (!isActive)
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                                    decoration: BoxDecoration(
-                                      color: Colors.red.shade50,
-                                      borderRadius: BorderRadius.circular(4),
-                                      border: Border.all(color: Colors.red.shade200),
-                                    ),
-                                    child: Text(
-                                      'Inactive',
-                                      style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Colors.red.shade800),
-                                    ),
-                                  ),
-                                if (isProtected && _isAdmin)
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                    decoration: BoxDecoration(
-                                      color: Colors.amber.shade100,
-                                      borderRadius: BorderRadius.circular(4),
-                                      border: Border.all(color: Colors.amber.shade400),
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(Icons.lock, size: 10, color: Colors.amber.shade900),
-                                        const SizedBox(width: 3),
-                                        Text(
-                                          'Admin Protected',
-                                          style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.amber.shade900),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
+                                if (rawOptions.isNotEmpty) ...[
+                                  const SizedBox(height: 2),
+                                  Text('Options: $rawOptions', style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
+                                ],
+                                if (desc.isNotEmpty) ...[
+                                  const SizedBox(height: 2),
+                                  Text(desc, style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+                                ],
                               ],
                             ),
-                            const SizedBox(height: 4),
-                            Text(
-                              'Key: $code • Type: $type$unit',
-                              style: TextStyle(fontSize: 12, color: Colors.grey.shade800, fontWeight: FontWeight.w500),
+                          ),
+                        ],
+                      );
+
+                      if (isNarrowCard) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            detailsBlock,
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              alignment: WrapAlignment.end,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: actionControls,
                             ),
-                            if (rawOptions.isNotEmpty) ...[
-                              const SizedBox(height: 2),
-                              Text('Options: $rawOptions', style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
-                            ],
-                            if (desc.isNotEmpty) ...[
-                              const SizedBox(height: 2),
-                              Text(desc, style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
-                            ],
                           ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
+                        );
+                      }
 
-                      // Edit button
-                      IconButton(
-                        icon: const Icon(Icons.edit_outlined, size: 18),
-                        tooltip: 'Edit Field Properties',
-                        onPressed: () => _showEditFieldDialog(cf),
-                      ),
-
-                      // Toggle Active / Inactive for suggestion fields
-                      if (!isCore && !isProtected)
-                        IconButton(
-                          icon: Icon(
-                            isActive ? Icons.toggle_on : Icons.toggle_off,
-                            color: isActive ? Colors.teal : Colors.grey,
-                            size: 26,
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Expanded(child: detailsBlock),
+                          const SizedBox(width: 8),
+                          Wrap(
+                            spacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: actionControls,
                           ),
-                          tooltip: isActive ? 'Deactivate field' : 'Activate field',
-                          onPressed: () => _toggleFieldActive(cf),
-                        ),
-
-                      // Action controls: Strictly for System Level Admin
-                      if (_isAdmin)
-                        if (isProtected)
-                          OutlinedButton.icon(
-                            icon: Icon(Icons.lock_open, size: 15, color: Colors.orange.shade900),
-                            label: const Text('Remove Admin Protection', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: Colors.orange.shade900,
-                              side: BorderSide(color: Colors.orange.shade400, width: 1.5),
-                              backgroundColor: Colors.orange.shade50,
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                            ),
-                            onPressed: () => _confirmAndToggleCoreFieldProtection(code, name, true),
-                          )
-                        else
-                          FilledButton.icon(
-                            icon: const Icon(Icons.lock, size: 15),
-                            label: const Text('Make Admin Protected', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-                            style: FilledButton.styleFrom(
-                              backgroundColor: Colors.teal.shade700,
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                            ),
-                            onPressed: () => _confirmAndToggleCoreFieldProtection(code, name, false),
-                          ),
-                    ],
+                        ],
+                      );
+                    },
                   ),
                 ),
               );

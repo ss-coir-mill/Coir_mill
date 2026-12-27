@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/company_provider.dart';
 import '../services/format_service.dart';
+import 'form_validation_helper.dart';
 
 class DynamicFormRenderer extends StatefulWidget {
   final Map<String, dynamic> schema;
@@ -571,45 +572,54 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
 
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
-          child: InkWell(
-            onTap: () async {
-              final datePicked = await showDatePicker(
-                context: context,
-                initialDate: parsedDt ?? DateTime.now(),
-                firstDate: DateTime(1990),
-                lastDate: DateTime(2045),
-              );
-              if (datePicked == null) return;
-              if (!mounted) return;
-              final timePicked = await showTimePicker(
-                // ignore: use_build_context_synchronously
-                context: context,
-                initialTime: parsedDt != null ? TimeOfDay.fromDateTime(parsedDt) : TimeOfDay.now(),
-              );
-              if (timePicked != null) {
-                final combined = DateTime(
-                  datePicked.year,
-                  datePicked.month,
-                  datePicked.day,
-                  timePicked.hour,
-                  timePicked.minute,
+          child: FormField<DateTime?>(
+            initialValue: parsedDt,
+            validator: mandatory ? (v) => v == null ? '$name is required' : null : null,
+            builder: (fieldState) => InkWell(
+              onTap: () async {
+                final datePicked = await showDatePicker(
+                  context: context,
+                  initialDate: parsedDt ?? DateTime.now(),
+                  firstDate: DateTime(1990),
+                  lastDate: DateTime(2045),
                 );
-                _updateValue(fieldId, combined);
-              }
-            },
-            child: InputDecorator(
-              decoration: InputDecoration(
-                labelText: label,
-                helperText: help,
-                border: const OutlineInputBorder(),
-                suffixIcon: const Icon(Icons.access_time),
-              ),
-              child: Text(
-                parsedDt != null ? FormatService.formatDateTime(parsedDt) : 'Select Date & Time',
-                style: TextStyle(
-                  color: parsedDt != null
-                      ? Theme.of(context).colorScheme.onSurface
-                      : Theme.of(context).colorScheme.onSurfaceVariant,
+                if (datePicked == null) return;
+                if (!mounted) return;
+                final timePicked = await showTimePicker(
+                  // ignore: use_build_context_synchronously
+                  context: context,
+                  initialTime: parsedDt != null ? TimeOfDay.fromDateTime(parsedDt) : TimeOfDay.now(),
+                );
+                if (timePicked != null) {
+                  final combined = DateTime(
+                    datePicked.year,
+                    datePicked.month,
+                    datePicked.day,
+                    timePicked.hour,
+                    timePicked.minute,
+                  );
+                  fieldState.didChange(combined);
+                  _updateValue(fieldId, combined);
+                }
+              },
+              child: InputDecorator(
+                decoration: InputDecoration(
+                  label: AppRequiredLabel(
+                    '$name${unit != null && unit.isNotEmpty ? " ($unit)" : ""}$srcBadge${(isProtected && showProtectionUI) ? " (Protected)" : ""}',
+                    isRequired: mandatory,
+                  ),
+                  helperText: help,
+                  errorText: fieldState.errorText,
+                  border: const OutlineInputBorder(),
+                  suffixIcon: const Icon(Icons.access_time),
+                ),
+                child: Text(
+                  parsedDt != null ? FormatService.formatDateTime(parsedDt) : 'Select Date & Time',
+                  style: TextStyle(
+                    color: parsedDt != null
+                        ? Theme.of(context).colorScheme.onSurface
+                        : Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
                 ),
               ),
             ),
@@ -617,31 +627,42 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
         );
 
       case 'time':
+        final timeStr = currentVal?.toString();
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
-          child: InkWell(
-            onTap: () async {
-              final picked = await showTimePicker(
-                context: context,
-                initialTime: TimeOfDay.now(),
-              );
-              if (picked != null) {
-                _updateValue(fieldId, '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}');
-              }
-            },
-            child: InputDecorator(
-              decoration: InputDecoration(
-                labelText: label,
-                helperText: help,
-                border: const OutlineInputBorder(),
-                suffixIcon: const Icon(Icons.schedule),
-              ),
-              child: Text(
-                currentVal?.toString() ?? 'Select Time',
-                style: TextStyle(
-                  color: currentVal != null
-                      ? Theme.of(context).colorScheme.onSurface
-                      : Theme.of(context).colorScheme.onSurfaceVariant,
+          child: FormField<String?>(
+            initialValue: timeStr,
+            validator: mandatory ? (v) => (v == null || v.trim().isEmpty) ? '$name is required' : null : null,
+            builder: (fieldState) => InkWell(
+              onTap: () async {
+                final picked = await showTimePicker(
+                  context: context,
+                  initialTime: TimeOfDay.now(),
+                );
+                if (picked != null) {
+                  final formatted = '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}';
+                  fieldState.didChange(formatted);
+                  _updateValue(fieldId, formatted);
+                }
+              },
+              child: InputDecorator(
+                decoration: InputDecoration(
+                  label: AppRequiredLabel(
+                    '$name${unit != null && unit.isNotEmpty ? " ($unit)" : ""}$srcBadge${(isProtected && showProtectionUI) ? " (Protected)" : ""}',
+                    isRequired: mandatory,
+                  ),
+                  helperText: help,
+                  errorText: fieldState.errorText,
+                  border: const OutlineInputBorder(),
+                  suffixIcon: const Icon(Icons.schedule),
+                ),
+                child: Text(
+                  (timeStr != null && timeStr.isNotEmpty) ? timeStr : 'Select Time',
+                  style: TextStyle(
+                    color: (timeStr != null && timeStr.isNotEmpty)
+                        ? Theme.of(context).colorScheme.onSurface
+                        : Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
                 ),
               ),
             ),

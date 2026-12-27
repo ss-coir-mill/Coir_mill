@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../providers/company_provider.dart';
 import '../services/api_service.dart';
 import '../services/format_service.dart';
+import '../widgets/form_validation_helper.dart';
 
 class FinancialPeriodLedgerScreen extends StatefulWidget {
   final String initialEntityType;
@@ -252,6 +253,7 @@ class _FinancialPeriodLedgerScreenState
     } catch (_) {}
 
     if (!mounted) return;
+    final coordinator = FormValidationCoordinator();
     final nameCtrl = TextEditingController(text: (suggestion['name'] ?? '').toString());
     final notesCtrl = TextEditingController();
     String startIso = (suggestion['start_date'] ?? '2026-04-01').toString();
@@ -261,167 +263,208 @@ class _FinancialPeriodLedgerScreenState
     bool submitting = false;
     String? errMsg;
 
-    await showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) => AlertDialog(
-          title: const Text('Create Financial Period'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (errMsg != null)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Text(errMsg!, style: TextStyle(color: Colors.red.shade700, fontSize: 12)),
-                  ),
-                TextField(
-                  controller: nameCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Period Name * (e.g. FY 2026-27)',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<int>(
-                  value: fyMonth,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Financial Year Start Month',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  items: const [
-                    DropdownMenuItem(value: 4, child: Text('April – March (India FY)', overflow: TextOverflow.ellipsis)),
-                    DropdownMenuItem(value: 1, child: Text('January – December (Calendar)', overflow: TextOverflow.ellipsis)),
-                    DropdownMenuItem(value: 7, child: Text('July – June', overflow: TextOverflow.ellipsis)),
-                    DropdownMenuItem(value: 10, child: Text('October – September', overflow: TextOverflow.ellipsis)),
-                  ],
-                  onChanged: (val) async {
-                    if (val == null) return;
-                    try {
-                      final s = await api.getSuggestedFinancialPeriod(
-                        fyStartMonth: val,
-                        companyId: _effectiveCompanyId,
-                      );
-                      setDlg(() {
-                        fyMonth = val;
-                        nameCtrl.text = (s['name'] ?? nameCtrl.text).toString();
-                        startIso = (s['start_date'] ?? startIso).toString();
-                        endIso = (s['end_date'] ?? endIso).toString();
-                      });
-                    } catch (_) {
-                      setDlg(() => fyMonth = val);
-                    }
-                  },
-                ),
-                const SizedBox(height: 12),
-                Row(
+    try {
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDlg) => AlertDialog(
+            title: const Text('Create Financial Period'),
+            content: SingleChildScrollView(
+              child: Form(
+                key: coordinator.formKey,
+                autovalidateMode: coordinator.autovalidateMode,
+                onChanged: coordinator.onFormChanged,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        icon: const Icon(Icons.date_range, size: 16),
-                        label: Text('Start: ${FormatService.formatDate(startIso)}'),
-                        onPressed: () async {
-                          final picked = await showDatePicker(
-                            context: ctx,
-                            initialDate: DateTime.tryParse(startIso) ?? DateTime.now(),
-                            firstDate: DateTime(2000),
-                            lastDate: DateTime(2100),
+                    const AppRequiredLegend(),
+                    const SizedBox(height: 8),
+                    ValidationSummaryBanner(coordinator: coordinator),
+                    if (errMsg != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Text(errMsg!, style: TextStyle(color: Colors.red.shade700, fontSize: 12)),
+                      ),
+                    TextFormField(
+                      controller: nameCtrl,
+                      decoration: appInputDecoration(
+                        label: 'Period Name',
+                        required: true,
+                        hintText: 'e.g. FY 2026-27',
+                      ),
+                      validator: (v) => AppValidators.requiredText(v, 'Period Name'),
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<int>(
+                      value: fyMonth,
+                      isExpanded: true,
+                      decoration: appInputDecoration(
+                        label: 'Financial Year Start Month',
+                        required: true,
+                      ),
+                      items: const [
+                        DropdownMenuItem(value: 4, child: Text('April – March (India FY)', overflow: TextOverflow.ellipsis)),
+                        DropdownMenuItem(value: 1, child: Text('January – December (Calendar)', overflow: TextOverflow.ellipsis)),
+                        DropdownMenuItem(value: 7, child: Text('July – June', overflow: TextOverflow.ellipsis)),
+                        DropdownMenuItem(value: 10, child: Text('October – September', overflow: TextOverflow.ellipsis)),
+                      ],
+                      onChanged: (val) async {
+                        if (val == null) return;
+                        try {
+                          final s = await api.getSuggestedFinancialPeriod(
+                            fyStartMonth: val,
+                            companyId: _effectiveCompanyId,
                           );
-                          if (picked != null) {
-                            setDlg(() => startIso = FormatService.toIsoDate(picked));
-                          }
-                        },
+                          setDlg(() {
+                            fyMonth = val;
+                            nameCtrl.text = (s['name'] ?? nameCtrl.text).toString();
+                            startIso = (s['start_date'] ?? startIso).toString();
+                            endIso = (s['end_date'] ?? endIso).toString();
+                          });
+                          coordinator.onFormChanged();
+                        } catch (_) {
+                          setDlg(() => fyMonth = val);
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    FormField<String>(
+                      initialValue: endIso,
+                      validator: (_) {
+                        final s = DateTime.tryParse(startIso);
+                        final e = DateTime.tryParse(endIso);
+                        if (s == null || e == null) return 'Select valid Start and End dates';
+                        if (e.isBefore(s)) return 'End Date cannot be earlier than Start Date';
+                        return null;
+                      },
+                      builder: (state) => Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  icon: const Icon(Icons.date_range, size: 16),
+                                  label: Text('Start: ${FormatService.formatDate(startIso)}'),
+                                  onPressed: () async {
+                                    final picked = await showDatePicker(
+                                      context: ctx,
+                                      initialDate: DateTime.tryParse(startIso) ?? DateTime.now(),
+                                      firstDate: DateTime(2000),
+                                      lastDate: DateTime(2100),
+                                    );
+                                    if (picked != null) {
+                                      setDlg(() => startIso = FormatService.toIsoDate(picked));
+                                      state.didChange(endIso);
+                                      coordinator.onFormChanged();
+                                    }
+                                  },
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  icon: const Icon(Icons.event, size: 16),
+                                  label: Text('End: ${FormatService.formatDate(endIso)}'),
+                                  onPressed: () async {
+                                    final picked = await showDatePicker(
+                                      context: ctx,
+                                      initialDate: DateTime.tryParse(endIso) ?? DateTime.now(),
+                                      firstDate: DateTime(2000),
+                                      lastDate: DateTime(2100),
+                                    );
+                                    if (picked != null) {
+                                      setDlg(() => endIso = FormatService.toIsoDate(picked));
+                                      state.didChange(endIso);
+                                      coordinator.onFormChanged();
+                                    }
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (state.hasError)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 6, left: 4),
+                              child: Text(
+                                state.errorText!,
+                                style: TextStyle(color: Theme.of(ctx).colorScheme.error, fontSize: 12),
+                              ),
+                            ),
+                        ],
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        icon: const Icon(Icons.event, size: 16),
-                        label: Text('End: ${FormatService.formatDate(endIso)}'),
-                        onPressed: () async {
-                          final picked = await showDatePicker(
-                            context: ctx,
-                            initialDate: DateTime.tryParse(endIso) ?? DateTime.now(),
-                            firstDate: DateTime(2000),
-                            lastDate: DateTime(2100),
-                          );
-                          if (picked != null) {
-                            setDlg(() => endIso = FormatService.toIsoDate(picked));
-                          }
-                        },
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: notesCtrl,
+                      decoration: appInputDecoration(
+                        label: 'Notes / Reference',
+                        hintText: 'Optional reference or period notes',
                       ),
                     ),
+                    const SizedBox(height: 8),
+                    if (_periods.isNotEmpty)
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: autoCarryForward,
+                        title: const Text('Carry forward closing balances from previous period', style: TextStyle(fontSize: 13)),
+                        onChanged: (v) => setDlg(() => autoCarryForward = v ?? true),
+                      ),
                   ],
                 ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: notesCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Notes / Reference (Optional)',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                if (_periods.isNotEmpty)
-                  CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    value: autoCarryForward,
-                    title: const Text('Carry forward closing balances from previous period', style: TextStyle(fontSize: 13)),
-                    onChanged: (v) => setDlg(() => autoCarryForward = v ?? true),
-                  ),
-              ],
+              ),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: submitting ? null : () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: submitting
-                  ? null
-                  : () async {
-                      if (nameCtrl.text.trim().isEmpty) {
-                        setDlg(() => errMsg = 'Period Name is required.');
-                        return;
-                      }
-                      setDlg(() {
-                        submitting = true;
-                        errMsg = null;
-                      });
-                      try {
-                        final created = await api.createFinancialPeriod(
-                          name: nameCtrl.text.trim(),
-                          startDate: startIso,
-                          endDate: endIso,
-                          fyStartMonth: fyMonth,
-                          notes: notesCtrl.text.trim().isEmpty ? null : notesCtrl.text.trim(),
-                          autoCarryForward: autoCarryForward,
-                          companyId: _effectiveCompanyId,
-                        );
-                        if (ctx.mounted) Navigator.pop(ctx);
-                        await _loadPeriodsAndBalances(preferredPeriodId: created['id'] as int?);
-                      } catch (e) {
+            actions: [
+              TextButton(
+                onPressed: submitting ? null : () => Navigator.pop(ctx),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: submitting
+                    ? null
+                    : () async {
+                        if (!await coordinator.validateAndFocus()) {
+                          setDlg(() {});
+                          return;
+                        }
                         setDlg(() {
-                          submitting = false;
-                          errMsg = e.toString().replaceFirst('Exception: ', '');
+                          submitting = true;
+                          errMsg = null;
                         });
-                      }
-                    },
-              child: submitting
-                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Text('Create Period'),
-            ),
-          ],
+                        try {
+                          final created = await api.createFinancialPeriod(
+                            name: nameCtrl.text.trim(),
+                            startDate: startIso,
+                            endDate: endIso,
+                            fyStartMonth: fyMonth,
+                            notes: notesCtrl.text.trim().isEmpty ? null : notesCtrl.text.trim(),
+                            autoCarryForward: autoCarryForward,
+                            companyId: _effectiveCompanyId,
+                          );
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          await _loadPeriodsAndBalances(preferredPeriodId: created['id'] as int?);
+                        } catch (e) {
+                          setDlg(() {
+                            submitting = false;
+                            errMsg = e.toString().replaceFirst('Exception: ', '');
+                          });
+                        }
+                      },
+                child: submitting
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Text('Create Period'),
+              ),
+            ],
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      coordinator.dispose();
+      nameCtrl.dispose();
+      notesCtrl.dispose();
+    }
   }
 
   Future<void> _showOpeningBalanceDialog(Map<String, dynamic> row) async {
@@ -429,9 +472,14 @@ class _FinancialPeriodLedgerScreenState
     if (period == null) return;
     final bool isInitial = period['is_initial'] == true;
     final bool allowAdjustment = !isInitial;
-
+    final coordinator = FormValidationCoordinator();
+    final existingOpening = (row['opening_balance'] as num?)?.toDouble();
+    final hasOpeningEntry = row['opening_balance'] != null &&
+        (existingOpening != 0.0 ||
+            (row['opening_reference']?.toString().trim().isNotEmpty ?? false) ||
+            (row['opening_remarks']?.toString().trim().isNotEmpty ?? false));
     final amtCtrl = TextEditingController(
-      text: ((row['opening_balance'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2),
+      text: hasOpeningEntry && existingOpening != null ? existingOpening.toStringAsFixed(2) : '',
     );
     final refCtrl = TextEditingController(text: (row['opening_reference'] ?? '').toString());
     final remCtrl = TextEditingController(text: (row['opening_remarks'] ?? '').toString());
@@ -441,181 +489,201 @@ class _FinancialPeriodLedgerScreenState
     bool saving = false;
     String? errMsg;
 
-    await showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) => AlertDialog(
-          title: Text(allowAdjustment ? 'Adjust Opening Balance' : 'Set Opening Balance'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '${row['entity_name']} • ${period['name']}',
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 10),
-                if (errMsg != null)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Text(errMsg!, style: TextStyle(color: Colors.red.shade700, fontSize: 12)),
-                  ),
-                TextField(
-                  controller: amtCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: InputDecoration(
-                    labelText: 'Opening Balance (${FormatService.currencySymbol}) *',
-                    border: const OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                DropdownButtonFormField<String>(
-                  value: direction,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Balance Direction *',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  items: [
-                    DropdownMenuItem(
-                      value: 'debit',
-                      child: Text(
-                        _entityType == 'vendor'
-                            ? 'Debit (Vendor Advance / Receivable)'
-                            : (_entityType == 'client'
-                                ? 'Debit (Receivable from Client)'
-                                : (_entityType == 'employee_advance'
-                                    ? 'Debit (Advance Recoverable)'
-                                    : (_entityType == 'other_party'
-                                        ? 'Debit (Receivable from Party)'
-                                        : 'Debit (Available Balance)'))),
+    try {
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDlg) => AlertDialog(
+            title: Text(allowAdjustment ? 'Adjust Opening Balance' : 'Set Opening Balance'),
+            content: SingleChildScrollView(
+              child: Form(
+                key: coordinator.formKey,
+                autovalidateMode: coordinator.autovalidateMode,
+                onChanged: coordinator.onFormChanged,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${row['entity_name']} • ${period['name']}',
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 6),
+                    const AppRequiredLegend(),
+                    const SizedBox(height: 8),
+                    ValidationSummaryBanner(coordinator: coordinator),
+                    if (errMsg != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Text(errMsg!, style: TextStyle(color: Colors.red.shade700, fontSize: 12)),
+                      ),
+                    TextFormField(
+                      controller: amtCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: appInputDecoration(
+                        label: 'Opening Balance (${FormatService.currencySymbol})',
+                        required: true,
+                        hintText: 'Enter opening balance',
+                      ),
+                      validator: (v) => AppValidators.numberField(
+                        v,
+                        'Opening Balance',
+                        required: true,
+                        allowZero: true,
                       ),
                     ),
-                    DropdownMenuItem(
-                      value: 'credit',
-                      child: Text(
-                        _entityType == 'vendor'
-                            ? 'Credit (Payable to Vendor)'
-                            : (_entityType == 'client'
-                                ? 'Credit (Client Advance / Payable)'
-                                : (_entityType == 'employee_advance'
-                                    ? 'Credit (Owed to Employee)'
-                                    : (_entityType == 'other_party'
-                                        ? 'Credit (Payable to Party)'
-                                        : 'Credit (Overdrawn / Negative)'))),
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<String>(
+                      value: direction,
+                      isExpanded: true,
+                      decoration: appInputDecoration(
+                        label: 'Balance Direction',
+                        required: true,
                       ),
+                      items: [
+                        DropdownMenuItem(
+                          value: 'debit',
+                          child: Text(
+                            _entityType == 'vendor'
+                                ? 'Debit (Vendor Advance / Receivable)'
+                                : (_entityType == 'client'
+                                    ? 'Debit (Receivable from Client)'
+                                    : (_entityType == 'employee_advance'
+                                        ? 'Debit (Advance Recoverable)'
+                                        : (_entityType == 'other_party'
+                                            ? 'Debit (Receivable from Party)'
+                                            : 'Debit (Available Balance)'))),
+                          ),
+                        ),
+                        DropdownMenuItem(
+                          value: 'credit',
+                          child: Text(
+                            _entityType == 'vendor'
+                                ? 'Credit (Payable to Vendor)'
+                                : (_entityType == 'client'
+                                    ? 'Credit (Client Advance / Payable)'
+                                    : (_entityType == 'employee_advance'
+                                        ? 'Credit (Owed to Employee)'
+                                        : (_entityType == 'other_party'
+                                            ? 'Credit (Payable to Party)'
+                                            : 'Credit (Overdrawn / Negative)'))),
+                          ),
+                        ),
+                      ],
+                      validator: (v) => AppValidators.requiredDropdown(v, 'Balance Direction'),
+                      onChanged: (v) {
+                        if (v != null) {
+                          setDlg(() => direction = v);
+                          coordinator.onFormChanged();
+                        }
+                      },
                     ),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) setDlg(() => direction = v);
-                  },
-                ),
-                const SizedBox(height: 10),
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.calendar_today, size: 16),
-                  label: Text('Opening Date: ${FormatService.formatDate(openDateIso)}'),
-                  onPressed: () async {
-                    final picked = await showDatePicker(
-                      context: ctx,
-                      initialDate: DateTime.tryParse(openDateIso) ?? DateTime.now(),
-                      firstDate: DateTime(2000),
-                      lastDate: DateTime(2100),
-                    );
-                    if (picked != null) {
-                      setDlg(() => openDateIso = FormatService.toIsoDate(picked));
-                    }
-                  },
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: refCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Reference (Optional)',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: remCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Remarks (Optional)',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-                if (allowAdjustment) ...[
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: reasonCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Adjustment Reason * (Required for audit trail)',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: saving ? null : () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: saving
-                  ? null
-                  : () async {
-                      final parsed = double.tryParse(amtCtrl.text.trim());
-                      if (parsed == null || parsed < 0) {
-                        setDlg(() => errMsg = 'Enter a valid non-negative amount.');
-                        return;
-                      }
-                      if (allowAdjustment && reasonCtrl.text.trim().isEmpty) {
-                        setDlg(() => errMsg = 'Reason is required for post-initial adjustments.');
-                        return;
-                      }
-                      setDlg(() {
-                        saving = true;
-                        errMsg = null;
-                      });
-                      try {
-                        final api = Provider.of<ApiService>(context, listen: false);
-                        await api.upsertPeriodOpeningBalance(
-                          periodId: period['id'] as int,
-                          entityType: _entityType,
-                          entityId: row['entity_id'] as int,
-                          openingBalance: parsed,
-                          balanceDirection: direction,
-                          openingDate: openDateIso,
-                          reference: refCtrl.text.trim(),
-                          remarks: remCtrl.text.trim(),
-                          reason: reasonCtrl.text.trim().isNotEmpty ? reasonCtrl.text.trim() : null,
-                          allowAdjustment: allowAdjustment,
-                          companyId: _effectiveCompanyId,
+                    const SizedBox(height: 10),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.calendar_today, size: 16),
+                      label: Text('Opening Date: ${FormatService.formatDate(openDateIso)}'),
+                      onPressed: () async {
+                        final picked = await showDatePicker(
+                          context: ctx,
+                          initialDate: DateTime.tryParse(openDateIso) ?? DateTime.now(),
+                          firstDate: DateTime(2000),
+                          lastDate: DateTime(2100),
                         );
-                        if (ctx.mounted) Navigator.pop(ctx);
-                        await _loadBalances();
-                      } catch (e) {
-                        setDlg(() {
-                          saving = false;
-                          errMsg = e.toString().replaceFirst('Exception: ', '');
-                        });
-                      }
-                    },
-              child: saving
-                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Text('Save Opening Balance'),
+                        if (picked != null) {
+                          setDlg(() => openDateIso = FormatService.toIsoDate(picked));
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    TextFormField(
+                      controller: refCtrl,
+                      decoration: appInputDecoration(
+                        label: 'Reference',
+                        hintText: 'Optional voucher or opening reference',
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextFormField(
+                      controller: remCtrl,
+                      decoration: appInputDecoration(
+                        label: 'Remarks',
+                        hintText: 'Optional remarks',
+                      ),
+                    ),
+                    if (allowAdjustment) ...[
+                      const SizedBox(height: 10),
+                      TextFormField(
+                        controller: reasonCtrl,
+                        decoration: appInputDecoration(
+                          label: 'Adjustment Reason',
+                          required: true,
+                          hintText: 'Required reason for audit trail',
+                        ),
+                        validator: (v) => AppValidators.requiredText(v, 'Adjustment Reason'),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
             ),
-          ],
+            actions: [
+              TextButton(
+                onPressed: saving ? null : () => Navigator.pop(ctx),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: saving
+                    ? null
+                    : () async {
+                        if (!await coordinator.validateAndFocus()) {
+                          setDlg(() {});
+                          return;
+                        }
+                        final parsed = double.parse(amtCtrl.text.trim());
+                        setDlg(() {
+                          saving = true;
+                          errMsg = null;
+                        });
+                        try {
+                          final api = Provider.of<ApiService>(context, listen: false);
+                          await api.upsertPeriodOpeningBalance(
+                            periodId: period['id'] as int,
+                            entityType: _entityType,
+                            entityId: row['entity_id'] as int,
+                            openingBalance: parsed,
+                            balanceDirection: direction,
+                            openingDate: openDateIso,
+                            reference: refCtrl.text.trim(),
+                            remarks: remCtrl.text.trim(),
+                            reason: reasonCtrl.text.trim().isNotEmpty ? reasonCtrl.text.trim() : null,
+                            allowAdjustment: allowAdjustment,
+                            companyId: _effectiveCompanyId,
+                          );
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          await _loadBalances();
+                        } catch (e) {
+                          setDlg(() {
+                            saving = false;
+                            errMsg = e.toString().replaceFirst('Exception: ', '');
+                          });
+                        }
+                      },
+                child: saving
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Text('Save Opening Balance'),
+              ),
+            ],
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      coordinator.dispose();
+      amtCtrl.dispose();
+      refCtrl.dispose();
+      remCtrl.dispose();
+      reasonCtrl.dispose();
+    }
   }
 
   Future<void> _closeCurrentPeriod() async {
@@ -696,46 +764,72 @@ class _FinancialPeriodLedgerScreenState
   Future<void> _reopenCurrentPeriod() async {
     final period = _activePeriod;
     if (period == null) return;
+    final coordinator = FormValidationCoordinator();
     final reasonCtrl = TextEditingController();
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Reopen "${period['name']}"'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text('Reopening allows authorized corrections and updates downstream period carry-forwards cleanly.'),
-              const SizedBox(height: 10),
-              TextField(
-                controller: reasonCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Reason for Reopening *',
-                  border: OutlineInputBorder(),
-                  isDense: true,
+    bool? ok;
+    try {
+      ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDlg) => AlertDialog(
+            title: Text('Reopen "${period['name']}"'),
+            content: SingleChildScrollView(
+              child: Form(
+                key: coordinator.formKey,
+                autovalidateMode: coordinator.autovalidateMode,
+                onChanged: coordinator.onFormChanged,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Reopening allows authorized corrections and updates downstream period carry-forwards cleanly.'),
+                    const SizedBox(height: 8),
+                    const AppRequiredLegend(),
+                    const SizedBox(height: 8),
+                    ValidationSummaryBanner(coordinator: coordinator),
+                    TextFormField(
+                      controller: reasonCtrl,
+                      decoration: appInputDecoration(
+                        label: 'Reason for Reopening',
+                        required: true,
+                        hintText: 'Enter reason for reopening period',
+                      ),
+                      validator: (v) => AppValidators.requiredText(v, 'Reason for Reopening'),
+                    ),
+                  ],
                 ),
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+              ElevatedButton(
+                onPressed: () async {
+                  if (!await coordinator.validateAndFocus()) {
+                    setDlg(() {});
+                    return;
+                  }
+                  if (ctx.mounted) Navigator.pop(ctx, true);
+                },
+                child: const Text('Reopen Period'),
               ),
             ],
           ),
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          ElevatedButton(
-            onPressed: () {
-              if (reasonCtrl.text.trim().isEmpty) return;
-              Navigator.pop(ctx, true);
-            },
-            child: const Text('Reopen Period'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
+      );
+    } finally {
+      coordinator.dispose();
+    }
+    if (ok != true || !mounted) {
+      reasonCtrl.dispose();
+      return;
+    }
+    final reasonText = reasonCtrl.text.trim();
+    reasonCtrl.dispose();
     try {
       final api = Provider.of<ApiService>(context, listen: false);
       await api.reopenFinancialPeriod(
         period['id'] as int,
-        reason: reasonCtrl.text.trim(),
+        reason: reasonText,
         companyId: _effectiveCompanyId,
       );
       if (!mounted) return;

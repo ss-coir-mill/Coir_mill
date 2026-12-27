@@ -12,6 +12,7 @@ import '../services/calculation_service.dart';
 import '../services/format_service.dart';
 import '../services/transaction_service.dart';
 import 'contextual_lookup_dropdown.dart';
+import 'form_validation_helper.dart';
 import 'payment_splits_editor.dart';
 import 'remark_display.dart';
 
@@ -43,7 +44,7 @@ class BulkPaymentDialog extends StatefulWidget {
 }
 
 class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
-  final _formKey = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
   final _totalPayCtrl = TextEditingController();
   final _totalDiscCtrl = TextEditingController();
   final _refNoCtrl = TextEditingController();
@@ -97,6 +98,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
 
   @override
   void dispose() {
+    _coordinator.dispose();
     for (final s in _splitEntries) {
       s.dispose();
     }
@@ -595,12 +597,13 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
   }
 
   Future<void> _submitBulkPayment() async {
-    if (_saving || _selectedPartyId == null || _eligibleInvoices.isEmpty) return;
+    if (_saving) return;
+    if (!await _coordinator.validateAndFocus()) return;
+    if (_selectedPartyId == null || _eligibleInvoices.isEmpty) return;
     if (_selectedInvoiceIds.isEmpty) {
       setState(() => _errorMessage = 'Please select at least one invoice to include in this Bulk Payment.');
       return;
     }
-    if (!(_formKey.currentState?.validate() ?? false)) return;
 
     final allocations = <Map<String, dynamic>>[];
     double allocatedCashSum = 0.0;
@@ -1043,9 +1046,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                         const SizedBox(width: 8),
                         ElevatedButton.icon(
                           key: const Key('bulk_submit_btn'),
-                          onPressed: (_saving || _selectedPartyId == null || _eligibleInvoices.isEmpty || _selectedInvoiceIds.isEmpty)
-                              ? null
-                              : _submitBulkPayment,
+                          onPressed: _saving ? null : _submitBulkPayment,
                           icon: _saving
                               ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
                               : const Icon(Icons.check_circle_outline),
@@ -1117,10 +1118,17 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
     return SingleChildScrollView(
       padding: const EdgeInsets.all(14),
       child: Form(
-        key: _formKey,
+        key: _coordinator.formKey,
+        autovalidateMode: _coordinator.autovalidateMode,
+        onChanged: _coordinator.onFormChanged,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+                                  const Padding(
+                                    padding: EdgeInsets.only(bottom: 8),
+                                    child: AppRequiredLegend(),
+                                  ),
+                                  ValidationSummaryBanner(coordinator: _coordinator),
                                   if (_errorMessage != null) ...[
                                     Container(
                                       width: double.infinity,
@@ -1140,11 +1148,14 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                         ? _selectedPartyId
                                         : null,
                                     isExpanded: true,
-                                    decoration: InputDecoration(
-                                      labelText: widget.isPurchase ? 'Select Vendor *' : 'Select Client *',
-                                      border: const OutlineInputBorder(),
-                                      isDense: true,
+                                    decoration: appInputDecoration(
+                                      label: widget.isPurchase ? 'Select Vendor' : 'Select Client',
+                                      required: true,
+                                      hintText: widget.isPurchase ? 'Choose vendor' : 'Choose client',
                                     ),
+                                    validator: (val) => val == null
+                                        ? (widget.isPurchase ? 'Please select a vendor' : 'Please select a client')
+                                        : null,
                                     items: _parties.map((p) {
                                       final id = (p['id'] as num?)?.toInt();
                                       final name = widget.isPurchase
@@ -1242,13 +1253,25 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                             key: const Key('bulk_total_payment_field'),
                                             controller: _totalPayCtrl,
                                             keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                            decoration: InputDecoration(
-                                              labelText: 'Overall Payment Amount (${FormatService.currencySymbol}) *',
-                                              hintText: '0.00',
-                                              border: const OutlineInputBorder(),
-                                              isDense: true,
+                                            decoration: appInputDecoration(
+                                              label: 'Overall Payment Amount (${FormatService.currencySymbol})',
+                                              required: true,
+                                              hintText: 'Enter total payment',
                                             ),
+                                            validator: (v) {
+                                              final pay = double.tryParse((v ?? '').trim()) ?? 0.0;
+                                              final disc = double.tryParse(_totalDiscCtrl.text.trim()) ?? 0.0;
+                                              if ((v ?? '').trim().isNotEmpty && double.tryParse(v!.trim()) == null) {
+                                                return 'Enter a valid amount';
+                                              }
+                                              if (pay < 0) return 'Payment cannot be negative';
+                                              if (pay == 0 && disc <= 0) {
+                                                return 'Enter payment amount or discount';
+                                              }
+                                              return null;
+                                            },
                                             onChanged: (_) {
+                                              _errorMessage = null;
                                               _reallocateOldestFirst();
                                               setState(() {});
                                             },
@@ -1260,13 +1283,21 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                             key: const Key('bulk_total_discount_field'),
                                             controller: _totalDiscCtrl,
                                             keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                            decoration: InputDecoration(
-                                              labelText: 'Total Discount (${FormatService.currencySymbol})',
-                                              hintText: '0.00',
-                                              border: const OutlineInputBorder(),
-                                              isDense: true,
+                                            decoration: appInputDecoration(
+                                              label: 'Total Discount (${FormatService.currencySymbol})',
+                                              required: false,
+                                              hintText: 'Enter discount',
                                             ),
-                                            onChanged: (_) => _onDiscountChanged(),
+                                            validator: (v) => AppValidators.numberField(
+                                              v,
+                                              'Total Discount',
+                                              required: false,
+                                              allowZero: true,
+                                            ),
+                                            onChanged: (_) {
+                                              _errorMessage = null;
+                                              _onDiscountChanged();
+                                            },
                                           ),
                                         ),
                                         const SizedBox(width: 10),
@@ -1282,11 +1313,10 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                               if (picked != null && mounted) setState(() => _paymentDate = picked);
                                             },
                                             child: InputDecorator(
-                                              decoration: const InputDecoration(
-                                                labelText: 'Payment Date *',
-                                                border: OutlineInputBorder(),
-                                                isDense: true,
-                                                suffixIcon: Icon(Icons.calendar_today, size: 16),
+                                              decoration: appInputDecoration(
+                                                label: 'Payment Date',
+                                                required: true,
+                                                suffixIcon: const Icon(Icons.calendar_today, size: 16),
                                               ),
                                               child: Text(_fmtDate(_paymentDate)),
                                             ),
@@ -1303,9 +1333,21 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                             value: accNames.contains(_selectedPaymentAccount) ? _selectedPaymentAccount : null,
                                             items: accNames,
                                             lookupCategory: 'Payment Account',
-                                            labelText: 'Payment Account *',
+                                            labelText: 'Payment Account',
+                                            isRequired: true,
+                                            hintText: 'Select account',
                                             isDense: true,
+                                            validator: (v) {
+                                              final cashPay = _sumAllocatedPayments > 0
+                                                  ? _sumAllocatedPayments
+                                                  : (double.tryParse(_totalPayCtrl.text.trim()) ?? 0.0);
+                                              if (cashPay > 0 && !_useMultiSplits && (v == null || v.trim().isEmpty)) {
+                                                return 'Please select Payment Account';
+                                              }
+                                              return null;
+                                            },
                                             onChanged: (v) => setState(() {
+                                              _errorMessage = null;
                                               _selectedPaymentAccount = v;
                                               _syncCompanyAccountFields();
                                             }),
@@ -1318,9 +1360,23 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                             value: modeNames.contains(_selectedPaymentMode) ? _selectedPaymentMode : null,
                                             items: modeNames,
                                             lookupCategory: 'Payment Mode',
-                                            labelText: 'Payment Mode *',
+                                            labelText: 'Payment Mode',
+                                            isRequired: true,
+                                            hintText: 'Select mode',
                                             isDense: true,
-                                            onChanged: (v) => setState(() => _selectedPaymentMode = v),
+                                            validator: (v) {
+                                              final cashPay = _sumAllocatedPayments > 0
+                                                  ? _sumAllocatedPayments
+                                                  : (double.tryParse(_totalPayCtrl.text.trim()) ?? 0.0);
+                                              if (cashPay > 0 && !_useMultiSplits && (v == null || v.trim().isEmpty)) {
+                                                return 'Please select Payment Mode';
+                                              }
+                                              return null;
+                                            },
+                                            onChanged: (v) => setState(() {
+                                              _errorMessage = null;
+                                              _selectedPaymentMode = v;
+                                            }),
                                           ),
                                         ),
                                       ],
@@ -1504,7 +1560,11 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                                   child: TextFormField(
                                                     key: const Key('bulk_cheque_no_field'),
                                                     controller: _chequeNoCtrl,
-                                                    decoration: const InputDecoration(labelText: 'Cheque Number *', border: OutlineInputBorder(), isDense: true),
+                                                    decoration: appInputDecoration(
+                                                      label: 'Cheque Number',
+                                                      required: true,
+                                                      hintText: 'Enter cheque number',
+                                                    ),
                                                     validator: (v) => (modeClass == 'cheque' && (v == null || v.trim().isEmpty)) ? 'Cheque Number is required' : null,
                                                   ),
                                                 ),

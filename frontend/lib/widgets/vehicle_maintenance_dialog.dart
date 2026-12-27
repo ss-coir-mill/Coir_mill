@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import '../services/api_service.dart';
 import '../services/format_service.dart';
 import 'contextual_lookup_dropdown.dart';
+import 'form_validation_helper.dart';
 
 class VehicleMaintenanceDialog extends StatefulWidget {
   final Map<String, dynamic>? initialData;
@@ -23,7 +24,7 @@ class VehicleMaintenanceDialog extends StatefulWidget {
 }
 
 class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
-  final _formKey = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
 
   int? _vehicleId;
   DateTime _date = DateTime.now();
@@ -199,20 +200,16 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
     }
   }
 
+  @override
+  void dispose() {
+    _coordinator.dispose();
+    super.dispose();
+  }
+
   Future<void> _save() async {
-    if (!_formKey.currentState!.validate()) return;
-    if (_vehicleId == null) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Please select a vehicle')));
-      return;
-    }
-    if (_paid > _totalAmount) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Paid amount cannot exceed total')),
-      );
-      return;
-    }
+    if (!await _coordinator.validateAndFocus()) return;
+    if (_vehicleId == null) return;
+    if (_paid > _totalAmount) return;
 
     setState(() => _isSaving = true);
 
@@ -290,21 +287,28 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
               const Divider(height: 20),
               Expanded(
                 child: Form(
-                  key: _formKey,
+                  key: _coordinator.formKey,
+                  autovalidateMode: _coordinator.autovalidateMode,
+                  onChanged: _coordinator.onFormChanged,
                   child: SingleChildScrollView(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        const Padding(
+                          padding: EdgeInsets.only(bottom: 8),
+                          child: AppRequiredLegend(),
+                        ),
+                        ValidationSummaryBanner(coordinator: _coordinator),
                         Row(
                           children: [
                             Expanded(
                               child: DropdownButtonFormField<int>(
                                 isExpanded: true,
                                 value: _vehicleId,
-                                decoration: const InputDecoration(
-                                  labelText: 'Select Vehicle *',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
+                                decoration: appInputDecoration(
+                                  label: 'Select Vehicle',
+                                  required: true,
+                                  hintText: 'Choose vehicle',
                                 ),
                                 items: _vehicles
                                     .map(
@@ -319,7 +323,7 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
                                     .toList(),
                                 onChanged: (val) =>
                                     setState(() => _vehicleId = val),
-                                validator: (v) => v == null ? 'Vehicle is required' : null,
+                                validator: (v) => AppValidators.requiredDropdown(v, 'Vehicle'),
                               ),
                             ),
                             const SizedBox(width: 12),
@@ -327,11 +331,10 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
                               child: InkWell(
                                 onTap: _pickDate,
                                 child: InputDecorator(
-                                  decoration: const InputDecoration(
-                                    labelText: 'Date *',
-                                    border: OutlineInputBorder(),
-                                    isDense: true,
-                                    suffixIcon: Icon(Icons.calendar_today),
+                                  decoration: appInputDecoration(
+                                    label: 'Date',
+                                    required: true,
+                                    suffixIcon: const Icon(Icons.calendar_today, size: 18),
                                   ),
                                   child: Text(
                                     FormatService.formatDate(_date),
@@ -440,12 +443,18 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
                             Expanded(
                               child: TextFormField(
                                 initialValue: _paid > 0 ? _paid.toString() : '',
-                                keyboardType: TextInputType.number,
-                                decoration: InputDecoration(
-                                  labelText: 'Paid Amount',
-                                  border: const OutlineInputBorder(),
-                                  isDense: true,
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                decoration: appInputDecoration(
+                                  label: 'Paid Amount',
+                                  hintText: 'Enter paid amount',
                                   prefixText: '${FormatService.currencySymbol} ',
+                                ),
+                                validator: (v) => AppValidators.numberField(
+                                  v,
+                                  'Paid Amount',
+                                  required: false,
+                                  allowZero: true,
+                                  max: _totalAmount,
                                 ),
                                 onChanged: (v) {
                                   setState(() {
@@ -595,11 +604,19 @@ class ParticularDialog extends StatefulWidget {
 }
 
 class _ParticularDialogState extends State<ParticularDialog> {
-  final _formKey = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
   String _type = 'Service';
   String? _particular;
   final _descCtrl = TextEditingController();
   final _amountCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _coordinator.dispose();
+    _descCtrl.dispose();
+    _amountCtrl.dispose();
+    super.dispose();
+  }
 
   List<String> _types = [];
   Map<String, List<String>> _particularsMap = {};
@@ -668,16 +685,25 @@ class _ParticularDialogState extends State<ParticularDialog> {
         widget.initialData != null ? 'Edit Particular' : 'Add Particular',
       ),
       content: Form(
-        key: _formKey,
+        key: _coordinator.formKey,
+        autovalidateMode: _coordinator.autovalidateMode,
+        onChanged: _coordinator.onFormChanged,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: AppRequiredLegend(),
+              ),
+              ValidationSummaryBanner(coordinator: _coordinator),
               ContextualLookupDropdown(
                 value: _type,
                 items: _types,
                 lookupCategory: 'Maintenance Type',
-                labelText: 'Type *',
+                labelText: 'Type',
+                isRequired: true,
                 isDense: true,
                 onChanged: (val) {
                   if (val != null) {
@@ -696,40 +722,43 @@ class _ParticularDialogState extends State<ParticularDialog> {
                       : null,
                   items: particularsForType,
                   lookupCategory: 'Maintenance Particular $_type',
-                  labelText: 'Particular *',
+                  labelText: 'Particular',
+                  isRequired: true,
+                  hintText: 'Select particular',
                   isDense: true,
                   onChanged: (val) => setState(() => _particular = val),
-                  validator: (v) => v == null ? 'Particular is required' : null,
+                  validator: (v) => AppValidators.requiredDropdown(v, 'Particular'),
                 ),
               if (_type != 'Other') const SizedBox(height: 12),
               TextFormField(
                 controller: _descCtrl,
-                decoration: InputDecoration(
-                  labelText: _type == 'Other'
-                      ? 'Description *'
+                decoration: appInputDecoration(
+                  label: _type == 'Other'
+                      ? 'Description'
                       : 'Description (Optional)',
-                  border: const OutlineInputBorder(),
-                  isDense: true,
+                  required: _type == 'Other',
+                  hintText: _type == 'Other' ? 'Enter expense description' : 'Enter notes (optional)',
                 ),
-                validator: (v) =>
-                    _type == 'Other' && (v == null || v.trim().isEmpty)
-                    ? 'Description is required for Other'
+                validator: (v) => _type == 'Other'
+                    ? AppValidators.requiredText(v, 'Description')
                     : null,
               ),
               const SizedBox(height: 12),
               TextFormField(
                 controller: _amountCtrl,
-                keyboardType: TextInputType.number,
-                decoration: InputDecoration(
-                  labelText: 'Amount *',
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: appInputDecoration(
+                  label: 'Amount',
+                  required: true,
+                  hintText: 'Enter amount',
                   prefixText: '${FormatService.currencySymbol} ',
-                  border: const OutlineInputBorder(),
-                  isDense: true,
                 ),
-                validator: (v) =>
-                    v == null || v.trim().isEmpty || double.tryParse(v) == null
-                    ? 'Invalid amount'
-                    : null,
+                validator: (v) => AppValidators.numberField(
+                  v,
+                  'Amount',
+                  required: true,
+                  allowZero: false,
+                ),
               ),
             ],
           ),
@@ -741,8 +770,9 @@ class _ParticularDialogState extends State<ParticularDialog> {
           child: const Text('Cancel'),
         ),
         ElevatedButton(
-          onPressed: () {
-            if (_formKey.currentState!.validate()) {
+          onPressed: () async {
+            if (await _coordinator.validateAndFocus()) {
+              if (!context.mounted) return;
               Navigator.pop(context, {
                 'type': _type,
                 'particular': _particular,

@@ -295,12 +295,12 @@ void main() {
         );
         expect(find.textContaining('-1092.5 KG / -29 Bundles'), findsWidgets);
 
-        // Primary only +1100 KG MUST NOT alter Secondary adjustment (stays '0')
+        // Primary only +1100 KG MUST NOT alter Secondary adjustment (stays empty placeholder)
         await tester.enterText(find.byKey(const Key('adjust_primary_field')), '1100');
         await tester.pump();
         expect(
           tester.widget<TextFormField>(find.byKey(const Key('adjust_secondary_field'))).controller!.text,
-          '0',
+          '',
         );
         expect(find.textContaining('Preview After Adjustment: 7.5 KG / -29 Bundles'), findsOneWidget);
 

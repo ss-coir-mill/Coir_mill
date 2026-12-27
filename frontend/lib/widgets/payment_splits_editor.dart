@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../services/format_service.dart';
+import 'form_validation_helper.dart';
 
 class PaymentSplitEntry {
   int? paymentAccountId;
@@ -128,6 +129,7 @@ class PaymentSplitsEditor extends StatelessWidget {
   final bool showPaymentMode;
   final bool showReference;
   final bool readOnly;
+  final bool requirePositiveAmounts;
   final String title;
   final VoidCallback onChanged;
   final VoidCallback? onAddRow;
@@ -143,6 +145,7 @@ class PaymentSplitsEditor extends StatelessWidget {
     this.showPaymentMode = true,
     this.showReference = false,
     this.readOnly = false,
+    this.requirePositiveAmounts = true,
     this.title = 'Payment Accounts & Split Amounts',
     required this.onChanged,
     this.onAddRow,
@@ -240,16 +243,23 @@ class PaymentSplitsEditor extends StatelessWidget {
               padding: EdgeInsets.only(bottom: i == entries.length - 1 ? 0 : 8),
               child: LayoutBuilder(
                 builder: (ctx, box) {
+                  final bool rowNeedsRequired = requirePositiveAmounts || entries.length > 1 || row.amount > 0;
                   final accField = DropdownButtonFormField<int?>(
                     key: Key('${keyPrefix}_acc_$i'),
                     value: matchedId,
                     isExpanded: true,
-                    decoration: InputDecoration(
-                      labelText: entries.length > 1 ? 'Account #${i + 1} *' : 'Payment Account *',
-                      border: const OutlineInputBorder(),
+                    decoration: appInputDecoration(
+                      label: entries.length > 1 ? 'Account #${i + 1}' : 'Payment Account',
+                      required: rowNeedsRequired,
+                      hintText: 'Select account',
                       isDense: true,
                       contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                     ),
+                    validator: rowNeedsRequired
+                        ? (val) => (val == null && (row.paymentAccountName ?? '').trim().isEmpty)
+                            ? 'Select payment account'
+                            : null
+                        : null,
                     items: accounts.map((a) {
                       final id = (a['id'] as num?)?.toInt();
                       return DropdownMenuItem<int?>(
@@ -274,13 +284,27 @@ class PaymentSplitsEditor extends StatelessWidget {
                     controller: row.amountCtrl,
                     readOnly: readOnly,
                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: InputDecoration(
-                      labelText: 'Amount *',
+                    decoration: appInputDecoration(
+                      label: 'Amount',
+                      required: rowNeedsRequired,
+                      hintText: 'Enter amount',
                       prefixText: '${FormatService.currencySymbol} ',
-                      border: const OutlineInputBorder(),
                       isDense: true,
                       contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                     ),
+                    validator: rowNeedsRequired
+                        ? (val) => AppValidators.numberField(
+                              val,
+                              'Amount',
+                              required: true,
+                              allowZero: false,
+                            )
+                        : (val) => AppValidators.numberField(
+                              val,
+                              'Amount',
+                              required: false,
+                              allowZero: true,
+                            ),
                     onChanged: (_) => onChanged(),
                   );
                   final delBtn = (!readOnly && entries.length > 1 && onRemoveRow != null)

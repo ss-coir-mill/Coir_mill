@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
+import '../widgets/form_validation_helper.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
@@ -364,7 +365,7 @@ class GstInvoiceFormTab extends StatefulWidget {
 
 class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
   final _svc = InvoiceService();
-  final _form = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
   bool _loading = false;
   String? _loadError;
   bool _saving = false;
@@ -574,6 +575,12 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       _addItem();
     }
     _init();
+  }
+
+  @override
+  void dispose() {
+    _coordinator.dispose();
+    super.dispose();
   }
 
   @override
@@ -1434,7 +1441,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         'sub_type_name': null,
         'desc': TextEditingController(),
         'hsn': TextEditingController(),
-        'qty': TextEditingController(text: '1'),
+        'qty': TextEditingController(),
         'sec_qty': TextEditingController(),
         'rate': TextEditingController(),
         'sec_rate': TextEditingController(),
@@ -1570,7 +1577,8 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
 
   Future<void> _generate() async {
     setState(() => _errorMessage = null);
-    if (!_form.currentState!.validate()) return;
+    if (!await _coordinator.validateAndFocus()) return;
+    if (!mounted) return;
     if (_nameCtrl.text.trim().isEmpty) {
       setState(() => _errorMessage = 'Customer name is required.');
       return;
@@ -1919,7 +1927,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               ReadOnlyFieldDisplay(
-                label: label,
+                label: required ? '$label *' : label,
                 value: ctrl.text,
               ),
               if (state.hasError)
@@ -1927,7 +1935,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                   padding: const EdgeInsets.only(top: 4, left: 8),
                   child: Text(
                     state.errorText!,
-                    style: TextStyle(fontSize: 11.5, color: Colors.red.shade700),
+                    style: const TextStyle(fontSize: 12, color: Color(0xFFC62828), fontWeight: FontWeight.w500),
                   ),
                 ),
             ],
@@ -1940,18 +1948,17 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       child: TextFormField(
         controller: ctrl,
         keyboardType: keyboard,
-        decoration: InputDecoration(
-          labelText: label,
-          hintText: hint ?? (keyboard == TextInputType.number ? '0' : null),
-          border: const OutlineInputBorder(),
-          isDense: true,
+        decoration: appInputDecoration(
+          label: label,
+          required: required,
+          hintText: hint ?? (keyboard == TextInputType.number ? 'Enter value' : null),
           contentPadding: const EdgeInsets.symmetric(
             horizontal: 10,
             vertical: 10,
           ),
         ),
         validator: required
-            ? (v) => v == null || v.trim().isEmpty ? '$label is required' : null
+            ? (v) => AppValidators.requiredText(v, label)
             : null,
         onChanged: (v) {
           if (onChanged != null) onChanged(v);
@@ -2030,10 +2037,17 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     return SingleChildScrollView(
       padding: const EdgeInsets.all(14),
       child: Form(
-        key: _form,
+        key: _coordinator.formKey,
+        autovalidateMode: _coordinator.autovalidateMode,
+        onChanged: _coordinator.onFormChanged,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            const Padding(
+              padding: EdgeInsets.only(bottom: 8),
+              child: AppRequiredLegend(),
+            ),
+            ValidationSummaryBanner(coordinator: _coordinator),
             if (_errorMessage != null) ...[
               Container(
                 margin: const EdgeInsets.only(bottom: 12),
@@ -2513,17 +2527,29 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                               key: Key('gst_item_${i}_qty'),
                               controller: it['qty'],
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                              decoration: InputDecoration(
-                                labelText: (it['unit'] as TextEditingController).text.trim().isNotEmpty
+                              decoration: appInputDecoration(
+                                label: (it['unit'] as TextEditingController).text.trim().isNotEmpty
                                     ? 'Qty ($priUnitLabel)'
                                     : 'Qty',
-                                border: const OutlineInputBorder(),
-                                isDense: true,
+                                required: true,
+                                hintText: 'Enter qty',
                                 contentPadding: const EdgeInsets.symmetric(
                                   horizontal: 10,
                                   vertical: 10,
                                 ),
                               ),
+                              validator: (v) {
+                                final secTxt = (it['sec_qty'] as TextEditingController?)?.text.trim() ?? '';
+                                if (!isAutoItem && hasSec && (v == null || v.trim().isEmpty) && (double.tryParse(secTxt) ?? 0.0) > 0) {
+                                  return null;
+                                }
+                                return AppValidators.numberField(
+                                  v,
+                                  'Quantity',
+                                  required: true,
+                                  allowZero: false,
+                                );
+                              },
                               onChanged: (val) => setState(() {
                                 it['qty_source'] = 'primary';
                                 final isAuto = it['auto_convert'] == true;
@@ -2581,16 +2607,21 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                               key: Key('gst_item_${i}_rate'),
                               controller: it['rate'],
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                              decoration: InputDecoration(
-                                labelText: hasSec
+                              decoration: appInputDecoration(
+                                label: hasSec
                                     ? 'Unit Price / $priUnitLabel (${FormatService.currencySymbol})'
                                     : 'Unit Price (${FormatService.currencySymbol})',
-                                border: const OutlineInputBorder(),
-                                isDense: true,
+                                hintText: 'Enter unit price',
                                 contentPadding: const EdgeInsets.symmetric(
                                   horizontal: 10,
                                   vertical: 10,
                                 ),
+                              ),
+                              validator: (v) => AppValidators.numberField(
+                                v,
+                                'Unit Price',
+                                required: false,
+                                allowZero: true,
                               ),
                               onChanged: (val) => setState(() {
                                 it['price_source'] = 'primary';
@@ -3299,7 +3330,15 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                             items: accList,
                             lookupCategory: 'Payment Account',
                             labelText: 'Payment Account',
+                            isRequired: (double.tryParse(_paidAmountCtrl.text.trim()) ?? 0.0) > 0 && !_useMultiSplits,
                             isDense: true,
+                            validator: (v) {
+                              final paid = double.tryParse(_paidAmountCtrl.text.trim()) ?? 0.0;
+                              if (paid > 0 && !_useMultiSplits && (v == null || v.trim().isEmpty)) {
+                                return 'Select Payment Account';
+                              }
+                              return null;
+                            },
                             onRefreshRequested: () async {
                               final refreshed = await Provider.of<ApiService>(context, listen: false)
                                   .getAppConfigurations(category: 'Payment Account', status: 'Active');

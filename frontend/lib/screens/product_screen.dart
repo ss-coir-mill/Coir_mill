@@ -6,6 +6,7 @@ import '../services/format_service.dart';
 import '../providers/company_provider.dart';
 import '../widgets/custom_scaffold.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
+import '../widgets/form_validation_helper.dart';
 
 class ProductScreen extends StatefulWidget {
   const ProductScreen({super.key});
@@ -367,17 +368,17 @@ class _ProductScreenState extends State<ProductScreen> {
     final isEdit = product != null;
     final nameCtrl = TextEditingController(text: isEdit ? (product['name']?.toString() ?? '') : '');
     final convCtrl = TextEditingController(
-      text: isEdit ? (product['conversion_factor'] ?? 1.0).toString() : '1.0',
+      text: isEdit ? (product['conversion_factor'] ?? 1.0).toString() : '',
     );
     final hsnCtrl = TextEditingController(text: isEdit ? (product['hsn_code']?.toString() ?? '') : '');
     final gstCtrl = TextEditingController(
-      text: isEdit ? (product['gst_rate'] ?? 0.0).toString() : '0.0',
+      text: isEdit ? ((product['gst_rate'] ?? 0.0) > 0 ? product['gst_rate'].toString() : '') : '',
     );
     final sellingPriceCtrl = TextEditingController(
-      text: isEdit ? (product['default_selling_price'] ?? 0.0).toString() : '0.0',
+      text: isEdit ? ((product['default_selling_price'] ?? 0.0) > 0 ? product['default_selling_price'].toString() : '') : '',
     );
     final purchasePriceCtrl = TextEditingController(
-      text: isEdit ? (product['default_purchase_price'] ?? 0.0).toString() : '0.0',
+      text: isEdit ? ((product['default_purchase_price'] ?? 0.0) > 0 ? product['default_purchase_price'].toString() : '') : '',
     );
 
     int? selectedType = isEdit
@@ -422,8 +423,7 @@ class _ProductScreenState extends State<ProductScreen> {
     bool autoConvert = isEdit
         ? (product['auto_convert'] == 1 || product['auto_convert'] == true || product['auto_convert'] == '1')
         : false;
-    final prodFormKey = GlobalKey<FormState>();
-    final nameFocusNode = FocusNode();
+    final coordinator = FormValidationCoordinator();
 
     showDialog(
       context: context,
@@ -460,23 +460,33 @@ class _ProductScreenState extends State<ProductScreen> {
             constraints: const BoxConstraints(maxWidth: 480),
             child: SingleChildScrollView(
               child: Form(
-                key: prodFormKey,
+                key: coordinator.formKey,
+                autovalidateMode: coordinator.autovalidateMode,
+                onChanged: coordinator.onFormChanged,
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 8),
+                      child: AppRequiredLegend(),
+                    ),
+                    ValidationSummaryBanner(coordinator: coordinator),
                     TextFormField(
                       controller: nameCtrl,
-                      focusNode: nameFocusNode,
-                      decoration: const InputDecoration(
-                        labelText: "Product Name * (e.g. Brown Fiber)",
-                        border: OutlineInputBorder(),
+                      decoration: appInputDecoration(
+                        label: "Product Name",
+                        required: true,
+                        hintText: "e.g. Brown Fiber",
                       ),
-                      validator: (v) => (v == null || v.trim().isEmpty) ? 'Product Name is required' : null,
+                      validator: (v) => AppValidators.requiredText(v, 'Product Name'),
                     ),
                     const SizedBox(height: 12),
                     ContextualLookupDropdown(
                       value: _findTypeById(selectedType)?['name']?.toString(),
-                      labelText: "Product Type *",
+                      labelText: "Product Type",
+                      isRequired: true,
+                      hintText: "Select product type",
                       items: _types.map((t) => t['name']?.toString() ?? '').where((n) => n.isNotEmpty).toList(),
                       lookupCategory: "Product Type",
                       validator: (v) => (v == null || v.trim().isEmpty || selectedType == null) ? 'Product Type is required' : null,
@@ -589,8 +599,10 @@ class _ProductScreenState extends State<ProductScreen> {
                 ContextualLookupDropdown(
                   value: selectedPrimary,
                   labelText: "Primary Unit",
+                  isRequired: true,
                   items: _unitTypes.where((u) => u != 'None').toList(),
                   lookupCategory: "Unit of Measurement",
+                  validator: (v) => AppValidators.requiredDropdown(v, 'Primary Unit'),
                   onRefreshRequested: () async {
                     final uomConfigs = await Provider.of<ApiService>(context, listen: false)
                         .getAppConfigurations(category: 'Unit of Measurement', status: 'Active');
@@ -653,48 +665,77 @@ class _ProductScreenState extends State<ProductScreen> {
                   },
                 ),
                 const SizedBox(height: 8),
-                TextField(
+                TextFormField(
                   controller: convCtrl,
-                  decoration: const InputDecoration(
-                    labelText: "Conversion Factor",
+                  decoration: appInputDecoration(
+                    label: "Conversion Factor",
+                    hintText: "Enter factor (default 1.0)",
                     helperText: "1 Secondary unit = X Primary units",
                   ),
-                  keyboardType: TextInputType.number,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  validator: (v) => AppValidators.numberField(
+                    v,
+                    'Conversion Factor',
+                    required: false,
+                    allowZero: false,
+                  ),
                 ),
                 const SizedBox(height: 12),
-                TextField(
+                TextFormField(
                   controller: hsnCtrl,
-                  decoration: const InputDecoration(
-                    labelText: "HSN Code",
+                  decoration: appInputDecoration(
+                    label: "HSN Code",
+                    hintText: "Enter HSN / SAC code",
                     helperText: "Harmonized System of Nomenclature code",
                   ),
                 ),
                 const SizedBox(height: 12),
-                TextField(
+                TextFormField(
                   controller: gstCtrl,
-                  decoration: const InputDecoration(
-                    labelText: "GST Rate (%)",
-                    helperText: "e.g. 5.0, 12.0, 18.0",
+                  decoration: appInputDecoration(
+                    label: "GST Rate (%)",
+                    hintText: "e.g. 5.0, 12.0, 18.0",
                   ),
-                  keyboardType: TextInputType.number,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  validator: (v) => AppValidators.numberField(
+                    v,
+                    'GST Rate',
+                    required: false,
+                    allowZero: true,
+                    max: 100,
+                  ),
                 ),
                 const SizedBox(height: 12),
-                TextField(
+                TextFormField(
                   controller: sellingPriceCtrl,
-                  decoration: InputDecoration(
-                    labelText: "Default Selling Price",
+                  decoration: appInputDecoration(
+                    label: "Default Selling Price",
+                    hintText: "Enter default selling price",
                     prefixText: "${FormatService.currencySymbol} ",
                   ),
-                  keyboardType: TextInputType.number,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  validator: (v) => AppValidators.numberField(
+                    v,
+                    'Default Selling Price',
+                    required: false,
+                    allowZero: true,
+                  ),
                 ),
                 const SizedBox(height: 12),
-                TextField(
+                TextFormField(
                   controller: purchasePriceCtrl,
-                  decoration: InputDecoration(
-                    labelText: "Default Purchase Price",
+                  decoration: appInputDecoration(
+                    label: "Default Purchase Price",
+                    hintText: "Enter default purchase price",
                     prefixText: "${FormatService.currencySymbol} ",
                   ),
-                  keyboardType: TextInputType.number,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  validator: (v) => AppValidators.numberField(
+                    v,
+                    'Default Purchase Price',
+                    required: false,
+                    allowZero: true,
+                  ),
                 ),
               ],
             ),
@@ -708,14 +749,10 @@ class _ProductScreenState extends State<ProductScreen> {
             ),
             ElevatedButton(
               onPressed: () async {
+                if (!await coordinator.validateAndFocus()) return;
+                if (!context.mounted) return;
                 final trimmedName = nameCtrl.text.trim();
-                final validForm = prodFormKey.currentState?.validate() ?? false;
-                if (!validForm || trimmedName.isEmpty || selectedType == null) {
-                  if (trimmedName.isEmpty) {
-                    nameFocusNode.requestFocus();
-                  }
-                  return;
-                }
+                if (trimmedName.isEmpty || selectedType == null) return;
                 final validSubTypeId = subTypesFor(selectedType).any((s) => _toInt(s['id']) == selectedSubType)
                     ? selectedSubType
                     : null;

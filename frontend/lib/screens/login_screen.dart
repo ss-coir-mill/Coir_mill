@@ -8,6 +8,7 @@ import '../providers/company_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'company_select_screen.dart';
 import 'admin/super_admin_landing_screen.dart';
+import '../widgets/form_validation_helper.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({Key? key}) : super(key: key);
@@ -17,6 +18,7 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
+  final _coordinator = FormValidationCoordinator();
   final _usernameController = TextEditingController();
   final _passwordController = TextEditingController();
   bool _isLoading = false;
@@ -33,12 +35,17 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   void dispose() {
+    _coordinator.dispose();
     _usernameController.dispose();
     _passwordController.dispose();
     super.dispose();
   }
 
   Future<void> _login() async {
+    if (!await _coordinator.validateAndFocus()) {
+      if (mounted) setState(() {});
+      return;
+    }
     if (!mounted) return;
     setState(() => _isLoading = true);
     final apiService = Provider.of<ApiService>(context, listen: false);
@@ -143,6 +150,7 @@ class _LoginScreenState extends State<LoginScreen> {
   void _showServerSettingsDialog() {
     final apiService = Provider.of<ApiService>(context, listen: false);
     final urlController = TextEditingController(text: apiService.baseUrl);
+    final dlgCoordinator = FormValidationCoordinator();
     String? testStatus;
     bool isTesting = false;
 
@@ -158,24 +166,40 @@ class _LoginScreenState extends State<LoginScreen> {
             ],
           ),
           content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  "Configure the cloud backend server connected to the Hostinger MySQL database:",
-                  style: TextStyle(fontSize: 13, color: Colors.grey),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: urlController,
-                  decoration: const InputDecoration(
-                    labelText: "Server URL",
-                    hintText: "https://api.am.veininfotech.com",
-                    border: OutlineInputBorder(),
-                    prefixIcon: Icon(Icons.link),
+            child: Form(
+              key: dlgCoordinator.formKey,
+              autovalidateMode: dlgCoordinator.autovalidateMode,
+              onChanged: dlgCoordinator.onFormChanged,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    "Configure the cloud backend server connected to the Hostinger MySQL database:",
+                    style: TextStyle(fontSize: 13, color: Colors.grey),
                   ),
-                ),
+                  const SizedBox(height: 8),
+                  const AppRequiredLegend(),
+                  const SizedBox(height: 8),
+                  ValidationSummaryBanner(coordinator: dlgCoordinator),
+                  TextFormField(
+                    controller: urlController,
+                    decoration: appInputDecoration(
+                      label: "Server URL",
+                      required: true,
+                      hintText: "https://api.am.veininfotech.com",
+                      prefixIcon: const Icon(Icons.link),
+                    ),
+                    validator: (v) {
+                      final req = AppValidators.requiredText(v, 'Server URL');
+                      if (req != null) return req;
+                      final uri = Uri.tryParse(v!.trim());
+                      if (uri == null || !uri.hasScheme || !uri.hasAuthority) {
+                        return 'Enter a valid http:// or https:// server URL';
+                      }
+                      return null;
+                    },
+                  ),
                 const SizedBox(height: 10),
                 Wrap(
                   spacing: 8,
@@ -291,6 +315,7 @@ class _LoginScreenState extends State<LoginScreen> {
               ],
             ),
           ),
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
@@ -298,24 +323,29 @@ class _LoginScreenState extends State<LoginScreen> {
             ),
             ElevatedButton(
               onPressed: () async {
+                if (!await dlgCoordinator.validateAndFocus()) {
+                  setDialogState(() {});
+                  return;
+                }
                 final newUrl = urlController.text.trim();
-                if (newUrl.isNotEmpty) {
-                  await apiService.setBaseUrl(newUrl);
-                  if (mounted) {
-                    setState(() {});
-                    Navigator.pop(ctx);
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text("Server URL updated: $newUrl")),
-                    );
-                  }
+                await apiService.setBaseUrl(newUrl);
+                if (mounted) {
+                  setState(() {});
+                  Navigator.pop(ctx);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text("Server URL updated: $newUrl")),
+                  );
                 }
               },
               child: const Text("Save"),
             ),
-          ],
+            ],
         ),
       ),
-    );
+    ).whenComplete(() {
+      dlgCoordinator.dispose();
+      urlController.dispose();
+    });
   }
 
   @override
@@ -336,29 +366,40 @@ class _LoginScreenState extends State<LoginScreen> {
       body: Center(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(32.0),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.account_balance, size: 64, color: Colors.teal),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _usernameController,
-                decoration: const InputDecoration(
-                  labelText: "Username",
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.person),
+          child: Form(
+            key: _coordinator.formKey,
+            autovalidateMode: _coordinator.autovalidateMode,
+            onChanged: _coordinator.onFormChanged,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.account_balance, size: 64, color: Colors.teal),
+                const SizedBox(height: 12),
+                const AppRequiredLegend(),
+                const SizedBox(height: 12),
+                ValidationSummaryBanner(coordinator: _coordinator),
+                TextFormField(
+                  controller: _usernameController,
+                  decoration: appInputDecoration(
+                    label: "Username",
+                    required: true,
+                    hintText: "Enter username",
+                    prefixIcon: const Icon(Icons.person),
+                  ),
+                  validator: (v) => AppValidators.requiredText(v, 'Username'),
                 ),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _passwordController,
-                decoration: const InputDecoration(
-                  labelText: "Password",
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.lock),
+                const SizedBox(height: 16),
+                TextFormField(
+                  controller: _passwordController,
+                  decoration: appInputDecoration(
+                    label: "Password",
+                    required: true,
+                    hintText: "Enter password",
+                    prefixIcon: const Icon(Icons.lock),
+                  ),
+                  obscureText: true,
+                  validator: (v) => AppValidators.requiredText(v, 'Password'),
                 ),
-                obscureText: true,
-              ),
               const SizedBox(height: 12),
               InkWell(
                 onTap: _showServerSettingsDialog,
@@ -398,6 +439,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                     ),
             ],
+          ),
           ),
         ),
       ),

@@ -1,4 +1,4 @@
-import '../../widgets/maintenance_form_dialog.dart';
+import 'maintenance_form_screen.dart';
 import '../../widgets/document_capture_helper.dart';
 import '../../providers/company_provider.dart';
 import 'package:flutter/material.dart';
@@ -112,14 +112,15 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
   }
 
   Future<void> _openMaintenanceDialog() async {
-    final res = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => MaintenanceFormDialog(
-        preselectedAssetId: widget.assetId,
-        onSaved: () {
-          _loadAsset();
-        },
+    final res = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => MaintenanceFormScreen(
+          preselectedAssetId: widget.assetId,
+          onSaved: () {
+            _loadAsset();
+          },
+        ),
       ),
     );
     if (res == true) {

@@ -5,6 +5,7 @@ import '../services/api_service.dart';
 import '../services/format_service.dart';
 import '../services/transaction_service.dart';
 import 'payment_splits_editor.dart';
+import 'form_validation_helper.dart';
 import '../providers/company_provider.dart';
 
 /// Modal dialog for recording an employee advance payment.
@@ -22,7 +23,7 @@ class EmployeeAdvanceDialog extends StatefulWidget {
 }
 
 class _EmployeeAdvanceDialogState extends State<EmployeeAdvanceDialog> {
-  final _formKey = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
   final TransactionService _txnService = TransactionService();
 
   bool _isLoading = true;
@@ -61,6 +62,10 @@ class _EmployeeAdvanceDialogState extends State<EmployeeAdvanceDialog> {
 
   @override
   void dispose() {
+    _coordinator.dispose();
+    for (final s in _splitEntries) {
+      s.dispose();
+    }
     _amountController.dispose();
     _referenceController.dispose();
     _remarksController.dispose();
@@ -192,13 +197,8 @@ class _EmployeeAdvanceDialogState extends State<EmployeeAdvanceDialog> {
       return;
     }
 
-    if (!_formKey.currentState!.validate()) return;
-    if (_selectedEmployeeId == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select an employee.')),
-      );
-      return;
-    }
+    if (!await _coordinator.validateAndFocus()) return;
+    if (_selectedEmployeeId == null) return;
 
     final double splitTotal = PaymentSplitsHelper.totalAmount(_splitEntries);
     final double enteredAmt = double.tryParse(_amountController.text.trim()) ?? 0.0;
@@ -290,7 +290,9 @@ class _EmployeeAdvanceDialogState extends State<EmployeeAdvanceDialog> {
             : SingleChildScrollView(
                 padding: const EdgeInsets.all(24),
                 child: Form(
-                  key: _formKey,
+                  key: _coordinator.formKey,
+                  autovalidateMode: _coordinator.autovalidateMode,
+                  onChanged: _coordinator.onFormChanged,
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -360,17 +362,23 @@ class _EmployeeAdvanceDialogState extends State<EmployeeAdvanceDialog> {
                           ],
                         ),
                       ),
-                      const SizedBox(height: 20),
+                      const SizedBox(height: 12),
+                      const AppRequiredLegend(),
+                      const SizedBox(height: 10),
+                      ValidationSummaryBanner(coordinator: _coordinator),
 
                       // Employee Selection Dropdown
                       DropdownButtonFormField<int>(
                         value: _selectedEmployeeId,
                         isExpanded: true,
-                        decoration: InputDecoration(
-                          labelText: 'Employee *',
+                        decoration: appInputDecoration(
+                          label: 'Employee',
+                          required: true,
+                          hintText: 'Select employee',
                           prefixIcon: const Icon(Icons.person_outline),
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                           contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        ).copyWith(
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                         ),
                         items: _employees.map((emp) {
                           final empId = emp['id'] as int;
@@ -465,11 +473,13 @@ class _EmployeeAdvanceDialogState extends State<EmployeeAdvanceDialog> {
                             onTap: _pickDate,
                             borderRadius: BorderRadius.circular(8),
                             child: InputDecorator(
-                              decoration: InputDecoration(
-                                labelText: 'Advance Date *',
+                              decoration: appInputDecoration(
+                                label: 'Advance Date',
+                                required: true,
                                 prefixIcon: const Icon(Icons.calendar_today, size: 20),
-                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                                 contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                              ).copyWith(
+                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                               ),
                               child: Text(
                                 FormatService.formatDate(_selectedDate),
@@ -481,11 +491,14 @@ class _EmployeeAdvanceDialogState extends State<EmployeeAdvanceDialog> {
                           final amtField = TextFormField(
                             controller: _amountController,
                             keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                            decoration: InputDecoration(
-                              labelText: 'Advance Amount *',
+                            decoration: appInputDecoration(
+                              label: 'Advance Amount',
+                              required: true,
+                              hintText: 'Enter advance amount',
                               prefixText: '${FormatService.currencySymbol} ',
-                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                               contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                            ).copyWith(
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                             ),
                             onChanged: (val) {
                               final parsed = double.tryParse(val.trim()) ?? 0.0;
@@ -494,16 +507,12 @@ class _EmployeeAdvanceDialogState extends State<EmployeeAdvanceDialog> {
                               }
                               setState(() {});
                             },
-                            validator: (val) {
-                              if (val == null || val.trim().isEmpty) {
-                                return 'Enter amount';
-                              }
-                              final num = double.tryParse(val.trim());
-                              if (num == null || num <= 0) {
-                                return 'Must be > 0';
-                              }
-                              return null;
-                            },
+                            validator: (val) => AppValidators.numberField(
+                              val,
+                              'Advance Amount',
+                              required: true,
+                              allowZero: false,
+                            ),
                           );
                           if (box.maxWidth < 340) {
                             return Column(

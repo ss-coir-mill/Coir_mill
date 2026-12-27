@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../providers/company_provider.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
+import '../widgets/form_validation_helper.dart';
 
 import 'dart:convert';
 import 'gst_invoice_screen.dart';
@@ -521,8 +522,8 @@ class _SalesListTabState extends State<SalesListTab> {
       discount: initialDiscount,
     );
 
-    final paidCtrl = TextEditingController(text: initialPaid > 0 ? initialPaid.toString() : '0');
-    final discCtrl = TextEditingController(text: initialDiscount > 0 ? initialDiscount.toString() : '0');
+    final paidCtrl = TextEditingController(text: initialPaid > 0 ? initialPaid.toString() : '');
+    final discCtrl = TextEditingController(text: initialDiscount > 0 ? initialDiscount.toString() : '');
     final balCtrl = TextEditingController(text: initialBal.toStringAsFixed(2));
     DateTime selectedPayDate = inv['payment_date'] != null
         ? (DateTime.tryParse(inv['payment_date']) ?? DateTime.now())
@@ -2391,9 +2392,9 @@ class _SalesOrderItemDraft {
     this.secondaryUnit = '',
     this.conversionFactor = 1.0,
     this.autoConvert = false,
-    String initialQty = '1',
+    String initialQty = '',
     String initialSecQty = '',
-    String initialPrice = '0',
+    String initialPrice = '',
     String initialSecPrice = '',
   }) : qtySource = 'primary',
        priceSource = 'primary',
@@ -2440,6 +2441,7 @@ class SalesOrderDialog extends StatefulWidget {
 }
 
 class _SalesOrderDialogState extends State<SalesOrderDialog> {
+  final _coordinator = FormValidationCoordinator();
   int? _selectedClientId;
   late List<dynamic> _clientsList;
   late DateTime _selectedDate;
@@ -2586,6 +2588,7 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
 
   @override
   void dispose() {
+    _coordinator.dispose();
     _notesCtrl.dispose();
     _remarksCtrl.dispose();
     _vehicleNoCtrl.dispose();
@@ -2805,7 +2808,9 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
   }
 
   Future<void> _handleSubmit() async {
-    if (_isSaving || _selectedClientId == null) return;
+    if (_isSaving) return;
+    if (!await _coordinator.validateAndFocus()) return;
+    if (_selectedClientId == null) return;
 
     final selectedItems = _items.where((it) => it.productId != null).toList();
     if (selectedItems.isEmpty) {
@@ -2955,22 +2960,37 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
       content: SizedBox(
         width: double.maxFinite,
         child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: DropdownButtonFormField<int>(
-                      value: _selectedClientId,
-                      isExpanded: true,
-                      decoration: const InputDecoration(labelText: "Client"),
-                      items: clientItems,
-                      onChanged: _isSaving
-                          ? null
-                          : (v) => setState(() => _selectedClientId = v),
+          child: Form(
+            key: _coordinator.formKey,
+            autovalidateMode: _coordinator.autovalidateMode,
+            onChanged: _coordinator.onFormChanged,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 8),
+                  child: AppRequiredLegend(),
+                ),
+                ValidationSummaryBanner(coordinator: _coordinator),
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<int>(
+                        value: _selectedClientId,
+                        isExpanded: true,
+                        decoration: appInputDecoration(
+                          label: "Client",
+                          required: true,
+                          hintText: "Select client",
+                        ),
+                        validator: (v) => AppValidators.requiredDropdown(v, 'Client'),
+                        items: clientItems,
+                        onChanged: _isSaving
+                            ? null
+                            : (v) => setState(() => _selectedClientId = v),
+                      ),
                     ),
-                  ),
                   const SizedBox(width: 6),
                   OutlinedButton.icon(
                     key: const Key('sales_add_client_shortcut'),
@@ -3137,12 +3157,13 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
                           key: Key('so_item_${i}_product'),
                           value: it.productId,
                           isExpanded: true,
-                          decoration: const InputDecoration(
-                            labelText: "Product",
-                            isDense: true,
-                            border: OutlineInputBorder(),
-                            contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                          decoration: appInputDecoration(
+                            label: "Product",
+                            required: true,
+                            hintText: "Select Product",
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                           ),
+                          validator: (v) => AppValidators.requiredDropdown(v, 'Product'),
                           hint: const Text("Select Product"),
                           items: productDropdownItems,
                           onChanged: _isSaving
@@ -3202,106 +3223,163 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
                         ],
                         const SizedBox(height: 10),
                         Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Expanded(
-                              child: TextField(
-                                key: Key('so_item_${i}_qty'),
-                                enabled: !_isSaving,
-                                controller: it.qtyCtrl,
-                                decoration: InputDecoration(
-                                  labelText: "Quantity ($pUnit)",
-                                  hintText: "0",
-                                  isDense: true,
-                                  border: const OutlineInputBorder(),
-                                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                                ),
-                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                onChanged: (v) => _syncPairedField(
-                                  it,
-                                  v,
-                                  isQuantity: true,
-                                  fromPrimary: true,
+                              child: FormField<String>(
+                                initialValue: it.qtyCtrl.text,
+                                validator: (_) {
+                                  if (!it.autoConvert && hasSec) {
+                                    final sec = double.tryParse(it.secQtyCtrl.text.trim()) ?? 0.0;
+                                    if (it.qtyCtrl.text.trim().isEmpty && sec > 0) return null;
+                                  }
+                                  return AppValidators.numberField(
+                                    it.qtyCtrl.text,
+                                    'Quantity',
+                                    required: true,
+                                    allowZero: false,
+                                  );
+                                },
+                                builder: (qtyState) => TextField(
+                                  key: Key('so_item_${i}_qty'),
+                                  enabled: !_isSaving,
+                                  controller: it.qtyCtrl,
+                                  decoration: appInputDecoration(
+                                    label: "Quantity ($pUnit)",
+                                    required: true,
+                                    hintText: "Enter quantity",
+                                    errorText: qtyState.errorText,
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                  ),
+                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                  onChanged: (v) {
+                                    qtyState.didChange(v);
+                                    _syncPairedField(
+                                      it,
+                                      v,
+                                      isQuantity: true,
+                                      fromPrimary: true,
+                                    );
+                                  },
                                 ),
                               ),
                             ),
                             const SizedBox(width: 8),
                             Expanded(
-                              child: TextField(
-                                key: Key('so_item_${i}_sec_qty'),
-                                enabled: !_isSaving && hasSec,
-                                controller: it.secQtyCtrl,
-                                decoration: InputDecoration(
-                                  labelText: hasSec ? "Quantity ($sUnitDisplay)" : "Quantity ($pUnit)",
-                                  hintText: hasSec ? "0" : "N/A",
-                                  filled: !hasSec,
-                                  fillColor: !hasSec ? Colors.grey.shade100 : null,
-                                  isDense: true,
-                                  border: const OutlineInputBorder(),
-                                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                              child: FormField<String>(
+                                initialValue: it.secQtyCtrl.text,
+                                validator: hasSec
+                                    ? (_) => AppValidators.numberField(
+                                          it.secQtyCtrl.text,
+                                          'Secondary Quantity',
+                                          required: false,
+                                          allowZero: true,
+                                        )
+                                    : null,
+                                builder: (secQtyState) => TextField(
+                                  key: Key('so_item_${i}_sec_qty'),
+                                  enabled: !_isSaving && hasSec,
+                                  controller: it.secQtyCtrl,
+                                  decoration: appInputDecoration(
+                                    label: hasSec ? "Quantity ($sUnitDisplay)" : "Quantity ($pUnit)",
+                                    hintText: hasSec ? "Enter qty" : "N/A",
+                                    errorText: secQtyState.errorText,
+                                    filled: !hasSec,
+                                    fillColor: !hasSec ? Colors.grey.shade100 : null,
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                  ),
+                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                  onChanged: !hasSec
+                                      ? null
+                                      : (v) {
+                                          secQtyState.didChange(v);
+                                          _syncPairedField(
+                                            it,
+                                            v,
+                                            isQuantity: true,
+                                            fromPrimary: false,
+                                          );
+                                        },
                                 ),
-                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                onChanged: !hasSec
-                                    ? null
-                                    : (v) => _syncPairedField(
-                                          it,
-                                          v,
-                                          isQuantity: true,
-                                          fromPrimary: false,
-                                        ),
                               ),
                             ),
                           ],
                         ),
                         const SizedBox(height: 10),
                         Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Expanded(
-                              child: TextField(
-                                key: Key('so_item_${i}_price'),
-                                enabled: !_isSaving,
-                                controller: it.priceCtrl,
-                                decoration: InputDecoration(
-                                  labelText: "Price / $pUnit",
-                                  prefixText: "${FormatService.currencySymbol} ",
-                                  hintText: "0.00",
-                                  isDense: true,
-                                  border: const OutlineInputBorder(),
-                                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                              child: FormField<String>(
+                                initialValue: it.priceCtrl.text,
+                                validator: (_) => AppValidators.numberField(
+                                  it.priceCtrl.text,
+                                  'Price',
+                                  required: false,
+                                  allowZero: true,
                                 ),
-                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                onChanged: (v) => _syncPairedField(
-                                  it,
-                                  v,
-                                  isQuantity: false,
-                                  fromPrimary: true,
+                                builder: (priceState) => TextField(
+                                  key: Key('so_item_${i}_price'),
+                                  enabled: !_isSaving,
+                                  controller: it.priceCtrl,
+                                  decoration: appInputDecoration(
+                                    label: "Price / $pUnit",
+                                    prefixText: "${FormatService.currencySymbol} ",
+                                    hintText: "Enter price",
+                                    errorText: priceState.errorText,
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                  ),
+                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                  onChanged: (v) {
+                                    priceState.didChange(v);
+                                    _syncPairedField(
+                                      it,
+                                      v,
+                                      isQuantity: false,
+                                      fromPrimary: true,
+                                    );
+                                  },
                                 ),
                               ),
                             ),
                             const SizedBox(width: 8),
                             Expanded(
-                              child: TextField(
-                                key: Key('so_item_${i}_sec_price'),
-                                enabled: !_isSaving && hasSec,
-                                controller: it.secPriceCtrl,
-                                decoration: InputDecoration(
-                                  labelText: hasSec ? "Price / $sUnitDisplay" : "Price / $pUnit",
-                                  prefixText: hasSec ? "${FormatService.currencySymbol} " : "",
-                                  hintText: hasSec ? "0.00" : "N/A",
-                                  filled: !hasSec,
-                                  fillColor: !hasSec ? Colors.grey.shade100 : null,
-                                  isDense: true,
-                                  border: const OutlineInputBorder(),
-                                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                              child: FormField<String>(
+                                initialValue: it.secPriceCtrl.text,
+                                validator: hasSec
+                                    ? (_) => AppValidators.numberField(
+                                          it.secPriceCtrl.text,
+                                          'Secondary Price',
+                                          required: false,
+                                          allowZero: true,
+                                        )
+                                    : null,
+                                builder: (secPriceState) => TextField(
+                                  key: Key('so_item_${i}_sec_price'),
+                                  enabled: !_isSaving && hasSec,
+                                  controller: it.secPriceCtrl,
+                                  decoration: appInputDecoration(
+                                    label: hasSec ? "Price / $sUnitDisplay" : "Price / $pUnit",
+                                    prefixText: hasSec ? "${FormatService.currencySymbol} " : "",
+                                    hintText: hasSec ? "Enter price" : "N/A",
+                                    errorText: secPriceState.errorText,
+                                    filled: !hasSec,
+                                    fillColor: !hasSec ? Colors.grey.shade100 : null,
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                  ),
+                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                  onChanged: !hasSec
+                                      ? null
+                                      : (v) {
+                                          secPriceState.didChange(v);
+                                          _syncPairedField(
+                                            it,
+                                            v,
+                                            isQuantity: false,
+                                            fromPrimary: false,
+                                          );
+                                        },
                                 ),
-                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                onChanged: !hasSec
-                                    ? null
-                                    : (v) => _syncPairedField(
-                                          it,
-                                          v,
-                                          isQuantity: false,
-                                          fromPrimary: false,
-                                        ),
                               ),
                             ),
                           ],
@@ -3423,6 +3501,7 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
               ],
             ],
           ),
+          ),
         ),
       ),
       actions: [
@@ -3505,6 +3584,7 @@ Future<Map<String, dynamic>?> showQuickClientFormDialog(
     return null;
   }
 
+  final clientCoordinator = FormValidationCoordinator();
   final result = await showDialog<Map<String, dynamic>?>(
     context: context,
     builder: (dialogCtx) => StatefulBuilder(
@@ -3513,34 +3593,73 @@ Future<Map<String, dynamic>?> showQuickClientFormDialog(
         content: SizedBox(
           width: 460,
           child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  key: const Key('client_form_name_field'),
-                  controller: nameCtrl,
-                  decoration: const InputDecoration(labelText: 'Company / Client Name *'),
-                ),
-                TextField(
-                  controller: contactCtrl,
-                  decoration: const InputDecoration(labelText: 'Contact Person'),
-                ),
-                TextField(
-                  controller: phoneCtrl,
-                  decoration: const InputDecoration(labelText: 'Phone'),
-                ),
-                TextField(
-                  controller: addressCtrl,
-                  decoration: const InputDecoration(labelText: 'Address'),
-                ),
-                TextField(
-                  controller: gstinCtrl,
-                  decoration: const InputDecoration(labelText: 'GSTIN'),
-                ),
-                TextField(
-                  controller: stateCtrl,
-                  decoration: const InputDecoration(labelText: 'State'),
-                ),
+            child: Form(
+              key: clientCoordinator.formKey,
+              autovalidateMode: clientCoordinator.autovalidateMode,
+              onChanged: clientCoordinator.onFormChanged,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 8),
+                    child: AppRequiredLegend(),
+                  ),
+                  ValidationSummaryBanner(coordinator: clientCoordinator),
+                  TextFormField(
+                    key: const Key('client_form_name_field'),
+                    controller: nameCtrl,
+                    decoration: appInputDecoration(
+                      label: 'Company / Client Name',
+                      required: true,
+                      hintText: 'Enter company or client name',
+                    ),
+                    validator: (v) => AppValidators.requiredText(v, 'Company / Client Name'),
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: contactCtrl,
+                    decoration: appInputDecoration(
+                      label: 'Contact Person',
+                      hintText: 'Enter contact person name',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: phoneCtrl,
+                    keyboardType: TextInputType.phone,
+                    decoration: appInputDecoration(
+                      label: 'Phone',
+                      hintText: 'Enter phone number',
+                    ),
+                    validator: (v) => AppValidators.phone(v, required: false),
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: addressCtrl,
+                    decoration: appInputDecoration(
+                      label: 'Address',
+                      hintText: 'Enter address',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: gstinCtrl,
+                    textCapitalization: TextCapitalization.characters,
+                    decoration: appInputDecoration(
+                      label: 'GSTIN',
+                      hintText: 'e.g. 33AAAAA0000A1Z5',
+                    ),
+                    validator: (v) => AppValidators.gstin(v, required: false),
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: stateCtrl,
+                    decoration: appInputDecoration(
+                      label: 'State',
+                      hintText: 'Enter state',
+                    ),
+                  ),
                 const SizedBox(height: 12),
                 ContextualLookupDropdown(
                   value: selectedGroup,
@@ -3681,6 +3800,7 @@ Future<Map<String, dynamic>?> showQuickClientFormDialog(
                 }),
               ],
             ),
+            ),
           ),
         ),
         actions: [
@@ -3691,16 +3811,9 @@ Future<Map<String, dynamic>?> showQuickClientFormDialog(
           ElevatedButton(
             key: const Key('client_form_save_btn'),
             onPressed: () async {
+              if (!await clientCoordinator.validateAndFocus()) return;
+              if (!dialogCtx.mounted) return;
               final trimmedName = nameCtrl.text.trim();
-              if (trimmedName.isEmpty) {
-                ScaffoldMessenger.of(dialogCtx).showSnackBar(
-                  const SnackBar(
-                    content: Text('Please enter Company / Client Name'),
-                    backgroundColor: Colors.orange,
-                  ),
-                );
-                return;
-              }
               final data = <String, dynamic>{
                 'company_name': trimmedName,
                 'contact_person': contactCtrl.text.trim(),

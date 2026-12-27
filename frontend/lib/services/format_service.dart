@@ -1327,6 +1327,13 @@ class FormatService extends ChangeNotifier {
         contentPadding: _inputPadding,
         labelStyle: TextStyle(color: mutedTextColor),
         hintStyle: TextStyle(color: mutedTextColor.withValues(alpha: 0.75)),
+        errorMaxLines: 3,
+        helperMaxLines: 2,
+        errorStyle: const TextStyle(
+          color: Color(0xFFC62828),
+          fontSize: 12,
+          fontWeight: FontWeight.w500,
+        ),
         border: OutlineInputBorder(
           borderRadius: rad,
           borderSide: BorderSide(color: borderCol, width: borderWidth),
@@ -1338,6 +1345,14 @@ class FormatService extends ChangeNotifier {
         focusedBorder: OutlineInputBorder(
           borderRadius: rad,
           borderSide: BorderSide(color: effectivePrimary, width: borderWidth + 0.5),
+        ),
+        errorBorder: OutlineInputBorder(
+          borderRadius: rad,
+          borderSide: BorderSide(color: const Color(0xFFC62828), width: borderWidth + 0.4),
+        ),
+        focusedErrorBorder: OutlineInputBorder(
+          borderRadius: rad,
+          borderSide: BorderSide(color: const Color(0xFFC62828), width: borderWidth + 0.9),
         ),
       ),
       dataTableTheme: DataTableThemeData(

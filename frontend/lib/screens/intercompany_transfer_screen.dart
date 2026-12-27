@@ -8,6 +8,7 @@ import '../services/api_service.dart';
 import '../services/format_service.dart';
 import '../services/transaction_service.dart';
 import '../widgets/custom_scaffold.dart';
+import '../widgets/form_validation_helper.dart';
 import '../widgets/payment_splits_editor.dart';
 import 'access_denied_screen.dart';
 
@@ -28,7 +29,7 @@ class IntercompanyTransferScreen extends StatefulWidget {
 
 class _IntercompanyTransferScreenState
     extends State<IntercompanyTransferScreen> {
-  final _formKey = GlobalKey<FormState>();
+  final _coordinator = FormValidationCoordinator();
   late final ApiService _apiService = widget.apiService ?? ApiService();
   late final TransactionService _txnService =
       widget.txnService ?? TransactionService();
@@ -66,6 +67,7 @@ class _IntercompanyTransferScreenState
 
   @override
   void dispose() {
+    _coordinator.dispose();
     for (final s in _sourceSplits) {
       s.dispose();
     }
@@ -282,7 +284,8 @@ class _IntercompanyTransferScreenState
   }
 
   Future<void> _submitTransfer() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (!await _coordinator.validateAndFocus()) return;
+    if (!mounted) return;
 
     final double enteredAmt = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
     final double splitTot = PaymentSplitsHelper.totalAmount(_sourceSplits);
@@ -444,12 +447,19 @@ class _IntercompanyTransferScreenState
                   ),
                 )
               : Form(
-                  key: _formKey,
+                  key: _coordinator.formKey,
+                  autovalidateMode: _coordinator.autovalidateMode,
+                  onChanged: _coordinator.onFormChanged,
                   child: SingleChildScrollView(
                     padding: const EdgeInsets.all(16),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
+                        const Padding(
+                          padding: EdgeInsets.only(bottom: 8),
+                          child: AppRequiredLegend(),
+                        ),
+                        ValidationSummaryBanner(coordinator: _coordinator),
                         Container(
                           padding: const EdgeInsets.all(12),
                           decoration: BoxDecoration(
@@ -492,10 +502,10 @@ class _IntercompanyTransferScreenState
                                   key: const Key('ict_transfer_date_field'),
                                   onTap: _selectDate,
                                   child: InputDecorator(
-                                    decoration: const InputDecoration(
-                                      labelText: 'Transfer Date *',
-                                      border: OutlineInputBorder(),
-                                      prefixIcon: Icon(Icons.calendar_today),
+                                    decoration: appInputDecoration(
+                                      label: 'Transfer Date',
+                                      required: true,
+                                      prefixIcon: const Icon(Icons.calendar_today),
                                     ),
                                     child: Text(
                                       FormatService.formatDate(_txnDate),
@@ -513,13 +523,11 @@ class _IntercompanyTransferScreenState
                                     FilteringTextInputFormatter.allow(
                                         RegExp(r'^\d*\.?\d{0,2}')),
                                   ],
-                                  decoration: InputDecoration(
-                                    labelText:
-                                        'Total Transfer Amount (${FormatService.currencySymbol}) *',
-                                    border: const OutlineInputBorder(),
-                                    prefixIcon:
-                                        Icon(FormatService.currencyIcon),
+                                  decoration: appInputDecoration(
+                                    label: 'Total Transfer Amount (${FormatService.currencySymbol})',
+                                    required: true,
                                     hintText: 'Enter total amount to transfer',
+                                    prefixIcon: Icon(FormatService.currencyIcon),
                                   ),
                                   onChanged: (val) {
                                     final parsed =
@@ -732,11 +740,11 @@ class _IntercompanyTransferScreenState
                                     key: const Key('ict_target_company_dropdown'),
                                     initialValue: _selectedTargetCompanyId,
                                     isExpanded: true,
-                                    decoration: const InputDecoration(
-                                      labelText:
-                                          'To Company (Same Organization) *',
-                                      border: OutlineInputBorder(),
-                                      prefixIcon: Icon(Icons.business),
+                                    decoration: appInputDecoration(
+                                      label: 'To Company (Same Organization)',
+                                      required: true,
+                                      hintText: 'Select destination company',
+                                      prefixIcon: const Icon(Icons.business),
                                     ),
                                     items: _targetCompanies.map((c) {
                                       final id = (c['id'] as num?)?.toInt();

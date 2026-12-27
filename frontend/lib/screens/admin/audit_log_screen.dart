@@ -6,6 +6,7 @@ import '../../providers/company_provider.dart';
 import '../../services/api_service.dart';
 import '../../services/format_service.dart';
 import '../../widgets/custom_scaffold.dart';
+import '../../widgets/form_validation_helper.dart';
 import '../../widgets/styled_tab_bar.dart';
 
 class _FilterChoice {
@@ -439,66 +440,99 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
   }
 
   Future<void> _confirmReverseActivity(Map<String, dynamic> log) async {
-    final reasonCtrl = TextEditingController(text: 'Correction via Activity History');
+    final coordinator = FormValidationCoordinator();
+    final reasonCtrl = TextEditingController();
     final entityType = (log['entity_type'] ?? '').toString();
     final rawEid = int.tryParse(log['entity_id']?.toString() ?? '');
-    if (rawEid == null) return;
+    if (rawEid == null) {
+      coordinator.dispose();
+      reasonCtrl.dispose();
+      return;
+    }
     final label = (log['entity_label'] ?? '${log['entity_name']} #$rawEid').toString();
 
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Create Compensating Reversal?'),
-        content: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 460),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'A compensating reversal entry will be created for "$label" while preserving original accounting & stock history.',
-                style: const TextStyle(fontSize: 13),
+    bool? confirmed;
+    try {
+      confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDlg) => AlertDialog(
+            title: const Text('Create Compensating Reversal?'),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 460),
+              child: Form(
+                key: coordinator.formKey,
+                autovalidateMode: coordinator.autovalidateMode,
+                onChanged: coordinator.onFormChanged,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'A compensating reversal entry will be created for "$label" while preserving original accounting & stock history.',
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                    const SizedBox(height: 8),
+                    const AppRequiredLegend(),
+                    const SizedBox(height: 8),
+                    ValidationSummaryBanner(coordinator: coordinator),
+                    if (log['reversibility_reason'] != null && log['reversibility_reason'].toString().trim().isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.orange.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.orange.shade200),
+                        ),
+                        child: Text(
+                          log['reversibility_reason'].toString(),
+                          style: TextStyle(fontSize: 12, color: Colors.orange.shade900),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: reasonCtrl,
+                      decoration: appInputDecoration(
+                        label: 'Reversal Reason',
+                        required: true,
+                        hintText: 'e.g. Correction via Activity History',
+                      ),
+                      maxLines: 2,
+                      validator: (v) => AppValidators.requiredText(v, 'Reversal Reason'),
+                    ),
+                  ],
+                ),
               ),
-              if (log['reversibility_reason'] != null && log['reversibility_reason'].toString().trim().isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Colors.orange.shade50,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.orange.shade200),
-                  ),
-                  child: Text(
-                    log['reversibility_reason'].toString(),
-                    style: TextStyle(fontSize: 12, color: Colors.orange.shade900),
-                  ),
-                ),
-              ],
-              const SizedBox(height: 12),
-              TextField(
-                controller: reasonCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Reversal Reason *',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-                maxLines: 2,
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: Colors.deepOrange),
+                icon: const Icon(Icons.undo, size: 17),
+                label: const Text('Create Reversal'),
+                onPressed: () async {
+                  if (!await coordinator.validateAndFocus()) {
+                    setDlg(() {});
+                    return;
+                  }
+                  if (ctx.mounted) Navigator.pop(ctx, true);
+                },
               ),
             ],
           ),
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton.icon(
-            style: FilledButton.styleFrom(backgroundColor: Colors.deepOrange),
-            icon: const Icon(Icons.undo, size: 17),
-            label: const Text('Create Reversal'),
-            onPressed: () => Navigator.pop(ctx, true),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
+      );
+    } finally {
+      coordinator.dispose();
+    }
+    if (confirmed != true || !mounted) {
+      reasonCtrl.dispose();
+      return;
+    }
+    final reasonText = reasonCtrl.text.trim();
+    reasonCtrl.dispose();
 
     try {
       final cp = Provider.of<CompanyProvider>(context, listen: false);
@@ -508,7 +542,7 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
             'entity_type': entityType,
             'entity_id': rawEid,
             if (log['id'] != null) 'audit_log_id': log['id'],
-            'reason': reasonCtrl.text.trim().isEmpty ? 'Authorized reversal' : reasonCtrl.text.trim(),
+            'reason': reasonText,
           }
         ],
         companyId: cp.isSuperAdmin ? null : cp.currentCompanyId,
