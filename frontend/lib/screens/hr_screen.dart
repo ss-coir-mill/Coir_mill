@@ -7322,7 +7322,7 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
   late List<Map<String, dynamic>> _jobTypes;
   late String _selectedJobType;
   final TextEditingController _priceCtrl = TextEditingController();
-  final TextEditingController _qtyCtrl = TextEditingController();
+  final TextEditingController _qtyCtrl = TextEditingController(text: '1');
   late DateTime _selectedDate;
   late TextEditingController _dateCtrl;
   final TextEditingController _remarksCtrl = TextEditingController();

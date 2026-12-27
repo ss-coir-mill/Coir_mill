@@ -663,3 +663,80 @@ class _AppDateFormFieldState extends FormFieldState<DateTime> {
     }
   }
 }
+
+/// Drop-in `FormField<String>` wrapper around `TextField` that keeps
+/// `FormFieldState` synchronized with programmatic `controller.text` updates
+/// while attaching [fieldKey] directly to the underlying [TextField].
+class AppSyncedTextFormField extends FormField<String> {
+  final TextEditingController controller;
+
+  AppSyncedTextFormField({
+    super.key,
+    Key? fieldKey,
+    required this.controller,
+    bool enabled = true,
+    bool readOnly = false,
+    TextInputType? keyboardType,
+    InputDecoration decoration = const InputDecoration(),
+    ValueChanged<String>? onChanged,
+    super.validator,
+    super.autovalidateMode,
+  }) : super(
+          initialValue: controller.text,
+          enabled: enabled,
+          builder: (state) {
+            return TextField(
+              key: fieldKey,
+              enabled: enabled,
+              readOnly: readOnly,
+              controller: controller,
+              keyboardType: keyboardType,
+              decoration: decoration.copyWith(errorText: state.errorText),
+              onChanged: enabled && !readOnly
+                  ? (v) {
+                      state.didChange(v);
+                      onChanged?.call(v);
+                    }
+                  : null,
+            );
+          },
+        );
+
+  @override
+  FormFieldState<String> createState() => _AppSyncedTextFormFieldState();
+}
+
+class _AppSyncedTextFormFieldState extends FormFieldState<String> {
+  AppSyncedTextFormField get _typedWidget => widget as AppSyncedTextFormField;
+
+  @override
+  void initState() {
+    super.initState();
+    _typedWidget.controller.addListener(_handleControllerChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant AppSyncedTextFormField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != _typedWidget.controller) {
+      oldWidget.controller.removeListener(_handleControllerChanged);
+      _typedWidget.controller.addListener(_handleControllerChanged);
+      if (_typedWidget.controller.text != value) {
+        setValue(_typedWidget.controller.text);
+      }
+    }
+  }
+
+  void _handleControllerChanged() {
+    final text = _typedWidget.controller.text;
+    if (text != value) {
+      didChange(text);
+    }
+  }
+
+  @override
+  void dispose() {
+    _typedWidget.controller.removeListener(_handleControllerChanged);
+    super.dispose();
+  }
+}

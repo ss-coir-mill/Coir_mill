@@ -786,7 +786,7 @@ class _ProductionAddEditDialogState extends State<ProductionAddEditDialog> {
   final _coordinator = FormValidationCoordinator();
   final _priQtyCtrl = TextEditingController();
   final _secQtyCtrl = TextEditingController();
-  final _manualRmQtyCtrl = TextEditingController();
+  final _manualRmQtyCtrl = TextEditingController(text: '1.0');
   final _remarksCtrl = TextEditingController();
   bool _isUpdatingQty = false;
   bool _saveAsPermanentRatio = true;
@@ -1215,68 +1215,52 @@ class _ProductionAddEditDialogState extends State<ProductionAddEditDialog> {
                 const SizedBox(height: 10),
                 LayoutBuilder(
                   builder: (ctx, box) {
-                    final priField = FormField<String>(
-                      initialValue: _priQtyCtrl.text,
-                      validator: (_) {
+                    final priField = AppSyncedTextFormField(
+                      fieldKey: const Key('prod_pri_qty_field'),
+                      enabled: !_saving,
+                      controller: _priQtyCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: appInputDecoration(
+                        label: "Primary Qty ($pUnit)",
+                        required: !hasSec || autoConv,
+                        hintText: "Enter quantity",
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                      ),
+                      validator: (v) {
                         if (!autoConv && hasSec) {
                           final sec = double.tryParse(_secQtyCtrl.text.replaceAll(',', '').trim()) ?? 0.0;
-                          if (_priQtyCtrl.text.trim().isEmpty && sec > 0) return null;
+                          if ((v ?? _priQtyCtrl.text).trim().isEmpty && sec > 0) return null;
                         }
                         return AppValidators.numberField(
-                          _priQtyCtrl.text.replaceAll(',', ''),
+                          (v ?? _priQtyCtrl.text).replaceAll(',', ''),
                           'Primary Quantity',
                           required: true,
                           allowZero: false,
                         );
                       },
-                      builder: (priState) => TextField(
-                        key: const Key('prod_pri_qty_field'),
-                        enabled: !_saving,
-                        controller: _priQtyCtrl,
-                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                        decoration: appInputDecoration(
-                          label: "Primary Qty ($pUnit)",
-                          required: !hasSec || autoConv,
-                          hintText: "Enter quantity",
-                          errorText: priState.errorText,
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                        ),
-                        onChanged: (v) {
-                          priState.didChange(v);
-                          _onQtyChanged(v, fromPrimary: true);
-                        },
-                      ),
+                      onChanged: (v) => _onQtyChanged(v, fromPrimary: true),
                     );
-                    final secField = FormField<String>(
-                      initialValue: _secQtyCtrl.text,
+                    final secField = AppSyncedTextFormField(
+                      fieldKey: const Key('prod_sec_qty_field'),
+                      enabled: !_saving && hasSec,
+                      controller: _secQtyCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: appInputDecoration(
+                        label: hasSec ? "Secondary Qty ($sUnit)" : "Secondary Qty",
+                        hintText: hasSec ? "Enter qty" : "N/A",
+                        filled: !hasSec,
+                        fillColor: !hasSec ? Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45) : null,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                      ),
                       validator: hasSec
-                          ? (_) => AppValidators.numberField(
-                                _secQtyCtrl.text.replaceAll(',', ''),
+                          ? (v) => AppValidators.numberField(
+                                (v ?? _secQtyCtrl.text).replaceAll(',', ''),
                                 'Secondary Quantity',
                                 required: false,
                                 allowZero: true,
                               )
                           : null,
-                      builder: (secState) => TextField(
-                        key: const Key('prod_sec_qty_field'),
-                        enabled: !_saving && hasSec,
-                        controller: _secQtyCtrl,
-                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                        decoration: appInputDecoration(
-                          label: hasSec ? "Secondary Qty ($sUnit)" : "Secondary Qty",
-                          hintText: hasSec ? "Enter qty" : "N/A",
-                          errorText: secState.errorText,
-                          filled: !hasSec,
-                          fillColor: !hasSec ? Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45) : null,
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                        ),
-                        onChanged: !hasSec
-                            ? null
-                            : (v) {
-                                secState.didChange(v);
-                                _onQtyChanged(v, fromPrimary: false);
-                              },
-                      ),
+                      onChanged: !hasSec ? null : (v) => _onQtyChanged(v, fromPrimary: false),
                     );
                     if (box.maxWidth < 300) {
                       return Column(

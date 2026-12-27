@@ -50,7 +50,7 @@ class _PurchaseInvoiceItemDraft {
     this.autoConvert = false,
     this.qtySource = 'primary',
     this.priceSource = 'primary',
-    String initialPriQty = '',
+    String initialPriQty = '1',
     String initialSecQty = '',
     String initialPriPrice = '',
     String initialSecPrice = '',
@@ -556,17 +556,45 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
       }
       if (it.hasSecondaryUnit && it.conversionFactor > 0) {
         if (changedField == 'pri_qty' && it.autoConvert) {
-          final pq = double.tryParse(it.priQtyCtrl.text.trim()) ?? 0.0;
-          it.secQtyCtrl.text = CalculationService.formatStockQuantity(pq / it.conversionFactor);
+          final raw = it.priQtyCtrl.text.trim();
+          if (raw.isEmpty) {
+            it.secQtyCtrl.clear();
+          } else {
+            final pq = double.tryParse(raw);
+            if (pq != null && pq >= 0) {
+              it.secQtyCtrl.text = CalculationService.formatStockQuantity(pq / it.conversionFactor);
+            }
+          }
         } else if (changedField == 'sec_qty' && it.autoConvert) {
-          final sq = double.tryParse(it.secQtyCtrl.text.trim()) ?? 0.0;
-          it.priQtyCtrl.text = CalculationService.formatStockQuantity(sq * it.conversionFactor);
+          final raw = it.secQtyCtrl.text.trim();
+          if (raw.isEmpty) {
+            it.priQtyCtrl.clear();
+          } else {
+            final sq = double.tryParse(raw);
+            if (sq != null && sq >= 0) {
+              it.priQtyCtrl.text = CalculationService.formatStockQuantity(sq * it.conversionFactor);
+            }
+          }
         } else if (changedField == 'pri_price' && it.autoConvert) {
-          final pp = double.tryParse(it.priPriceCtrl.text.trim()) ?? 0.0;
-          it.secPriceCtrl.text = CalculationService.formatStockQuantity(pp * it.conversionFactor);
+          final raw = it.priPriceCtrl.text.trim();
+          if (raw.isEmpty) {
+            it.secPriceCtrl.clear();
+          } else {
+            final pp = double.tryParse(raw);
+            if (pp != null && pp >= 0) {
+              it.secPriceCtrl.text = CalculationService.formatStockQuantity(pp * it.conversionFactor);
+            }
+          }
         } else if (changedField == 'sec_price' && it.autoConvert) {
-          final sp = double.tryParse(it.secPriceCtrl.text.trim()) ?? 0.0;
-          it.priPriceCtrl.text = CalculationService.formatStockQuantity(sp / it.conversionFactor);
+          final raw = it.secPriceCtrl.text.trim();
+          if (raw.isEmpty) {
+            it.priPriceCtrl.clear();
+          } else {
+            final sp = double.tryParse(raw);
+            if (sp != null && sp >= 0) {
+              it.priPriceCtrl.text = CalculationService.formatStockQuantity(sp / it.conversionFactor);
+            }
+          }
         }
       }
     } finally {
@@ -2344,15 +2372,28 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                     decoration: appInputDecoration(
                                       label: 'Primary Qty (${it.primaryUnit})',
-                                      required: true,
+                                      required: !hasSec || it.autoConvert,
                                       hintText: 'Enter qty',
                                     ),
-                                    validator: (v) => AppValidators.numberField(
-                                      v,
-                                      'Primary Qty',
-                                      required: true,
-                                      allowZero: false,
-                                    ),
+                                    validator: (v) {
+                                      final secTxt = it.secQtyCtrl.text.trim();
+                                      if (!it.autoConvert &&
+                                          hasSec &&
+                                          (double.tryParse(secTxt) ?? 0.0) > 0) {
+                                        return AppValidators.numberField(
+                                          v,
+                                          'Primary Qty',
+                                          required: false,
+                                          allowZero: true,
+                                        );
+                                      }
+                                      return AppValidators.numberField(
+                                        v,
+                                        'Primary Qty',
+                                        required: true,
+                                        allowZero: false,
+                                      );
+                                    },
                                     onChanged: (_) => setState(() {
                                       _syncItemDualUnit(it, 'pri_qty');
                                       _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal, clearManualTotal: true);

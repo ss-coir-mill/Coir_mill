@@ -1647,10 +1647,10 @@ class _ProductionRatiosTabState extends State<ProductionRatiosTab> {
     final isEdit = ratio != null;
     final coordinator = FormValidationCoordinator();
     final fgQtyCtrl = TextEditingController(
-      text: isEdit && ratio['fg_qty'] != null ? ratio['fg_qty'].toString() : '',
+      text: isEdit && ratio['fg_qty'] != null ? ratio['fg_qty'].toString() : '1.0',
     );
     final rmQtyCtrl = TextEditingController(
-      text: isEdit && ratio['rm_qty'] != null ? ratio['rm_qty'].toString() : '',
+      text: isEdit && ratio['rm_qty'] != null ? ratio['rm_qty'].toString() : '1.0',
     );
 
     var finishedGoods = _products.where((p) {
@@ -1866,9 +1866,9 @@ class _ProductionRatiosTabState extends State<ProductionRatiosTab> {
                   final data = {
                     'product_id': selectedProduct,
                     'raw_material_product_id': selectedMaterial,
-                    'fg_qty': double.parse(fgQtyCtrl.text.trim()),
+                    'fg_qty': double.tryParse(fgQtyCtrl.text.trim()) ?? 1.0,
                     'fg_unit_type': fgUnit,
-                    'rm_qty': double.parse(rmQtyCtrl.text.trim()),
+                    'rm_qty': double.tryParse(rmQtyCtrl.text.trim()) ?? 1.0,
                     'rm_unit_type': rmUnit,
                   };
                   if (context.mounted) Navigator.pop(context);

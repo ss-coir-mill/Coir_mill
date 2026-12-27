@@ -2392,7 +2392,7 @@ class _SalesOrderItemDraft {
     this.secondaryUnit = '',
     this.conversionFactor = 1.0,
     this.autoConvert = false,
-    String initialQty = '',
+    String initialQty = '1',
     String initialSecQty = '',
     String initialPrice = '',
     String initialSecPrice = '',
@@ -3226,81 +3226,67 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Expanded(
-                              child: FormField<String>(
-                                initialValue: it.qtyCtrl.text,
-                                validator: (_) {
+                              child: AppSyncedTextFormField(
+                                fieldKey: Key('so_item_${i}_qty'),
+                                enabled: !_isSaving,
+                                controller: it.qtyCtrl,
+                                decoration: appInputDecoration(
+                                  label: "Quantity ($pUnit)",
+                                  required: true,
+                                  hintText: "Enter quantity",
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                ),
+                                validator: (v) {
                                   if (!it.autoConvert && hasSec) {
                                     final sec = double.tryParse(it.secQtyCtrl.text.trim()) ?? 0.0;
-                                    if (it.qtyCtrl.text.trim().isEmpty && sec > 0) return null;
+                                    if ((v ?? it.qtyCtrl.text).trim().isEmpty && sec > 0) return null;
                                   }
                                   return AppValidators.numberField(
-                                    it.qtyCtrl.text,
+                                    v ?? it.qtyCtrl.text,
                                     'Quantity',
                                     required: true,
                                     allowZero: false,
                                   );
                                 },
-                                builder: (qtyState) => TextField(
-                                  key: Key('so_item_${i}_qty'),
-                                  enabled: !_isSaving,
-                                  controller: it.qtyCtrl,
-                                  decoration: appInputDecoration(
-                                    label: "Quantity ($pUnit)",
-                                    required: true,
-                                    hintText: "Enter quantity",
-                                    errorText: qtyState.errorText,
-                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                                  ),
-                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                  onChanged: (v) {
-                                    qtyState.didChange(v);
-                                    _syncPairedField(
-                                      it,
-                                      v,
-                                      isQuantity: true,
-                                      fromPrimary: true,
-                                    );
-                                  },
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                onChanged: (v) => _syncPairedField(
+                                  it,
+                                  v,
+                                  isQuantity: true,
+                                  fromPrimary: true,
                                 ),
                               ),
                             ),
                             const SizedBox(width: 8),
                             Expanded(
-                              child: FormField<String>(
-                                initialValue: it.secQtyCtrl.text,
+                              child: AppSyncedTextFormField(
+                                fieldKey: Key('so_item_${i}_sec_qty'),
+                                enabled: !_isSaving && hasSec,
+                                controller: it.secQtyCtrl,
+                                decoration: appInputDecoration(
+                                  label: hasSec ? "Quantity ($sUnitDisplay)" : "Quantity ($pUnit)",
+                                  hintText: hasSec ? "Enter qty" : "N/A",
+                                  filled: !hasSec,
+                                  fillColor: !hasSec ? Colors.grey.shade100 : null,
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                ),
                                 validator: hasSec
-                                    ? (_) => AppValidators.numberField(
-                                          it.secQtyCtrl.text,
+                                    ? (v) => AppValidators.numberField(
+                                          v ?? it.secQtyCtrl.text,
                                           'Secondary Quantity',
                                           required: false,
                                           allowZero: true,
                                         )
                                     : null,
-                                builder: (secQtyState) => TextField(
-                                  key: Key('so_item_${i}_sec_qty'),
-                                  enabled: !_isSaving && hasSec,
-                                  controller: it.secQtyCtrl,
-                                  decoration: appInputDecoration(
-                                    label: hasSec ? "Quantity ($sUnitDisplay)" : "Quantity ($pUnit)",
-                                    hintText: hasSec ? "Enter qty" : "N/A",
-                                    errorText: secQtyState.errorText,
-                                    filled: !hasSec,
-                                    fillColor: !hasSec ? Colors.grey.shade100 : null,
-                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                                  ),
-                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                  onChanged: !hasSec
-                                      ? null
-                                      : (v) {
-                                          secQtyState.didChange(v);
-                                          _syncPairedField(
-                                            it,
-                                            v,
-                                            isQuantity: true,
-                                            fromPrimary: false,
-                                          );
-                                        },
-                                ),
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                onChanged: !hasSec
+                                    ? null
+                                    : (v) => _syncPairedField(
+                                          it,
+                                          v,
+                                          isQuantity: true,
+                                          fromPrimary: false,
+                                        ),
                               ),
                             ),
                           ],
@@ -3310,76 +3296,62 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Expanded(
-                              child: FormField<String>(
-                                initialValue: it.priceCtrl.text,
-                                validator: (_) => AppValidators.numberField(
-                                  it.priceCtrl.text,
+                              child: AppSyncedTextFormField(
+                                fieldKey: Key('so_item_${i}_price'),
+                                enabled: !_isSaving,
+                                controller: it.priceCtrl,
+                                decoration: appInputDecoration(
+                                  label: "Price / $pUnit",
+                                  prefixText: "${FormatService.currencySymbol} ",
+                                  hintText: "Enter price",
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                ),
+                                validator: (v) => AppValidators.numberField(
+                                  v ?? it.priceCtrl.text,
                                   'Price',
                                   required: false,
                                   allowZero: true,
                                 ),
-                                builder: (priceState) => TextField(
-                                  key: Key('so_item_${i}_price'),
-                                  enabled: !_isSaving,
-                                  controller: it.priceCtrl,
-                                  decoration: appInputDecoration(
-                                    label: "Price / $pUnit",
-                                    prefixText: "${FormatService.currencySymbol} ",
-                                    hintText: "Enter price",
-                                    errorText: priceState.errorText,
-                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                                  ),
-                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                  onChanged: (v) {
-                                    priceState.didChange(v);
-                                    _syncPairedField(
-                                      it,
-                                      v,
-                                      isQuantity: false,
-                                      fromPrimary: true,
-                                    );
-                                  },
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                onChanged: (v) => _syncPairedField(
+                                  it,
+                                  v,
+                                  isQuantity: false,
+                                  fromPrimary: true,
                                 ),
                               ),
                             ),
                             const SizedBox(width: 8),
                             Expanded(
-                              child: FormField<String>(
-                                initialValue: it.secPriceCtrl.text,
+                              child: AppSyncedTextFormField(
+                                fieldKey: Key('so_item_${i}_sec_price'),
+                                enabled: !_isSaving && hasSec,
+                                controller: it.secPriceCtrl,
+                                decoration: appInputDecoration(
+                                  label: hasSec ? "Price / $sUnitDisplay" : "Price / $pUnit",
+                                  prefixText: hasSec ? "${FormatService.currencySymbol} " : "",
+                                  hintText: hasSec ? "Enter price" : "N/A",
+                                  filled: !hasSec,
+                                  fillColor: !hasSec ? Colors.grey.shade100 : null,
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                ),
                                 validator: hasSec
-                                    ? (_) => AppValidators.numberField(
-                                          it.secPriceCtrl.text,
+                                    ? (v) => AppValidators.numberField(
+                                          v ?? it.secPriceCtrl.text,
                                           'Secondary Price',
                                           required: false,
                                           allowZero: true,
                                         )
                                     : null,
-                                builder: (secPriceState) => TextField(
-                                  key: Key('so_item_${i}_sec_price'),
-                                  enabled: !_isSaving && hasSec,
-                                  controller: it.secPriceCtrl,
-                                  decoration: appInputDecoration(
-                                    label: hasSec ? "Price / $sUnitDisplay" : "Price / $pUnit",
-                                    prefixText: hasSec ? "${FormatService.currencySymbol} " : "",
-                                    hintText: hasSec ? "Enter price" : "N/A",
-                                    errorText: secPriceState.errorText,
-                                    filled: !hasSec,
-                                    fillColor: !hasSec ? Colors.grey.shade100 : null,
-                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                                  ),
-                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                  onChanged: !hasSec
-                                      ? null
-                                      : (v) {
-                                          secPriceState.didChange(v);
-                                          _syncPairedField(
-                                            it,
-                                            v,
-                                            isQuantity: false,
-                                            fromPrimary: false,
-                                          );
-                                        },
-                                ),
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                onChanged: !hasSec
+                                    ? null
+                                    : (v) => _syncPairedField(
+                                          it,
+                                          v,
+                                          isQuantity: false,
+                                          fromPrimary: false,
+                                        ),
                               ),
                             ),
                           ],

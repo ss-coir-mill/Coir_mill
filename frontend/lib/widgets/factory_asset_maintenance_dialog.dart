@@ -566,8 +566,8 @@ class _FactoryParticularDialogState extends State<FactoryParticularDialog> {
   final _coordinator = FormValidationCoordinator();
   String _type = 'Machinery';
   String? _particular;
-  final _unitCtrl = TextEditingController();
-  final _countCtrl = TextEditingController();
+  final _unitCtrl = TextEditingController(text: 'Nos');
+  final _countCtrl = TextEditingController(text: '1');
   final _amountCtrl = TextEditingController();
 
   @override

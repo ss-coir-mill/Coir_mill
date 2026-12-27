@@ -737,7 +737,7 @@ class _MaintenanceFormScreenState extends State<MaintenanceFormScreen> {
       _serviceItems.add({
         'type': 'Spare Part',
         'descCtrl': TextEditingController(),
-        'qtyCtrl': TextEditingController(),
+        'qtyCtrl': TextEditingController(text: '1'),
         'unitCtrl': TextEditingController(text: 'Nos'),
         'priceCtrl': TextEditingController(),
       });
@@ -825,7 +825,7 @@ class _MaintenanceFormScreenState extends State<MaintenanceFormScreen> {
     try {
       final partsPayload = [
         ..._serviceItems.map((s) {
-          final qty = double.tryParse((s['qtyCtrl'] as TextEditingController).text.trim()) ?? 1.0;
+          final qty = double.tryParse((s['qtyCtrl'] as TextEditingController).text.trim()) ?? 0.0;
           final price = double.tryParse((s['priceCtrl'] as TextEditingController).text.trim()) ?? 0.0;
           return {
             'particular_type': s['type'] ?? 'Spare Part',

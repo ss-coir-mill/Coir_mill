@@ -1441,7 +1441,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         'sub_type_name': null,
         'desc': TextEditingController(),
         'hsn': TextEditingController(),
-        'qty': TextEditingController(),
+        'qty': TextEditingController(text: '1'),
         'sec_qty': TextEditingController(),
         'rate': TextEditingController(),
         'sec_rate': TextEditingController(),
@@ -2430,9 +2430,14 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                                   secCtrl?.clear();
                                 }
                                 if (isAuto && secU.isNotEmpty && c > 0) {
-                                  final pq = double.tryParse((it['qty'] as TextEditingController).text.trim()) ?? 0.0;
-                                  (it['sec_qty'] as TextEditingController).text =
-                                      CalculationService.formatStockQuantity(pq / c);
+                                  final rawQty = (it['qty'] as TextEditingController).text.trim();
+                                  final pq = double.tryParse(rawQty);
+                                  if (rawQty.isEmpty) {
+                                    (it['sec_qty'] as TextEditingController).clear();
+                                  } else if (pq != null && pq >= 0) {
+                                    (it['sec_qty'] as TextEditingController).text =
+                                        CalculationService.formatStockQuantity(pq / c);
+                                  }
                                 }
                               }
                               _recalculateBalanceFromInputs(clearManualTotal: true);
@@ -2555,10 +2560,15 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                                 final isAuto = it['auto_convert'] == true;
                                 final conv = (it['conversion_factor'] as num?)?.toDouble() ?? 1.0;
                                 if (isAuto && hasSec && conv > 0) {
-                                  final pq = double.tryParse(val.trim());
-                                  if (pq != null && pq >= 0) {
-                                    final secCtrl = it['sec_qty'] as TextEditingController?;
-                                    secCtrl?.text = CalculationService.formatStockQuantity(pq / conv);
+                                  final secCtrl = it['sec_qty'] as TextEditingController?;
+                                  final trimmed = val.trim();
+                                  if (trimmed.isEmpty) {
+                                    secCtrl?.clear();
+                                  } else {
+                                    final pq = double.tryParse(trimmed);
+                                    if (pq != null && pq >= 0) {
+                                      secCtrl?.text = CalculationService.formatStockQuantity(pq / conv);
+                                    }
                                   }
                                 }
                                 _recalculateBalanceFromInputs(clearManualTotal: true);
@@ -2586,10 +2596,15 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                                   final isAuto = it['auto_convert'] == true;
                                   final conv = (it['conversion_factor'] as num?)?.toDouble() ?? 1.0;
                                   if (isAuto && conv > 0) {
-                                    final sq = double.tryParse(val.trim());
-                                    if (sq != null && sq >= 0) {
-                                      (it['qty'] as TextEditingController).text =
-                                          CalculationService.formatStockQuantity(sq * conv);
+                                    final priCtrl = it['qty'] as TextEditingController;
+                                    final trimmed = val.trim();
+                                    if (trimmed.isEmpty) {
+                                      priCtrl.clear();
+                                    } else {
+                                      final sq = double.tryParse(trimmed);
+                                      if (sq != null && sq >= 0) {
+                                        priCtrl.text = CalculationService.formatStockQuantity(sq * conv);
+                                      }
                                     }
                                   }
                                   _recalculateBalanceFromInputs(clearManualTotal: true);
@@ -2628,12 +2643,17 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                                 final isAuto = it['auto_convert'] == true;
                                 final conv = (it['conversion_factor'] as num?)?.toDouble() ?? 1.0;
                                 if (isAuto && hasSec && conv > 0) {
-                                  final pp = double.tryParse(val.trim());
                                   final secRateCtrl = it['sec_rate'] as TextEditingController?;
-                                  if (pp != null && pp >= 0) {
-                                    secRateCtrl?.text = CalculationService.formatStockQuantity(
-                                      CalculationService.convertPrimaryPriceToSecondary(pp, conv),
-                                    );
+                                  final trimmed = val.trim();
+                                  if (trimmed.isEmpty) {
+                                    secRateCtrl?.clear();
+                                  } else {
+                                    final pp = double.tryParse(trimmed);
+                                    if (pp != null && pp >= 0) {
+                                      secRateCtrl?.text = CalculationService.formatStockQuantity(
+                                        CalculationService.convertPrimaryPriceToSecondary(pp, conv),
+                                      );
+                                    }
                                   }
                                 }
                                 _recalculateBalanceFromInputs(clearManualTotal: true);
@@ -2661,12 +2681,17 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                                   final isAuto = it['auto_convert'] == true;
                                   final conv = (it['conversion_factor'] as num?)?.toDouble() ?? 1.0;
                                   if (isAuto && conv > 0) {
-                                    final sp = double.tryParse(val.trim());
-                                    if (sp != null && sp >= 0) {
-                                      (it['rate'] as TextEditingController).text =
-                                          CalculationService.formatStockQuantity(
-                                        CalculationService.convertSecondaryPriceToPrimary(sp, conv),
-                                      );
+                                    final rateCtrl = it['rate'] as TextEditingController;
+                                    final trimmed = val.trim();
+                                    if (trimmed.isEmpty) {
+                                      rateCtrl.clear();
+                                    } else {
+                                      final sp = double.tryParse(trimmed);
+                                      if (sp != null && sp >= 0) {
+                                        rateCtrl.text = CalculationService.formatStockQuantity(
+                                          CalculationService.convertSecondaryPriceToPrimary(sp, conv),
+                                        );
+                                      }
                                     }
                                   }
                                   _recalculateBalanceFromInputs(clearManualTotal: true);
