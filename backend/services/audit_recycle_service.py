@@ -557,11 +557,13 @@ def _extract_before_after_from_details(details_raw: Any) -> Tuple[Optional[Dict[
             return None, None
     if not isinstance(parsed, dict):
         return None, None
-    before = parsed.get("before") if isinstance(parsed.get("before"), dict) else None
-    after = parsed.get("after") if isinstance(parsed.get("after"), dict) else None
+    src = parsed.get("state_diff") if isinstance(parsed.get("state_diff"), dict) else parsed
+    before = src.get("before") if isinstance(src.get("before"), dict) else None
+    after = src.get("after") if isinstance(src.get("after"), dict) else None
     if before is None and after is None:
-        # Legacy single-dict audit details
-        after = parsed
+        # Legacy single-dict audit details (skip outer governance audit envelope)
+        if not ("state_diff" in parsed or ("actor" in parsed and "entity" in parsed)):
+            after = parsed
     return before, after
 
 
@@ -974,7 +976,7 @@ def sync_existing_deleted_to_recycle_bin(
             snap_src = {"id": eid_int, **snap_src}
 
         ent_name, mod_name = humanize_entity_and_module(canon_et)
-        lbl = log.entity_label or extract_entity_label(canon_et, eid_int, snap_src)
+        lbl = log.entity_label or extract_entity_label(canon_et, snap_src, entity_id=eid_int)
         if has_full:
             strategy = "restore_record"
             rkind = "hard_deleted_archived"
@@ -1012,6 +1014,54 @@ def sync_existing_deleted_to_recycle_bin(
         )
         existing_pairs.add((canon_et, str(eid_int)))
         existing_audit_ids.add(log.id)
+
+    # 3. Self-heal any previously indexed historical rows whose label/snapshot captured an outer envelope
+    malformed_rows = db.query(models.RecycleBinItem).filter(
+        models.RecycleBinItem.audit_log_id.isnot(None),
+        (
+            models.RecycleBinItem.entity_label.like("%#{%")
+            | models.RecycleBinItem.snapshot_json.like('%"state_diff"%')
+        ),
+    ).all()
+    if malformed_rows:
+        m_aids = {r.audit_log_id for r in malformed_rows if r.audit_log_id}
+        log_map = (
+            {lg.id: lg for lg in db.query(models.AuditLog).filter(models.AuditLog.id.in_(list(m_aids))).all()}
+            if m_aids
+            else {}
+        )
+        for r in malformed_rows:
+            lg = log_map.get(r.audit_log_id)
+            if not lg:
+                continue
+            b_data, a_data = _extract_before_after_from_details(lg.details)
+            s_src = b_data or a_data or {}
+            if not isinstance(s_src, dict):
+                s_src = {}
+            try:
+                eid_val: Any = int(str(r.entity_id).strip())
+            except Exception:
+                eid_val = r.entity_id
+            if "id" not in s_src:
+                s_src = {"id": eid_val, **s_src}
+            ent_name, _ = humanize_entity_and_module(r.entity_type)
+            clean_lbl = lg.entity_label or extract_entity_label(r.entity_type, s_src, entity_id=eid_val)
+            spec = model_specs.get((r.entity_type or "").strip().lower())
+            req_k = spec[2] if spec else set()
+            has_full = bool(s_src) and req_k.issubset(set(s_src.keys()))
+            r.entity_label = clean_lbl[:250]
+            if has_full:
+                r.restore_strategy = "restore_record"
+                r.record_kind = "hard_deleted_archived"
+                r.summary = (lg.summary or f"Deleted {ent_name} '{clean_lbl}'")[:495]
+            else:
+                r.restore_strategy = "unsupported_partial_snapshot"
+                r.record_kind = "historical_summary_snapshot"
+                r.summary = (
+                    f"{lg.summary or f'Deleted {ent_name} {clean_lbl}'} "
+                    f"(Historical audit log captured summary fields only)"
+                ).strip()[:495]
+            r.snapshot_json = json.dumps(sanitize_payload({"parent": s_src, "children": {}}), default=str)
 
     db.flush()
     return {

@@ -542,7 +542,7 @@ def test_recycle_bin_historical_sync_partial_snapshot_and_other_party_delete(aud
                 status="Decommissioned",
                 is_active=False,
             ))
-        # Partial pre-Recycle-Bin deletion audit log (like PAYROLL_DELETED summary only)
+        # Partial pre-Recycle-Bin deletion audit log wrapped in live GovernanceAuditHook state_diff envelope
         db.add(models.AuditLog(
             organisation_id=9501,
             company_id=950001,
@@ -551,7 +551,15 @@ def test_recycle_bin_historical_sync_partial_snapshot_and_other_party_delete(aud
             action="PAYROLL_DELETED",
             entity_type="payrolls",
             entity_id="95999",
-            details=json.dumps({"before": {"employee_id": 95011, "from_date": "2026-11-01", "to_date": "2026-11-15", "net_salary": 4500.0}}),
+            details=json.dumps({
+                "action": "PAYROLL_DELETED",
+                "actor": {"id": 9501, "username": "audit_super_95"},
+                "entity": {"id": "95999", "type": "payrolls"},
+                "state_diff": {
+                    "after": None,
+                    "before": {"employee_id": 95011, "from_date": "2026-11-01", "to_date": "2026-11-15", "net_salary": 4500.0},
+                },
+            }),
         ))
         db.commit()
     finally:
@@ -581,6 +589,8 @@ def test_recycle_bin_historical_sync_partial_snapshot_and_other_party_delete(aud
 
     partial_item = next((x for x in r_items if x["entity_type"] == "payrolls" and str(x["entity_id"]) == "95999"), None)
     assert partial_item is not None
+    assert partial_item["entity_label"] == "Payroll #95999"
+    assert "state_diff" not in (partial_item.get("snapshot_preview") or {})
     assert partial_item["can_restore"] is False
     assert partial_item["restore_strategy"] == "unsupported_partial_snapshot"
     assert partial_item["non_restorable_reason"]
