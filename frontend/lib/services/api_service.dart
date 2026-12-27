@@ -40,6 +40,13 @@ class ApiService {
     return _cachedPrefs ??= await SharedPreferences.getInstance();
   }
 
+  @visibleForTesting
+  static void resetBaseUrlCacheForTest() {
+    _cachedPrefs = null;
+    _baseUrlResolved = false;
+    _baseUrl = defaultBaseUrl;
+  }
+
   List<Map<String, dynamic>>? _cachedSubTypes;
   int? _cachedSubTypesCompanyId;
   DateTime? _cachedSubTypesTime;
@@ -69,7 +76,11 @@ class ApiService {
   /// 2. Valid saved `custom_base_url` in SharedPreferences (ignoring/migrating stale `onrender.com` URLs across all platforms).
   /// 3. Hostinger production VPS default (`https://api.am.veininfotech.com`).
   static Future<String> resolveBaseUrl({bool forceRefresh = false}) async {
-    if (_baseUrlResolved && !forceRefresh && _isValidHttpUrl(_baseUrl)) {
+    if (forceRefresh) {
+      _cachedPrefs = null;
+      _baseUrlResolved = false;
+    }
+    if (_baseUrlResolved && _isValidHttpUrl(_baseUrl)) {
       return _baseUrl;
     }
     const envApiUrl = String.fromEnvironment('API_URL');

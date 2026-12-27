@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 /// Shared responsive, high-contrast TabBar strip used for both top-level AppBar
@@ -80,10 +82,10 @@ class AppStyledTabBar extends StatelessWidget implements PreferredSizeWidget {
     }
   }
 
-  double _measureMinimumWidth(BuildContext context) {
+  List<double> _measureTabContentWidths(BuildContext context) {
     final textScale = MediaQuery.textScalerOf(context).scale(1.0);
-    const labelStyle = TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5);
-    double total = 24.0;
+    const labelStyle = TextStyle(fontWeight: FontWeight.w600, fontSize: 13);
+    final widths = <double>[];
     for (final w in tabs) {
       String label = '';
       bool inlineIcon = false;
@@ -100,7 +102,7 @@ class AppStyledTabBar extends StatelessWidget implements PreferredSizeWidget {
           inlineIcon = icons.isNotEmpty;
         }
       }
-      double textWidth = 80.0;
+      double textWidth = 64.0;
       if (label.isNotEmpty) {
         final painter = TextPainter(
           text: TextSpan(text: label, style: labelStyle),
@@ -110,11 +112,14 @@ class AppStyledTabBar extends StatelessWidget implements PreferredSizeWidget {
         )..layout();
         textWidth = painter.width;
       }
-      final double iconExtra = inlineIcon ? 26.0 : 0.0;
-      final double horizontalPad = stacked ? 34.0 : 38.0;
-      total += (textWidth + iconExtra + horizontalPad).clamp(96.0, 420.0);
+      if (stacked) {
+        widths.add(math.max(textWidth, 24.0));
+      } else {
+        final double iconExtra = inlineIcon ? 24.0 : 0.0;
+        widths.add(textWidth + iconExtra);
+      }
     }
-    return total;
+    return widths;
   }
 
   @override
@@ -185,10 +190,29 @@ class AppStyledTabBar extends StatelessWidget implements PreferredSizeWidget {
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
         child: LayoutBuilder(
           builder: (ctx, constraints) {
-            final minNeeded = _measureMinimumWidth(ctx);
+            if (tabs.isEmpty) {
+              return const SizedBox.shrink();
+            }
+            final contentWidths = _measureTabContentWidths(ctx);
+            final maxContentWidth = contentWidths.reduce(math.max);
+            final maxWidth = constraints.maxWidth;
+            final double slotWidth = maxWidth.isFinite ? (maxWidth / tabs.length) : 0.0;
+            final double fillPadH = slotWidth >= (maxContentWidth + 18.0) ? 8.0 : 4.0;
+
             final bool canFill = tabs.length <= 6 &&
-                constraints.maxWidth.isFinite &&
-                constraints.maxWidth >= minNeeded;
+                maxWidth.isFinite &&
+                slotWidth >= (maxContentWidth + fillPadH * 2 + 2.0);
+
+            double scrollPadH = 12.0;
+            if (!canFill && maxWidth.isFinite) {
+              final sumIntrinsic = contentWidths.fold<double>(0.0, (s, w) => s + w);
+              final naturalTotal = sumIntrinsic + tabs.length * (scrollPadH * 2);
+              if (naturalTotal < maxWidth) {
+                scrollPadH = ((maxWidth - sumIntrinsic - 2.0) / (tabs.length * 2))
+                    .floorToDouble()
+                    .clamp(12.0, 64.0);
+              }
+            }
 
             return Align(
               alignment: canFill ? Alignment.center : Alignment.centerLeft,
@@ -204,7 +228,7 @@ class AppStyledTabBar extends StatelessWidget implements PreferredSizeWidget {
                 labelColor: labelCol,
                 unselectedLabelColor: unselectedCol,
                 labelPadding: EdgeInsets.symmetric(
-                  horizontal: canFill ? 8 : 14,
+                  horizontal: canFill ? fillPadH : scrollPadH,
                   vertical: 2,
                 ),
                 labelStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),

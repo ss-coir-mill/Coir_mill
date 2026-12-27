@@ -20,6 +20,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
+    ApiService.resetBaseUrlCacheForTest();
     AppUpdateService.resetSessionForTest();
   });
 
@@ -35,10 +36,10 @@ void main() {
       expect(await ApiService.resolveBaseUrl(), 'https://custom.veininfotech.com');
 
       SharedPreferences.setMockInitialValues({});
-      expect(await ApiService.resolveBaseUrl(), 'https://api.am.veininfotech.com');
+      expect(await ApiService.resolveBaseUrl(forceRefresh: true), 'https://api.am.veininfotech.com');
 
       SharedPreferences.setMockInitialValues({'custom_base_url': 'https://coir-mill.onrender.com'});
-      expect(await ApiService.resolveBaseUrl(), 'https://api.am.veininfotech.com');
+      expect(await ApiService.resolveBaseUrl(forceRefresh: true), 'https://api.am.veininfotech.com');
     });
 
     test('all asset and notification services route against saved VPS URL instead of rejecting it', () async {
@@ -64,11 +65,12 @@ void main() {
         AssetReportService.setClientForTesting(null);
       });
 
+      await ApiService.resolveBaseUrl(forceRefresh: true);
       await AssetConfigService().getAssetTypes();
       expect(seenHosts, contains('api.am.veininfotech.com'));
 
       // Verify other services resolve identically via ApiService.resolveBaseUrl()
-      expect(await ApiService.resolveBaseUrl(), 'https://api.am.veininfotech.com');
+      expect(await ApiService.resolveBaseUrl(forceRefresh: true), 'https://api.am.veininfotech.com');
       expect(AssetService(), isNotNull);
       expect(AssetMaintenanceService(), isNotNull);
       expect(NotificationService(), isNotNull);
@@ -77,17 +79,17 @@ void main() {
 
   group('AppUpdateDialog Role Visibility & SuperAdmin VPS Controls', () {
     const sampleUpdate = AppUpdateInfo(
-      latestVersion: '1.0.17',
-      buildNumber: 18,
-      tag: 'v1.0.17',
+      latestVersion: '1.0.18',
+      buildNumber: 19,
+      tag: 'v1.0.18',
       releaseNotes: 'VPS safe updater & API URL alignment.',
       mandatory: false,
       apkUrl: 'https://api.am.veininfotech.com/app/download-apk',
       directApkUrl: '',
       repoReleasesUrl: 'https://am.veininfotech.com',
-      backendVersion: '1.0.16',
-      webVersion: '1.0.16',
-      androidVersion: '1.0.17',
+      backendVersion: '1.0.17',
+      webVersion: '1.0.17',
+      androidVersion: '1.0.18',
       vpsUpdaterConfigured: true,
     );
 
