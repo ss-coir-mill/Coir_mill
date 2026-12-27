@@ -606,3 +606,59 @@ def test_recycle_bin_historical_sync_partial_snapshot_and_other_party_delete(aud
     assert good_rest.status_code == 200, good_rest.text
     rb_op = audit_client.get("/parties/other?company_id=950001", headers=headers)
     assert any(p["name"] == "Recycle Bin Party 95" for p in rb_op.json())
+
+    # Verify reversible_only=true returns only reversible items & restorable_only filters cleanly
+    rev_only = audit_client.get("/audit-logs/paginated?company_id=950001&reversible_only=true&limit=50", headers=headers)
+    assert rev_only.status_code == 200
+    assert all(x["is_reversible"] is True for x in rev_only.json()["items"])
+
+    rb_rest_only = audit_client.get("/audit-logs/recycle-bin?company_id=950001&status=BINNED&restorable_only=true", headers=headers)
+    assert rb_rest_only.status_code == 200
+    assert rb_rest_only.json()["restorable_count"] >= 1
+    assert rb_rest_only.json()["snapshot_only_count"] >= 1
+    assert all(x["can_restore"] is True for x in rb_rest_only.json()["items"])
+
+    # Verify historical stringified Transaction snapshot (missing company_id in parent) restores cleanly
+    db = _SessionLocal()
+    try:
+        str_tx_bin = models.RecycleBinItem(
+            organisation_id=9501,
+            company_id=950001,
+            module="Financial Ledger",
+            entity_type="transactions",
+            entity_id="95888",
+            entity_label="Historical Receipt 95888",
+            action="LEDGER_TRANSACTION_DELETED",
+            record_kind="hard_deleted_archived",
+            restore_strategy="restore_record",
+            status="BINNED",
+            summary="Historical deleted receipt",
+            snapshot_json=json.dumps({
+                "parent": {
+                    "id": 95888,
+                    "amount": "250.50",
+                    "category": "Sales Receipt",
+                    "module": "Daily Ledger",
+                    "payment_account": "Cash Drawer 95",
+                    "txn_date": "2026-12-20",
+                    "txn_type": "Credit",
+                },
+                "children": {},
+            }),
+        )
+        db.add(str_tx_bin)
+        db.commit()
+        str_bin_id = str_tx_bin.id
+    finally:
+        db.close()
+
+    str_rest = audit_client.post(f"/audit-logs/recycle-bin/{str_bin_id}/restore?company_id=950001", headers=headers)
+    assert str_rest.status_code == 200, str_rest.text
+    db = _SessionLocal()
+    try:
+        restored_tx = db.query(models.Transaction).filter(models.Transaction.reference == "RESTORE-95888").first()
+        assert restored_tx is not None
+        assert restored_tx.company_id == 950001
+        assert abs(float(restored_tx.amount) - 250.50) < 1e-6
+    finally:
+        db.close()

@@ -52,6 +52,7 @@ class _ComprehensiveFakeApi extends ApiService {
     String? dateFrom,
     String? dateTo,
     String? search,
+    bool reversibleOnly = false,
     int limit = 50,
     int offset = 0,
   }) async {
@@ -119,6 +120,7 @@ class _ComprehensiveFakeApi extends ApiService {
   Future<Map<String, dynamic>> fetchRecycleBinItems({
     int? companyId,
     String status = 'BINNED',
+    bool? restorableOnly,
     String? module,
     String? entityType,
     int? userId,
@@ -490,7 +492,7 @@ void main() {
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
 
-    // Switch to Safe Recycle Bin tab -> shows Reactivate item + SNAPSHOT ONLY item
+    // Switch to Safe Recycle Bin tab -> shows Reactivate item + SNAPSHOT ONLY item + Restorable filter chip
     await tester.tap(find.textContaining('Safe Recycle Bin'));
     await tester.pumpAndSettle();
     expect(find.text('Office Furniture (111)'), findsOneWidget);
@@ -499,6 +501,11 @@ void main() {
     expect(find.text('Payroll #44'), findsOneWidget);
     expect(find.text('SNAPSHOT ONLY'), findsOneWidget);
     expect(find.textContaining('Recorded before Safe Recycle Bin was enabled'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('bin_chip_restorable')));
+    await tester.pumpAndSettle();
+    expect(liveApi.lastRestorableOnly, isTrue);
+    expect(find.text('Office Furniture (111)'), findsOneWidget);
+    expect(find.text('Payroll #44'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -552,6 +559,8 @@ void main() {
 class _LiveShapedAuditFakeApi extends _ComprehensiveFakeApi {
   int? lastRequestedUserId;
   String? lastRequestedAction;
+  bool lastReversibleOnly = false;
+  bool? lastRestorableOnly;
 
   @override
   Future<Map<String, dynamic>> fetchPaginatedAuditLogs({
@@ -565,11 +574,13 @@ class _LiveShapedAuditFakeApi extends _ComprehensiveFakeApi {
     String? dateFrom,
     String? dateTo,
     String? search,
+    bool reversibleOnly = false,
     int limit = 50,
     int offset = 0,
   }) async {
     lastRequestedUserId = userId;
     lastRequestedAction = action;
+    lastReversibleOnly = reversibleOnly;
     return {
       'items': [
         {
@@ -627,6 +638,7 @@ class _LiveShapedAuditFakeApi extends _ComprehensiveFakeApi {
   Future<Map<String, dynamic>> fetchRecycleBinItems({
     int? companyId,
     String status = 'BINNED',
+    bool? restorableOnly,
     String? module,
     String? entityType,
     int? userId,
@@ -636,8 +648,8 @@ class _LiveShapedAuditFakeApi extends _ComprehensiveFakeApi {
     int limit = 50,
     int offset = 0,
   }) async {
-    return {
-      'items': [
+    lastRestorableOnly = restorableOnly;
+    final allItems = [
         {
           'id': 601,
           'module': 'Asset Management',
@@ -671,8 +683,15 @@ class _LiveShapedAuditFakeApi extends _ComprehensiveFakeApi {
           'deleted_at': '2026-12-18T10:00:00Z',
           'snapshot_preview': {'net_salary': 4500.0},
         },
-      ],
-      'total': 2,
+      ];
+    final filtered = restorableOnly == null
+        ? allItems
+        : allItems.where((x) => (x['can_restore'] == true) == restorableOnly).toList();
+    return {
+      'items': filtered,
+      'total': filtered.length,
+      'restorable_count': 1,
+      'snapshot_only_count': 1,
       'limit': limit,
       'offset': offset,
     };

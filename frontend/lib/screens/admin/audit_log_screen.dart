@@ -47,6 +47,7 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
   static const int _pageSize = 50;
 
   bool _showLogFilters = false;
+  bool _reversibleOnly = false;
   String _selectedAction = 'ALL';
   String _selectedModule = 'ALL';
   String _selectedEntityType = 'ALL';
@@ -76,9 +77,12 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
   String? _binError;
   List<Map<String, dynamic>> _binItems = [];
   int _binTotal = 0;
+  int _binRestorableCount = 0;
+  int _binSnapshotOnlyCount = 0;
   int _binPage = 0;
   bool _showBinFilters = false;
   String _binStatus = 'BINNED';
+  bool? _binRestorableFilter;
   String _binModule = 'ALL';
   final TextEditingController _binSearchCtrl = TextEditingController();
   final Set<int> _selectedBinIds = {};
@@ -249,6 +253,7 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
         dateFrom: _logFromDate != null ? DateFormat('yyyy-MM-dd').format(_logFromDate!) : null,
         dateTo: _logToDate != null ? DateFormat('yyyy-MM-dd').format(_logToDate!) : null,
         search: _logSearchCtrl.text.trim().isNotEmpty ? _logSearchCtrl.text.trim() : null,
+        reversibleOnly: _reversibleOnly,
         limit: _pageSize,
         offset: _logsPage * _pageSize,
       );
@@ -297,6 +302,7 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
       final resp = await _api.fetchRecycleBinItems(
         companyId: cp.isSuperAdmin ? null : cp.currentCompanyId,
         status: _binStatus,
+        restorableOnly: _binStatus == 'BINNED' ? _binRestorableFilter : null,
         module: _binModule == 'ALL' ? null : _binModule,
         search: _binSearchCtrl.text.trim().isNotEmpty ? _binSearchCtrl.text.trim() : null,
         limit: _pageSize,
@@ -307,6 +313,16 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
       setState(() {
         _binItems = rawItems;
         _binTotal = (resp['total'] as num?)?.toInt() ?? rawItems.length;
+        if (resp.containsKey('restorable_count')) {
+          _binRestorableCount = (resp['restorable_count'] as num?)?.toInt() ?? 0;
+        } else {
+          _binRestorableCount = rawItems.where(_isItemRestorable).length;
+        }
+        if (resp.containsKey('snapshot_only_count')) {
+          _binSnapshotOnlyCount = (resp['snapshot_only_count'] as num?)?.toInt() ?? 0;
+        } else {
+          _binSnapshotOnlyCount = rawItems.where((x) => x['status'] == 'BINNED' && !_isItemRestorable(x)).length;
+        }
         _selectedBinIds.removeWhere((id) => !_binItems.any((b) => b['id'] == id));
         _isLoadingBin = false;
       });
@@ -1363,6 +1379,7 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
     if (_selectedActorId != null) activeFilterCount++;
     if (_logFromDate != null || _logToDate != null) activeFilterCount++;
     if (_logRecordIdCtrl.text.trim().isNotEmpty) activeFilterCount++;
+    if (_reversibleOnly) activeFilterCount++;
     final hasAnyQuery = activeFilterCount > 0 || _logSearchCtrl.text.trim().isNotEmpty;
 
     final totalPages = (_logsTotal / _pageSize).ceil().clamp(1, 9999);
@@ -1405,6 +1422,26 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
                     ),
                   ),
                   const SizedBox(width: 8),
+                  FilterChip(
+                    key: const Key('audit_reversible_only_chip'),
+                    selected: _reversibleOnly,
+                    selectedColor: Colors.deepOrange.shade100,
+                    checkmarkColor: Colors.deepOrange.shade900,
+                    avatar: _reversibleOnly ? null : Icon(Icons.undo, size: 16, color: Colors.deepOrange.shade700),
+                    label: Text(
+                      'Reversible Only',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: _reversibleOnly ? Colors.deepOrange.shade900 : Colors.black87,
+                      ),
+                    ),
+                    onSelected: (val) {
+                      setState(() => _reversibleOnly = val);
+                      _loadAuditLogs(page: 0);
+                    },
+                  ),
+                  const SizedBox(width: 8),
                   OutlinedButton.icon(
                     key: const Key('audit_toggle_filters_btn'),
                     style: OutlinedButton.styleFrom(
@@ -1431,6 +1468,7 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
                         _logSearchCtrl.clear();
                         _logRecordIdCtrl.clear();
                         setState(() {
+                          _reversibleOnly = false;
                           _selectedAction = 'ALL';
                           _selectedModule = 'ALL';
                           _selectedEntityType = 'ALL';
@@ -1896,6 +1934,85 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
                     onPressed: () => setState(() => _showBinFilters = !_showBinFilters),
                   ),
                 ],
+              ),
+              const SizedBox(height: 8),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    ChoiceChip(
+                      key: const Key('bin_chip_all_deleted'),
+                      selected: _binStatus == 'BINNED' && _binRestorableFilter == null,
+                      label: Text('All Deleted (${_binRestorableCount + _binSnapshotOnlyCount})'),
+                      onSelected: (_) {
+                        setState(() {
+                          _binStatus = 'BINNED';
+                          _binRestorableFilter = null;
+                          _selectedBinIds.clear();
+                        });
+                        _loadRecycleBin(page: 0);
+                      },
+                    ),
+                    const SizedBox(width: 6),
+                    ChoiceChip(
+                      key: const Key('bin_chip_restorable'),
+                      selected: _binStatus == 'BINNED' && _binRestorableFilter == true,
+                      selectedColor: Colors.teal.shade100,
+                      avatar: Icon(Icons.restore, size: 16, color: Colors.teal.shade800),
+                      label: Text('Restorable ($_binRestorableCount)'),
+                      onSelected: (_) {
+                        setState(() {
+                          _binStatus = 'BINNED';
+                          _binRestorableFilter = true;
+                          _selectedBinIds.clear();
+                        });
+                        _loadRecycleBin(page: 0);
+                      },
+                    ),
+                    const SizedBox(width: 6),
+                    ChoiceChip(
+                      key: const Key('bin_chip_snapshot_only'),
+                      selected: _binStatus == 'BINNED' && _binRestorableFilter == false,
+                      label: Text('Historical Snapshots ($_binSnapshotOnlyCount)'),
+                      onSelected: (_) {
+                        setState(() {
+                          _binStatus = 'BINNED';
+                          _binRestorableFilter = false;
+                          _selectedBinIds.clear();
+                        });
+                        _loadRecycleBin(page: 0);
+                      },
+                    ),
+                    const SizedBox(width: 6),
+                    ChoiceChip(
+                      key: const Key('bin_chip_restored'),
+                      selected: _binStatus == 'RESTORED',
+                      label: const Text('Restored'),
+                      onSelected: (_) {
+                        setState(() {
+                          _binStatus = 'RESTORED';
+                          _binRestorableFilter = null;
+                          _selectedBinIds.clear();
+                        });
+                        _loadRecycleBin(page: 0);
+                      },
+                    ),
+                    const SizedBox(width: 6),
+                    ChoiceChip(
+                      key: const Key('bin_chip_reversed'),
+                      selected: _binStatus == 'REVERSED',
+                      label: const Text('Compensating Reversals'),
+                      onSelected: (_) {
+                        setState(() {
+                          _binStatus = 'REVERSED';
+                          _binRestorableFilter = null;
+                          _selectedBinIds.clear();
+                        });
+                        _loadRecycleBin(page: 0);
+                      },
+                    ),
+                  ],
+                ),
               ),
               if (_showBinFilters) ...[
                 const SizedBox(height: 8),

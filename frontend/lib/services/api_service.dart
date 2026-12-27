@@ -3987,6 +3987,7 @@ class ApiService {
     String? dateFrom,
     String? dateTo,
     String? search,
+    bool reversibleOnly = false,
     int limit = 50,
     int offset = 0,
   }) async {
@@ -3995,6 +3996,7 @@ class ApiService {
     final qp = <String, String>{
       'limit': '$limit',
       'offset': '$offset',
+      if (reversibleOnly) 'reversible_only': 'true',
       if (companyId != null) 'company_id': '$companyId',
       if (organisationId != null) 'organisation_id': '$organisationId',
       if (userId != null) 'user_id': '$userId',
@@ -4057,6 +4059,7 @@ class ApiService {
   Future<Map<String, dynamic>> fetchRecycleBinItems({
     int? companyId,
     String status = 'BINNED',
+    bool? restorableOnly,
     String? module,
     String? entityType,
     int? userId,
@@ -4072,6 +4075,7 @@ class ApiService {
       'status': status,
       'limit': '$limit',
       'offset': '$offset',
+      if (restorableOnly != null) 'restorable_only': restorableOnly ? 'true' : 'false',
       if (companyId != null) 'company_id': '$companyId',
       if (module != null && module.isNotEmpty && module != 'ALL') 'module': module,
       if (entityType != null && entityType.isNotEmpty && entityType != 'ALL') 'entity_type': entityType,

@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from sqlalchemy import or_
+from sqlalchemy import case, or_
 from sqlalchemy.orm import Session
 
 import auth
@@ -209,6 +209,7 @@ def _fetch_enriched_logs(
     date_from: Optional[str],
     date_to: Optional[str],
     search: Optional[str],
+    reversible_only: bool = False,
     limit: int,
     offset: int,
 ) -> Tuple[List[Dict[str, Any]], int]:
@@ -233,8 +234,27 @@ def _fetch_enriched_logs(
     if base_q is None:
         return ([], 0)
 
-    total = base_q.count()
-    logs = base_q.order_by(models.AuditLog.id.desc()).offset(offset).limit(limit).all()
+    if reversible_only:
+        cand_types = (
+            "transaction",
+            "transactions",
+            "stock_adjustment",
+            "stock_adjustments",
+            "wage_record",
+            "wage_records",
+            "payroll",
+            "payrolls",
+            "gst_invoice",
+            "gst_invoices",
+            "purchase_invoice",
+            "purchase_invoices",
+        )
+        base_q = base_q.filter(models.AuditLog.entity_type.in_(cand_types))
+        logs = base_q.order_by(models.AuditLog.id.desc()).all()
+        total = len(logs)
+    else:
+        total = base_q.count()
+        logs = base_q.order_by(models.AuditLog.id.desc()).offset(offset).limit(limit).all()
 
     # Merge tenant DB logs if company uses a separate isolated DB
     if tenant_db is not None and tenant_db.bind is not reg_db.bind:
@@ -341,7 +361,12 @@ def _fetch_enriched_logs(
         )
         item["is_reversible"] = is_rev
         item["reversibility_reason"] = rev_reason
+        if reversible_only and not is_rev:
+            continue
         formatted.append(item)
+    if reversible_only:
+        rev_total = len(formatted)
+        return (formatted[offset : offset + limit], rev_total)
     return (formatted, total)
 
 
@@ -399,6 +424,7 @@ def list_audit_logs_paginated(
     date_from: Optional[str] = Query(None),
     date_to: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
+    reversible_only: bool = Query(False),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     current_user: models.User = Depends(auth.get_current_user),
@@ -421,6 +447,7 @@ def list_audit_logs_paginated(
         date_from=date_from,
         date_to=date_to,
         search=search,
+        reversible_only=reversible_only,
         limit=limit,
         offset=offset,
     )
@@ -567,6 +594,7 @@ def export_audit_logs_csv(
 def list_recycle_bin(
     company_id: Optional[int] = Query(None),
     status: str = Query("BINNED"),
+    restorable_only: Optional[bool] = Query(None),
     module: Optional[str] = Query(None),
     entity_type: Optional[str] = Query(None),
     user_id: Optional[int] = Query(None),
@@ -613,8 +641,21 @@ def list_recycle_bin(
 
     if company_id:
         q = q.filter(models.RecycleBinItem.company_id == company_id)
+
+    binned_scope_q = q.filter(models.RecycleBinItem.status == "BINNED")
+    restorable_count = binned_scope_q.filter(
+        models.RecycleBinItem.restore_strategy.in_(["restore_record", "reactivate"])
+    ).count()
+    snapshot_only_count = binned_scope_q.filter(
+        models.RecycleBinItem.restore_strategy == "unsupported_partial_snapshot"
+    ).count()
+
     if status and status.upper() != "ALL":
         q = q.filter(models.RecycleBinItem.status == status.upper())
+    if restorable_only is True:
+        q = q.filter(models.RecycleBinItem.restore_strategy.in_(["restore_record", "reactivate"]))
+    elif restorable_only is False:
+        q = q.filter(models.RecycleBinItem.restore_strategy == "unsupported_partial_snapshot")
     if module and module.upper() != "ALL":
         q = q.filter(models.RecycleBinItem.module == module)
     if entity_type and entity_type.upper() != "ALL":
@@ -639,7 +680,20 @@ def list_recycle_bin(
         )
 
     total = q.count()
-    rows = q.order_by(models.RecycleBinItem.id.desc()).offset(offset).limit(limit).all()
+    restorable_rank = case(
+        (models.RecycleBinItem.restore_strategy.in_(["restore_record", "reactivate"]), 0),
+        else_=1,
+    )
+    rows = (
+        q.order_by(
+            restorable_rank.asc(),
+            models.RecycleBinItem.deleted_at.desc(),
+            models.RecycleBinItem.id.desc(),
+        )
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
 
     uids = {r.deleted_by_user_id for r in rows if r.deleted_by_user_id}
     cids = {r.company_id for r in rows if r.company_id}
@@ -696,7 +750,14 @@ def list_recycle_bin(
                 non_restorable_reason=non_rest_reason,
             ).model_dump()
         )
-    return {"items": items, "total": total, "limit": limit, "offset": offset}
+    return {
+        "items": items,
+        "total": total,
+        "restorable_count": restorable_count,
+        "snapshot_only_count": snapshot_only_count,
+        "limit": limit,
+        "offset": offset,
+    }
 
 
 @router.post("/recycle-bin/sync-historical")

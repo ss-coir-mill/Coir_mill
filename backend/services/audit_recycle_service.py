@@ -1100,19 +1100,28 @@ def _parse_dt(val: Any) -> Optional[datetime.datetime]:
 
 def _recreate_model_instance(model_cls: Any, data: Dict[str, Any], exclude_pk: bool = False) -> Any:
     valid_cols = {c.name for c in model_cls.__table__.columns}
-    dt_cols = {
-        c.name
-        for c in model_cls.__table__.columns
-        if isinstance(c.type, datetime.datetime.__class__) or "DATETIME" in str(c.type).upper()
-    }
+    col_types = {c.name: str(c.type).upper() for c in model_cls.__table__.columns}
     kwargs: Dict[str, Any] = {}
     for k, v in data.items():
         if k not in valid_cols:
             continue
         if exclude_pk and k in ("id", "user_role_id"):
             continue
-        if k in dt_cols and isinstance(v, str):
-            kwargs[k] = _parse_dt(v)
+        ctype = col_types.get(k, "")
+        if "DATETIME" in ctype or "TIMESTAMP" in ctype:
+            kwargs[k] = _parse_dt(v) if isinstance(v, str) else v
+        elif ("FLOAT" in ctype or "NUMERIC" in ctype or "DECIMAL" in ctype or "DOUBLE" in ctype or "REAL" in ctype) and isinstance(v, str):
+            try:
+                kwargs[k] = float(v) if v.strip() != "" else None
+            except Exception:
+                kwargs[k] = v
+        elif ("INT" in ctype) and isinstance(v, str):
+            try:
+                kwargs[k] = int(float(v)) if v.strip() != "" else None
+            except Exception:
+                kwargs[k] = v
+        elif ("BOOL" in ctype) and isinstance(v, str):
+            kwargs[k] = v.strip().lower() in ("1", "true", "yes", "y")
         else:
             kwargs[k] = v
     return model_cls(**kwargs)
@@ -1137,6 +1146,8 @@ def _restore_single_item(
     children = dict(snapshot.get("children") or {})
     etype = (item.entity_type or "").strip().lower()
     comp_id = item.company_id or parent.get("company_id")
+    if comp_id is not None and not parent.get("company_id"):
+        parent["company_id"] = comp_id
     now = datetime.datetime.now(datetime.timezone.utc)
     restored_id: Any = None
     reversal_ref: Optional[str] = None
@@ -1178,6 +1189,8 @@ def _restore_single_item(
             restored_id = existing.id
         else:
             parent["is_active"] = True
+            if not parent.get("wage_type"):
+                parent["wage_type"] = "Daily"
             obj = _recreate_model_instance(models.Employee, parent, exclude_pk=False)
             db.add(obj)
             db.flush()
@@ -1259,6 +1272,8 @@ def _restore_single_item(
 
         ensure_period_open_for_date(db, comp_id, _next_day_str(parent.get("txn_date")), action_label="restore transaction")
         new_tx_data = dict(parent)
+        if comp_id is not None and not new_tx_data.get("company_id"):
+            new_tx_data["company_id"] = comp_id
         new_tx_data["reference"] = f"RESTORE-{parent.get('id') or item.entity_id}"
         orig_rem = (new_tx_data.get("remarks") or "").strip()
         note = f"Restored from Recycle Bin #{item.id} by {actor.username}"
