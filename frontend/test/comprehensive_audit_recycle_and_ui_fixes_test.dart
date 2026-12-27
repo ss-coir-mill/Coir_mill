@@ -526,11 +526,24 @@ void main() {
 
     final bars = find.byType(AppStyledTabBar);
     expect(bars, findsNWidgets(2));
+    final tabBars = tester.widgetList<TabBar>(find.byType(TabBar)).toList();
+    expect(tabBars.length, equals(2));
+    for (final tb in tabBars) {
+      expect(tb.isScrollable, isFalse);
+      expect(tb.tabAlignment, equals(TabAlignment.fill));
+    }
+    final tbRects = find.byType(TabBar).evaluate().map((e) => (e.renderObject as RenderBox).localToGlobal(Offset.zero) & (e.renderObject as RenderBox).size).toList();
+    expect(tbRects[0].left, equals(tbRects[1].left));
+    expect(tbRects[0].right, equals(tbRects[1].right));
+    expect(tbRects[0].width, greaterThan(850.0));
     final r1 = tester.getRect(bars.first);
     final r2 = tester.getRect(bars.last);
     final topRect = r1.top <= r2.top ? r1 : r2;
     final bottomRect = r1.top <= r2.top ? r2 : r1;
     expect(topRect.left, equals(bottomRect.left));
+    expect(topRect.right, equals(bottomRect.right));
+    expect(topRect.width, equals(900.0));
+    expect(bottomRect.width, equals(900.0));
     expect(bottomRect.top, greaterThanOrEqualTo(topRect.bottom - 1.0));
     expect(tester.takeException(), isNull);
   });

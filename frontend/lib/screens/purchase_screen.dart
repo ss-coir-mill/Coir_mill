@@ -36,10 +36,11 @@ class PurchaseTab extends StatelessWidget {
                 height: 40,
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Icon(Icons.shopping_cart, size: 17),
                     SizedBox(width: 6),
-                    Text('Purchases'),
+                    Flexible(child: Text('Purchases', maxLines: 1, overflow: TextOverflow.ellipsis)),
                   ],
                 ),
               ),
@@ -47,10 +48,11 @@ class PurchaseTab extends StatelessWidget {
                 height: 40,
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Icon(Icons.receipt, size: 17),
                     SizedBox(width: 6),
-                    Text('Purchases Invoices'),
+                    Flexible(child: Text('Purchases Invoices', maxLines: 1, overflow: TextOverflow.ellipsis)),
                   ],
                 ),
               ),

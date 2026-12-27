@@ -33,10 +33,11 @@ class SalesTab extends StatelessWidget {
                 height: 40,
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Icon(Icons.point_of_sale, size: 17),
                     SizedBox(width: 6),
-                    Text('Sales Order'),
+                    Flexible(child: Text('Sales Order', maxLines: 1, overflow: TextOverflow.ellipsis)),
                   ],
                 ),
               ),
@@ -44,10 +45,11 @@ class SalesTab extends StatelessWidget {
                 height: 40,
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Icon(Icons.receipt, size: 17),
                     SizedBox(width: 6),
-                    Text('Sales Invoices'),
+                    Flexible(child: Text('Sales Invoices', maxLines: 1, overflow: TextOverflow.ellipsis)),
                   ],
                 ),
               ),

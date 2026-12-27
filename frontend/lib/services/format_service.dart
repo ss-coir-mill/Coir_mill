@@ -1247,12 +1247,11 @@ class FormatService extends ChangeNotifier {
         ),
       ),
       tabBarTheme: TabBarThemeData(
-        tabAlignment: TabAlignment.start,
         dividerColor: Colors.transparent,
         indicatorSize: TabBarIndicatorSize.tab,
         labelColor: effectivePrimary,
         unselectedLabelColor: mutedTextColor,
-        labelPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+        labelPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
         indicator: UnderlineTabIndicator(
           borderSide: BorderSide(color: effectivePrimary, width: 3),
         ),

@@ -1105,10 +1105,11 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
             height: 44,
             child: Row(
               mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Icon(Icons.security_outlined, size: 18),
                 SizedBox(width: 8),
-                Text('Role Permissions', style: TextStyle(fontWeight: FontWeight.w600)),
+                Flexible(child: Text('Role Permissions', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: FontWeight.w600))),
               ],
             ),
           ),
@@ -1116,10 +1117,11 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
             height: 44,
             child: Row(
               mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Icon(Icons.manage_accounts_outlined, size: 18),
                 SizedBox(width: 8),
-                Text('User Effective Capabilities', style: TextStyle(fontWeight: FontWeight.w600)),
+                Flexible(child: Text('User Effective Capabilities', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: FontWeight.w600))),
               ],
             ),
           ),

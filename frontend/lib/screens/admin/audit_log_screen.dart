@@ -1311,24 +1311,32 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
         controller: _tabController,
         tabs: [
           const Tab(
-            height: 42,
+            height: 40,
             child: Row(
               mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Icon(Icons.history_edu, size: 17),
                 SizedBox(width: 6),
-                Text('Activity History'),
+                Flexible(child: Text('Activity History', maxLines: 1, overflow: TextOverflow.ellipsis)),
               ],
             ),
           ),
           Tab(
-            height: 42,
+            height: 40,
             child: Row(
               mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 const Icon(Icons.restore_from_trash_outlined, size: 17),
                 const SizedBox(width: 6),
-                Text('Safe Recycle Bin${_binTotal > 0 ? ' ($_binTotal)' : ''}'),
+                Flexible(
+                  child: Text(
+                    'Safe Recycle Bin${_binTotal > 0 ? ' ($_binTotal)' : ''}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
               ],
             ),
           ),
