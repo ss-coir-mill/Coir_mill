@@ -2316,6 +2316,18 @@ def get_daily_ledger_view(
         all_company_txns.append(tx)
     all_company_txns.sort(key=lambda t: (_norm_date_str(t.txn_date or t.created_at), int(t.id)))
 
+    # Pre-aggregate pre-eff_from deltas per payment account in one linear pass (avoids O(Accounts * Txns))
+    window_start_for_pre = period.start_date if period is not None else "0000-01-01"
+    pre_delta_by_acc: Dict[str, Decimal] = {}
+    if eff_from:
+        for tx in all_company_txns:
+            ds = _norm_date_str(tx.txn_date or tx.created_at)
+            if window_start_for_pre <= ds < eff_from:
+                acc_key = (tx.payment_account or "").strip().lower()
+                amt = to_dec(tx.amount)
+                delta = amt if (tx.txn_type or "").strip().lower() == "credit" else -amt
+                pre_delta_by_acc[acc_key] = pre_delta_by_acc.get(acc_key, Decimal("0.00")) + delta
+
     for ent in acc_entities:
         acc_obj: models.Account = ent["obj"]
         acc_name = (acc_obj.name or "").strip()
@@ -2330,24 +2342,11 @@ def get_daily_ledger_view(
             else:
                 open_signed = Decimal("0.00")
                 open_src = "unconfigured"
-            window_start_for_pre = period.start_date
         else:
             open_signed = to_dec(acc_obj.opening_balance)
             open_src = "account_opening"
-            window_start_for_pre = "0000-01-01"
 
-        pre_delta = Decimal("0.00")
-        if eff_from:
-            for tx in all_company_txns:
-                if (tx.payment_account or "").strip().lower() != acc_name.lower():
-                    continue
-                ds = _norm_date_str(tx.txn_date or tx.created_at)
-                if window_start_for_pre <= ds < eff_from:
-                    amt = to_dec(tx.amount)
-                    if (tx.txn_type or "").strip().lower() == "credit":
-                        pre_delta += amt
-                    else:
-                        pre_delta -= amt
+        pre_delta = pre_delta_by_acc.get(acc_name.lower(), Decimal("0.00")) if eff_from else Decimal("0.00")
 
         eff_acc_open = open_signed + pre_delta
         acc_running_map[acc_name.lower()] = eff_acc_open

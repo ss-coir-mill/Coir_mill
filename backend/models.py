@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, ForeignKey, DateTime, Boolean, Text, UniqueConstraint, BigInteger, Numeric, Date, SmallInteger, JSON, Enum, LargeBinary
+from sqlalchemy import Column, Integer, String, Float, ForeignKey, DateTime, Boolean, Text, UniqueConstraint, Index, BigInteger, Numeric, Date, SmallInteger, JSON, Enum, LargeBinary
 from sqlalchemy.dialects.mysql import LONGBLOB
 from sqlalchemy.orm import relationship, synonym, validates
 from sqlalchemy.ext.hybrid import hybrid_property
@@ -198,6 +198,8 @@ class RolePermission(Base):
     __tablename__ = "role_permissions"
     __table_args__ = (
         UniqueConstraint("role_id", "permission_id", name="uq_role_perm_role_permission"),
+        Index("ix_role_perm_role_id_perm_id", "role_id", "permission_id"),
+        Index("ix_role_perm_perm_id", "permission_id"),
     )
     id = Column(Integer, primary_key=True, index=True)
     role_name = Column(String(50), index=True, nullable=True)
@@ -235,6 +237,8 @@ class UserRole(Base):
     __tablename__ = "user_roles"
     __table_args__ = (
         UniqueConstraint("company_id", "user_id", "role_id", name="uq_user_company_role"),
+        Index("ix_user_roles_user_active_comp", "user_id", "is_active", "company_id"),
+        Index("ix_user_roles_comp_user_active", "company_id", "user_id", "is_active"),
     )
     user_role_id = Column(Integer, primary_key=True, index=True)
     organization_id = Column(Integer, ForeignKey("organizations.organization_id", ondelete="CASCADE"), nullable=True, index=True)
@@ -284,6 +288,12 @@ class UserRole(Base):
 
 class AuditLog(Base):
     __tablename__ = "audit_logs"
+    __table_args__ = (
+        Index("ix_audit_logs_company_created", "company_id", "created_at"),
+        Index("ix_audit_logs_org_created", "organisation_id", "created_at"),
+        Index("ix_audit_logs_action_entity", "action", "entity_type"),
+        Index("ix_audit_logs_user_created", "user_id", "created_at"),
+    )
     id = Column(Integer, primary_key=True, index=True)
     organisation_id = Column(Integer, nullable=True, index=True)
     company_id = Column(Integer, nullable=True, index=True)
@@ -292,6 +302,10 @@ class AuditLog(Base):
     action = Column(String(100))
     entity_type = Column(String(100), nullable=True)
     entity_id = Column(String(100), nullable=True)
+    module = Column(String(80), nullable=True, index=True)
+    entity_label = Column(String(255), nullable=True)
+    summary = Column(String(500), nullable=True)
+    actor_profile_pic = Column(String(500), nullable=True)
     details = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
     
@@ -350,6 +364,9 @@ class User(Base):
 
 class Employee(Base):
     __tablename__ = "employees"
+    __table_args__ = (
+        Index("ix_employees_comp_active", "company_id", "is_active"),
+    )
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
     offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
@@ -427,6 +444,9 @@ class RatioConfig(Base):
 
 class Vendor(Base):
     __tablename__ = "vendors"
+    __table_args__ = (
+        Index("ix_vendors_comp_id", "company_id"),
+    )
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
     offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
@@ -442,6 +462,11 @@ class Vendor(Base):
 
 class RawMaterialPurchase(Base):
     __tablename__ = "raw_material_purchases"
+    __table_args__ = (
+        Index("ix_rmp_comp_date", "company_id", "date"),
+        Index("ix_rmp_comp_product", "company_id", "product_id"),
+        Index("ix_rmp_comp_vendor", "company_id", "vendor_id"),
+    )
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
     offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
@@ -495,6 +520,10 @@ class Product(Base):
 
 class ProductEntry(Base):
     __tablename__ = "product_entries"
+    __table_args__ = (
+        Index("ix_prod_entries_comp_date", "company_id", "date"),
+        Index("ix_prod_entries_comp_product", "company_id", "product_id"),
+    )
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
     offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
@@ -512,6 +541,9 @@ class ProductEntry(Base):
 
 class Client(Base):
     __tablename__ = "clients"
+    __table_args__ = (
+        Index("ix_clients_comp_id", "company_id"),
+    )
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
     offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
@@ -527,6 +559,10 @@ class Client(Base):
 
 class Invoice(Base):
     __tablename__ = "invoices"
+    __table_args__ = (
+        Index("ix_invoices_comp_date", "company_id", "date"),
+        Index("ix_invoices_comp_client", "company_id", "client_id"),
+    )
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
     offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
@@ -545,6 +581,9 @@ class Invoice(Base):
 
 class InvoiceItem(Base):
     __tablename__ = "invoice_items"
+    __table_args__ = (
+        Index("ix_invoice_items_inv_prod", "invoice_id", "product_id"),
+    )
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
     offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
@@ -566,6 +605,10 @@ class InvoiceItem(Base):
 
 class WageRecord(Base):
     __tablename__ = "wage_records"
+    __table_args__ = (
+        Index("ix_wage_records_comp_emp_paid_date", "company_id", "employee_id", "is_paid", "date"),
+        Index("ix_wage_records_payroll_id", "payroll_id"),
+    )
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
     offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
@@ -581,6 +624,11 @@ class WageRecord(Base):
 
 class Attendance(Base):
     __tablename__ = "attendances"
+    __table_args__ = (
+        Index("ix_attendances_comp_date", "company_id", "date"),
+        Index("ix_attendances_comp_emp_date", "company_id", "employee_id", "date"),
+        Index("ix_attendances_comp_payroll", "company_id", "payroll_id"),
+    )
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
     offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
@@ -621,6 +669,9 @@ class Holiday(Base):
 
 class AppConfiguration(Base):
     __tablename__ = "app_configurations"
+    __table_args__ = (
+        Index("ix_app_config_comp_cat_status", "company_id", "category", "status"),
+    )
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
     organisation_id = Column(Integer, ForeignKey("organizations.organization_id"), nullable=True)
     scope = Column(String(50), default="company", index=True) # global, organisation, company
@@ -637,6 +688,10 @@ class AppConfiguration(Base):
 
 class Payroll(Base):
     __tablename__ = "payrolls"
+    __table_args__ = (
+        Index("ix_payrolls_comp_emp", "company_id", "employee_id"),
+        Index("ix_payrolls_comp_from_to", "company_id", "from_date", "to_date"),
+    )
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
     offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
@@ -699,6 +754,11 @@ class Account(Base):
 
 class Transaction(Base):
     __tablename__ = "transactions"
+    __table_args__ = (
+        Index("ix_transactions_comp_date", "company_id", "txn_date"),
+        Index("ix_transactions_comp_acc_date", "company_id", "payment_account", "txn_date"),
+        Index("ix_transactions_comp_src", "company_id", "source_module", "source_record_id"),
+    )
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
     offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
@@ -727,6 +787,10 @@ class Transaction(Base):
 
 class InventoryLedger(Base):
     __tablename__ = "inventory_ledger"
+    __table_args__ = (
+        Index("ix_inv_ledger_comp_item_date", "company_id", "item_id", "date"),
+        Index("ix_inv_ledger_comp_src", "company_id", "source_module", "source_record_id"),
+    )
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
     offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
@@ -783,6 +847,9 @@ class JobType(Base):
 
 class JobWorkEntrie(Base):
     __tablename__ = 'job_work_entries'
+    __table_args__ = (
+        Index("ix_job_work_comp_date", "company_id", "date"),
+    )
     company_id = Column(Integer, ForeignKey('companies.id'))
     id = Column(Integer, primary_key=True, index=True)
     job_type = Column(String(255))
@@ -808,6 +875,11 @@ class GstCustomer(Base):
 
 class GstInvoice(Base):
     __tablename__ = 'gst_invoices'
+    __table_args__ = (
+        Index("ix_gst_inv_comp_date", "company_id", "date"),
+        Index("ix_gst_inv_comp_cust", "company_id", "customer_id"),
+        Index("ix_gst_inv_comp_sale", "company_id", "sale_id"),
+    )
     company_id = Column(Integer, ForeignKey('companies.id'))
     id = Column(Integer, primary_key=True, index=True)
     sale_id = Column(Integer)
@@ -872,6 +944,9 @@ class GstInvoice(Base):
 
 class GstInvoiceItem(Base):
     __tablename__ = 'gst_invoice_items'
+    __table_args__ = (
+        Index("ix_gst_inv_items_invoice_id", "invoice_id"),
+    )
     company_id = Column(Integer, ForeignKey('companies.id'))
     id = Column(Integer, primary_key=True, index=True)
     invoice_id = Column(Integer)
@@ -899,6 +974,11 @@ class GstInvoiceItem(Base):
 
 class PurchaseInvoice(Base):
     __tablename__ = 'purchase_invoices'
+    __table_args__ = (
+        Index("ix_purch_inv_comp_date", "company_id", "invoice_date"),
+        Index("ix_purch_inv_comp_vendor", "company_id", "vendor_id"),
+        Index("ix_purch_inv_comp_purchase", "company_id", "purchase_id"),
+    )
     company_id = Column(Integer, ForeignKey('companies.id'))
     offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
@@ -957,6 +1037,10 @@ class PurchaseInvoice(Base):
 
 class PurchaseInvoiceItem(Base):
     __tablename__ = 'purchase_invoice_items'
+    __table_args__ = (
+        Index("ix_purch_inv_items_inv_id", "purchase_invoice_id"),
+        Index("ix_purch_inv_items_prod_id", "product_id"),
+    )
     company_id = Column(Integer, ForeignKey('companies.id'))
     offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
@@ -1716,6 +1800,39 @@ class OtherParty(Base):
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
+
+
+class RecycleBinItem(Base):
+    """Stores full parent+child snapshots of deleted/reversed records for safe audit inspection and recovery."""
+    __tablename__ = "recycle_bin_items"
+    __table_args__ = (
+        Index("ix_recycle_bin_comp_status_del", "company_id", "status", "deleted_at"),
+        Index("ix_recycle_bin_org_status_del", "organisation_id", "status", "deleted_at"),
+        Index("ix_recycle_bin_entity", "entity_type", "entity_id"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    organisation_id = Column(Integer, nullable=True, index=True)
+    company_id = Column(Integer, nullable=True, index=True)
+    module = Column(String(80), nullable=False, index=True)
+    entity_type = Column(String(100), nullable=False, index=True)
+    entity_id = Column(String(100), nullable=False)
+    entity_label = Column(String(255), nullable=False)
+    action = Column(String(100), nullable=False, default="DELETE")
+    record_kind = Column(String(50), nullable=False, default="hard_deleted_archived")  # soft_deleted | hard_deleted_archived | financial_reversal | stock_reversal
+    restore_strategy = Column(String(50), nullable=False, default="restore_record")  # restore_record | compensating_reversal | reactivate
+    status = Column(String(32), nullable=False, default="BINNED", index=True)  # BINNED | RESTORED | REVERSED | PURGED
+    summary = Column(String(500), nullable=True)
+    snapshot_json = Column(Text, nullable=False)
+    deleted_by_user_id = Column(Integer, nullable=True, index=True)
+    deleted_by_username = Column(String(120), nullable=True)
+    deleted_by_profile_pic = Column(String(500), nullable=True)
+    deleted_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
+    restored_by_user_id = Column(Integer, nullable=True)
+    restored_by_username = Column(String(120), nullable=True)
+    restored_at = Column(DateTime, nullable=True)
+    reversal_ref = Column(String(255), nullable=True)
+    audit_log_id = Column(Integer, nullable=True, index=True)
 
 
 

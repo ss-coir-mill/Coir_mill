@@ -709,7 +709,7 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
         _SettingsSectionCard(
           title: 'Data & Currency Format',
           icon: Icons.currency_exchange,
-          initiallyExpanded: true,
+          initiallyExpanded: false,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -932,7 +932,7 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
               return _SettingsSectionCard(
                 title: 'Round-Off Settings',
                 icon: Icons.calculate_outlined,
-                initiallyExpanded: true,
+                initiallyExpanded: false,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [

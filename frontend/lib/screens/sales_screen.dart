@@ -26,14 +26,39 @@ class SalesTab extends StatelessWidget {
       child: Column(
         children: [
           Container(
+            width: double.infinity,
             color: Theme.of(context).primaryColor,
             child: const TabBar(
               isScrollable: true,
+              tabAlignment: TabAlignment.start,
+              padding: EdgeInsets.symmetric(horizontal: 8),
               labelColor: Colors.white,
               unselectedLabelColor: Colors.white70,
+              indicatorColor: Colors.amberAccent,
+              indicatorWeight: 3,
               tabs: [
-                Tab(text: 'Sales Order', icon: Icon(Icons.point_of_sale)),
-                Tab(text: 'Sales Invoices', icon: Icon(Icons.receipt)),
+                Tab(
+                  height: 40,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.point_of_sale, size: 17),
+                      SizedBox(width: 6),
+                      Text('Sales Order'),
+                    ],
+                  ),
+                ),
+                Tab(
+                  height: 40,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.receipt, size: 17),
+                      SizedBox(width: 6),
+                      Text('Sales Invoices'),
+                    ],
+                  ),
+                ),
               ],
             ),
           ),
@@ -1260,17 +1285,20 @@ class _SalesListTabState extends State<SalesListTab> {
           ),
         ),
         Container(
+          width: double.infinity,
           padding: const EdgeInsets.all(12),
           color: Colors.blueGrey[50],
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            spacing: 12,
+            runSpacing: 4,
             children: [
               Text(
                 "Sales Orders: ${filtered.length}",
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
               Text(
-                "Total Revenue: ${FormatService.currencySymbol}${filtered.fold<double>(0, (sum, item) => sum + (item['total_amount'] ?? 0)).toStringAsFixed(2)}",
+                "Total Revenue: ${FormatService.currencySymbol}${filtered.fold<double>(0, (sum, item) => sum + ((item['total_amount'] as num?)?.toDouble() ?? 0.0)).toStringAsFixed(2)}",
                 style: const TextStyle(
                   fontWeight: FontWeight.bold,
                   color: Colors.green,
@@ -1625,7 +1653,7 @@ class _SalesInvoicesTabState extends State<SalesInvoicesTab> {
                             ),
                             Expanded(
                               child: Text(
-                                'Rate: â‚¹$rate',
+                                'Rate: ${FormatService.currencySymbol}$rate',
                                 style: const TextStyle(fontSize: 12),
                               ),
                             ),
@@ -1640,14 +1668,14 @@ class _SalesInvoicesTabState extends State<SalesInvoicesTab> {
                         ),
                         if (discount > 0)
                           Text(
-                            'Discount: â‚¹${discount.toStringAsFixed(2)}',
+                            'Discount: ${FormatService.currencySymbol}${discount.toStringAsFixed(2)}',
                             style: const TextStyle(
                                 fontSize: 11, color: Colors.grey),
                           ),
                         Align(
                           alignment: Alignment.centerRight,
                           child: Text(
-                            'Amount: â‚¹${amount.toStringAsFixed(2)}',
+                            'Amount: ${FormatService.currencySymbol}${amount.toStringAsFixed(2)}',
                             style: const TextStyle(
                                 fontWeight: FontWeight.bold,
                                 fontSize: 13),
@@ -1825,7 +1853,7 @@ class _SalesInvoicesTabState extends State<SalesInvoicesTab> {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Text(label, style: const TextStyle(fontSize: 12)),
-            Text('â‚¹${value.toStringAsFixed(2)}',
+            Text('${FormatService.currencySymbol}${value.toStringAsFixed(2)}',
                 style: const TextStyle(
                     fontWeight: FontWeight.bold, fontSize: 12)),
           ],

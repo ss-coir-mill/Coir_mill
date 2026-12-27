@@ -923,12 +923,15 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                                                           children: [
                                                             Icon(Icons.person, size: 14, color: Colors.blueGrey.shade600),
                                                             const SizedBox(width: 4),
-                                                            Text(
-                                                              'Founder: ${org['founder_name']}',
-                                                              style: TextStyle(
-                                                                fontSize: 12,
-                                                                fontWeight: FontWeight.w500,
-                                                                color: Colors.blueGrey.shade800,
+                                                            Flexible(
+                                                              child: Text(
+                                                                'Founder: ${org['founder_name']}',
+                                                                overflow: TextOverflow.ellipsis,
+                                                                style: TextStyle(
+                                                                  fontSize: 12,
+                                                                  fontWeight: FontWeight.w500,
+                                                                  color: Colors.blueGrey.shade800,
+                                                                ),
                                                               ),
                                                             ),
                                                           ],
@@ -958,7 +961,7 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                                                             children: [
                                                               Icon(Icons.phone, size: 13, color: Colors.grey.shade600),
                                                               const SizedBox(width: 4),
-                                                              Text(org['phone'].toString(), style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+                                                              Flexible(child: Text(org['phone'].toString(), overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: Colors.grey.shade700))),
                                                             ],
                                                           ),
                                                         if (org['email'] != null && org['email'].toString().isNotEmpty)
@@ -967,7 +970,7 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                                                             children: [
                                                               Icon(Icons.email, size: 13, color: Colors.grey.shade600),
                                                               const SizedBox(width: 4),
-                                                              Text(org['email'].toString(), style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+                                                              Flexible(child: Text(org['email'].toString(), overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: Colors.grey.shade700))),
                                                             ],
                                                           ),
                                                         if (org['address'] != null && org['address'].toString().isNotEmpty)
@@ -976,7 +979,7 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                                                             children: [
                                                               Icon(Icons.location_on, size: 13, color: Colors.grey.shade600),
                                                               const SizedBox(width: 4),
-                                                              Text(org['address'].toString(), style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+                                                              Flexible(child: Text(org['address'].toString(), overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: Colors.grey.shade700))),
                                                             ],
                                                           ),
                                                       ],

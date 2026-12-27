@@ -96,6 +96,9 @@ def _ensure_default_wage_types(db: Session, company_id: int):
     mark_guard_done(db, f"default_wage_types:{company_id}")
 
 def _ensure_default_working_hours(db: Session, company_id: int):
+    guard_key = f"default_working_hours:{company_id}"
+    if is_guard_done(db, guard_key):
+        return
     defaults = [
         ("Standard Working Hours/Day", "8"),
         ("Working Days/Month", "26"),
@@ -123,6 +126,7 @@ def _ensure_default_working_hours(db: Session, company_id: int):
             added = True
     if added:
         db.commit()
+    mark_guard_done(db, guard_key)
 
 
 @router.get("/settings")
@@ -1214,6 +1218,18 @@ def delete_employee(
         "wage_rate": emp.wage_rate,
     }
     try:
+        from services.audit_recycle_service import archive_to_recycle_bin
+        archive_to_recycle_bin(
+            db,
+            entity_type="employees",
+            entity_id=employee_id,
+            parent_record=emp,
+            actor=current_user,
+            company_id=emp.company_id or company_id,
+            organisation_id=getattr(current_user, "organization_id", None),
+            action="EMPLOYEE_DELETED",
+            summary=f"Deleted Employee: {emp.name}",
+        )
         cleanup_employee_fk_references(db, employee_id)
         emp_to_delete = db.query(models.Employee).filter(models.Employee.id == employee_id).first()
         if not emp_to_delete:
@@ -1800,7 +1816,8 @@ def _build_company_payroll_previews(
     dt_start = datetime.combine(d_from, datetime.min.time())
     dt_end = datetime.combine(d_to, datetime.max.time())
 
-    # Check overlapping saved payrolls for duplicate period prevention
+    # Check overlapping saved payrolls + prefetch Attendance, WageRecords, Payrolls in bulk (eliminates N+1 queries)
+    emp_ids = [e.id for e in employees if e.id is not None]
     existing_payrolls = db.query(models.Payroll).filter(
         models.Payroll.company_id == company_id,
         models.Payroll.from_date <= to_date_str,
@@ -1810,22 +1827,53 @@ def _build_company_payroll_previews(
     for ep in existing_payrolls:
         overlapping_by_emp.setdefault(ep.employee_id, []).append(ep)
 
+    att_by_emp: dict[int, list[models.Attendance]] = {}
+    wages_by_emp: dict[int, list[models.WageRecord]] = {}
+    all_emp_payrolls_map: dict[int, list[models.Payroll]] = {}
+    if emp_ids:
+        for att in (
+            db.query(models.Attendance)
+            .filter(
+                models.Attendance.company_id == company_id,
+                models.Attendance.employee_id.in_(emp_ids),
+                models.Attendance.date >= dt_start,
+                models.Attendance.date <= dt_end,
+            )
+            .all()
+        ):
+            att_by_emp.setdefault(att.employee_id, []).append(att)
+
+        for wr in (
+            db.query(models.WageRecord)
+            .filter(
+                models.WageRecord.company_id == company_id,
+                models.WageRecord.employee_id.in_(emp_ids),
+                (models.WageRecord.payroll_id.is_(None)) | (models.WageRecord.payroll_id == 0),
+                models.WageRecord.date >= dt_start,
+                models.WageRecord.date <= dt_end,
+            )
+            .all()
+        ):
+            wages_by_emp.setdefault(wr.employee_id, []).append(wr)
+
+        for pr in (
+            db.query(models.Payroll)
+            .filter(
+                models.Payroll.company_id == company_id,
+                models.Payroll.employee_id.in_(emp_ids),
+            )
+            .order_by(models.Payroll.from_date.asc(), models.Payroll.id.asc())
+            .all()
+        ):
+            all_emp_payrolls_map.setdefault(pr.employee_id, []).append(pr)
+
+    round_cfg = get_company_round_off_settings(reg_db, company_id)
+
     previews = []
     for emp in employees:
-        attendances = db.query(models.Attendance).filter(
-            models.Attendance.company_id == company_id,
-            models.Attendance.employee_id == emp.id,
-            models.Attendance.date >= dt_start,
-            models.Attendance.date <= dt_end,
-        ).all()
+        attendances = att_by_emp.get(emp.id, [])
 
-        open_wage_rows = db.query(models.WageRecord).filter(
-            models.WageRecord.company_id == company_id,
-            models.WageRecord.employee_id == emp.id,
-            (models.WageRecord.payroll_id.is_(None)) | (models.WageRecord.payroll_id == 0),
-            models.WageRecord.date >= dt_start,
-            models.WageRecord.date <= dt_end,
-        ).all()
+        open_wage_rows = wages_by_emp.get(emp.id, [])
         job_work_rows = [
             w for w in open_wage_rows
             if not w.is_paid and (w.description or "").startswith("Job Work:")
@@ -1834,21 +1882,19 @@ def _build_company_payroll_previews(
         deduction_rows = [w for w in open_wage_rows if (w.description or "") == "Advance Deduction"]
         payment_rows = [w for w in open_wage_rows if (w.description or "") == "Payment"]
 
-        prev_candidates = db.query(models.Payroll).filter(
-            models.Payroll.company_id == company_id,
-            models.Payroll.employee_id == emp.id,
-            models.Payroll.to_date < from_date_str,
-            models.Payroll.status.in_(["Unpaid", "Partial", "Overpaid", "Carried Forward"]),
-        ).order_by(models.Payroll.from_date.asc(), models.Payroll.id.asc()).all()
+        emp_all_payrolls = all_emp_payrolls_map.get(emp.id, [])
+        prev_candidates = [
+            p for p in emp_all_payrolls
+            if (p.to_date or "") < from_date_str
+            and (p.status or "") in ("Unpaid", "Partial", "Overpaid", "Carried Forward")
+        ]
 
         # Guard: exclude any payroll ID already referenced by an existing live payroll's carried_from_payrolls / carried_to_payroll_id
         already_carried_ids: set[int] = set()
         live_emp_payroll_ids: set[int] = set()
-        all_emp_payrolls = db.query(models.Payroll.id, models.Payroll.calculation_breakdown).filter(
-            models.Payroll.company_id == company_id,
-            models.Payroll.employee_id == emp.id,
-        ).all()
-        for other_pid, raw_other_bd in all_emp_payrolls:
+        for other_p in emp_all_payrolls:
+            other_pid = other_p.id
+            raw_other_bd = other_p.calculation_breakdown
             if other_pid is not None:
                 live_emp_payroll_ids.add(int(other_pid))
             if not raw_other_bd:
@@ -1905,7 +1951,6 @@ def _build_company_payroll_previews(
         prev_unpaid = round(sum(float(item["balance"]) for item in carried_source_payrolls), 2)
 
         rejected_att_ids = _get_rejected_attendance_ids(db, [a.id for a in attendances if a.id is not None])
-        round_cfg = get_company_round_off_settings(reg_db, company_id)
         calc = calculate_employee_period_payroll(
             emp=emp,
             from_date=d_from,

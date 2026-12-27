@@ -280,6 +280,32 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
   String? _filterAccount;
   String? _selectedTxnType;
   String? _selectedModule;
+  String _searchQuery = '';
+  final TextEditingController _searchController = TextEditingController();
+
+  bool _matchesSearchQuery(Map<String, dynamic> row) {
+    final q = _searchQuery.trim().toLowerCase();
+    if (q.isEmpty) return true;
+    final empId = row['related_record_id']?.toString();
+    final empName = empId != null ? (_employeeNames[empId] ?? '') : '';
+    final fields = <dynamic>[
+      row['id'],
+      row['txn_date'],
+      row['txn_type'],
+      row['module'],
+      row['category'],
+      row['subcategory'],
+      row['detail'],
+      row['description'],
+      row['payment_account'],
+      row['party_name'],
+      row['reference'],
+      row['remarks'],
+      row['amount'],
+      empName,
+    ];
+    return fields.any((v) => v != null && v.toString().toLowerCase().contains(q));
+  }
 
   VoidCallback? _syncListener;
 
@@ -298,6 +324,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
 
   @override
   void dispose() {
+    _searchController.dispose();
     if (_syncListener != null) {
       SyncService.dataChangeNotifier.removeListener(_syncListener!);
     }
@@ -361,44 +388,52 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
           ? DateFormat('yyyy-MM-dd').format(_toDate!)
           : selectedPeriodObj?['end_date']?.toString();
 
-      List<Map<String, dynamic>> txns = <Map<String, dynamic>>[];
-      try {
-        txns = await _txnService.getTransactions(
-          fromDate: fromStr,
-          toDate: toStr,
-          paymentAccount: _filterAccount,
-          txnType: _selectedTxnType,
-          module: _selectedModule == 'Opening Balance' ? null : _selectedModule,
-        );
-      } catch (e) {
-        debugPrint('[DailyLedger] getTransactions error: $e');
-      }
+      // Run ledger transactions, report aggregation, and period daily ledger in parallel
+      final bool fetchPeriodLedger =
+          effPeriodId != null || _accountsWithBalances.isNotEmpty || _paymentAccounts.isNotEmpty;
+      final ledgerBatch = await Future.wait<dynamic>([
+        _txnService
+            .getTransactions(
+              fromDate: fromStr,
+              toDate: toStr,
+              paymentAccount: _filterAccount,
+              txnType: _selectedTxnType,
+              module: _selectedModule == 'Opening Balance' ? null : _selectedModule,
+            )
+            .catchError((e) {
+          debugPrint('[DailyLedger] getTransactions error: $e');
+          return <Map<String, dynamic>>[];
+        }),
+        _txnService
+            .getFinancialReportData(
+              fromDate: fromStr,
+              toDate: toStr,
+            )
+            .catchError((e) {
+          debugPrint('[DailyLedger] getFinancialReportData error: $e');
+          return <String, dynamic>{};
+        }),
+        if (fetchPeriodLedger)
+          api
+              .getPeriodDailyLedger(
+                periodId: effPeriodId,
+                fromDate: fromStr,
+                toDate: toStr,
+                paymentAccount: _filterAccount,
+                txnType: _selectedTxnType,
+                module: _selectedModule,
+              )
+              .catchError((_) => null)
+        else
+          Future<Map<String, dynamic>?>.value(null),
+      ]);
 
-      Map<String, dynamic> rData = <String, dynamic>{};
-      try {
-        rData = await _txnService.getFinancialReportData(
-          fromDate: fromStr,
-          toDate: toStr,
-        );
-      } catch (e) {
-        debugPrint('[DailyLedger] getFinancialReportData error: $e');
-      }
-
-      Map<String, dynamic>? periodLedgerResp;
+      List<Map<String, dynamic>> txns = List<Map<String, dynamic>>.from(ledgerBatch[0] as List);
+      final Map<String, dynamic> rData = Map<String, dynamic>.from(ledgerBatch[1] as Map);
+      final Map<String, dynamic>? periodLedgerResp =
+          ledgerBatch[2] is Map ? Map<String, dynamic>.from(ledgerBatch[2] as Map) : null;
       List<Map<String, dynamic>> resolvedOpenings = [];
       Map<String, dynamic>? pSummary;
-      if (effPeriodId != null || _accountsWithBalances.isNotEmpty || _paymentAccounts.isNotEmpty) {
-        try {
-          periodLedgerResp = await api.getPeriodDailyLedger(
-            periodId: effPeriodId,
-            fromDate: fromStr,
-            toDate: toStr,
-            paymentAccount: _filterAccount,
-            txnType: _selectedTxnType,
-            module: _selectedModule,
-          );
-        } catch (_) {}
-      }
 
       if (periodLedgerResp != null && periodLedgerResp['summary'] is Map) {
         pSummary = Map<String, dynamic>.from(periodLedgerResp['summary'] as Map);
@@ -533,15 +568,23 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
       );
     }
 
+    final List<Map<String, dynamic>> visibleTransactions =
+        _transactions.where(_matchesSearchQuery).toList();
+
     double totalDebit = 0;
     double totalCredit = 0;
-    
-    for (var txn in _transactions) {
+
+    for (var txn in visibleTransactions) {
       final amount = _asDouble(txn['amount']) ?? 0.0;
       if (txn['txn_type'] == 'Debit') totalDebit += amount;
       if (txn['txn_type'] == 'Credit') totalCredit += amount;
     }
     double balance = totalCredit - totalDebit;
+
+    final bool canCreateTransaction = companyProvider.isSuperAdmin ||
+        companyProvider.hasPermission('ledger', 'create') ||
+        companyProvider.hasPermission('ledger', 'manage') ||
+        TransactionSourceRegistry.getAuthorizedSourcesForCreation(companyProvider).isNotEmpty;
 
     double pettyCashBal = 0.0;
     try {
@@ -569,7 +612,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
           return false;
         }
       }
-      return true;
+      return _matchesSearchQuery(oe);
     }).toList();
 
     final double visibleOpeningSigned = _periodSummary != null
@@ -616,19 +659,87 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
+                            // Persistent Search & Prominent Add Transaction Bar
                             Padding(
-                              padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+                              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                              child: LayoutBuilder(
+                                builder: (context, constraints) {
+                                  final searchBox = TextField(
+                                    key: const Key('daily_ledger_inline_search'),
+                                    controller: _searchController,
+                                    decoration: InputDecoration(
+                                      hintText: 'Search party, account, description, ref, amount...',
+                                      prefixIcon: const Icon(Icons.search, size: 19),
+                                      suffixIcon: _searchQuery.isNotEmpty
+                                          ? IconButton(
+                                              icon: const Icon(Icons.clear, size: 18),
+                                              onPressed: () {
+                                                _searchController.clear();
+                                                setState(() => _searchQuery = '');
+                                              },
+                                            )
+                                          : null,
+                                      isDense: true,
+                                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                                    ),
+                                    onChanged: (val) => setState(() => _searchQuery = val),
+                                  );
+                                  final addBtn = canCreateTransaction
+                                      ? ElevatedButton.icon(
+                                          key: const Key('daily_ledger_add_txn_btn'),
+                                          style: ElevatedButton.styleFrom(
+                                            backgroundColor: Theme.of(context).colorScheme.primary,
+                                            foregroundColor: Colors.white,
+                                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                          ),
+                                          icon: const Icon(Icons.add_circle_outline, size: 18),
+                                          label: const Text(
+                                            'Add Transaction',
+                                            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                                          ),
+                                          onPressed: _showAddTransactionDialog,
+                                        )
+                                      : const SizedBox.shrink();
+
+                                  if (constraints.maxWidth < 520) {
+                                    return Column(
+                                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                                      children: [
+                                        searchBox,
+                                        if (canCreateTransaction) ...[
+                                          const SizedBox(height: 6),
+                                          addBtn,
+                                        ],
+                                      ],
+                                    );
+                                  }
+                                  return Row(
+                                    children: [
+                                      Expanded(child: searchBox),
+                                      if (canCreateTransaction) ...[
+                                        const SizedBox(width: 8),
+                                        addBtn,
+                                      ],
+                                    ],
+                                  );
+                                },
+                              ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 2, 12, 4),
                               child: SingleChildScrollView(
                                 scrollDirection: Axis.horizontal,
                                 child: Row(
                                   children: [
-                                    ElevatedButton.icon(
-                                      style: ElevatedButton.styleFrom(
+                                    OutlinedButton.icon(
+                                      style: OutlinedButton.styleFrom(
                                         visualDensity: VisualDensity.compact,
                                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                                       ),
                                       icon: const Icon(Icons.filter_list, size: 16),
-                                      label: const Text('Search & Filter', style: TextStyle(fontSize: 12)),
+                                      label: const Text('Filter', style: TextStyle(fontSize: 12)),
                                       onPressed: _showSearchDialog,
                                     ),
                                     const SizedBox(width: 6),
@@ -736,7 +847,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                                         visualDensity: VisualDensity.compact,
                                       ),
                                     ],
-                                    if (_fromDate != null || _toDate != null || _filterAccount != null || _selectedTxnType != null || _selectedModule != null) ...[
+                                    if (_fromDate != null || _toDate != null || _filterAccount != null || _selectedTxnType != null || _selectedModule != null || _searchQuery.isNotEmpty) ...[
                                       const SizedBox(width: 4),
                                       TextButton.icon(
                                         style: TextButton.styleFrom(
@@ -746,24 +857,12 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                                         icon: const Icon(Icons.clear, color: Colors.red, size: 16),
                                         label: const Text('Clear', style: TextStyle(color: Colors.red, fontSize: 12)),
                                         onPressed: () {
+                                          _searchController.clear();
                                           setState(() {
-                                            _fromDate = null; _toDate = null; _filterAccount = null; _selectedTxnType = null; _selectedModule = null;
+                                            _fromDate = null; _toDate = null; _filterAccount = null; _selectedTxnType = null; _selectedModule = null; _searchQuery = '';
                                           });
                                           _loadData();
                                         },
-                                      ),
-                                    ],
-                                    if (companyProvider.hasPermission('ledger', 'create') ||
-                                        companyProvider.hasPermission('ledger', 'manage')) ...[
-                                      const SizedBox(width: 6),
-                                      ElevatedButton.icon(
-                                        style: ElevatedButton.styleFrom(
-                                          visualDensity: VisualDensity.compact,
-                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                        ),
-                                        icon: const Icon(Icons.add, size: 16),
-                                        label: const Text('Add Transaction', style: TextStyle(fontSize: 12)),
-                                        onPressed: _showAddTransactionDialog,
                                       ),
                                     ],
                                   ],
@@ -786,7 +885,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                                   children: [
                                     Expanded(
                                       child: Text(
-                                        'Records: ${_transactions.length} transaction(s)'
+                                        'Records: ${visibleTransactions.length} transaction(s)'
                                         '${visibleOpeningEntries.isNotEmpty ? ' • ${visibleOpeningEntries.length} opening' : ''}',
                                         style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700, fontWeight: FontWeight.w600),
                                         overflow: TextOverflow.ellipsis,
@@ -818,14 +917,14 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                         SliverList(
                           delegate: SliverChildBuilderDelegate(
                             (context, index) {
-                              if (index < _transactions.length) {
-                                final txn = _transactions[index];
+                              if (index < visibleTransactions.length) {
+                                final txn = visibleTransactions[index];
                                 return _buildTransactionRow(txn, index);
                               }
-                              final openIdx = index - _transactions.length;
+                              final openIdx = index - visibleTransactions.length;
                               return _buildOpeningBalanceRow(visibleOpeningEntries[openIdx]);
                             },
-                            childCount: _transactions.length + visibleOpeningEntries.length,
+                            childCount: visibleTransactions.length + visibleOpeningEntries.length,
                           ),
                         ),
                       if (!_isLoading)

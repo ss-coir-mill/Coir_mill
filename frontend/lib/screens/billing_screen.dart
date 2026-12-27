@@ -36,15 +36,51 @@ class BillingScreen extends StatelessWidget {
     final views = <Widget>[];
 
     if (canPurchases) {
-      tabs.add(const Tab(text: 'Purchases', icon: Icon(Icons.shopping_cart)));
+      tabs.add(
+        const Tab(
+          height: 44,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.shopping_cart, size: 18),
+              SizedBox(width: 6),
+              Text('Purchases'),
+            ],
+          ),
+        ),
+      );
       views.add(const PurchaseTab());
     }
     if (canProduction) {
-      tabs.add(const Tab(text: 'Production', icon: Icon(Icons.factory)));
+      tabs.add(
+        const Tab(
+          height: 44,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.factory, size: 18),
+              SizedBox(width: 6),
+              Text('Production'),
+            ],
+          ),
+        ),
+      );
       views.add(const ProductionTab());
     }
     if (canSales) {
-      tabs.add(const Tab(text: 'Sales', icon: Icon(Icons.point_of_sale)));
+      tabs.add(
+        const Tab(
+          height: 44,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.point_of_sale, size: 18),
+              SizedBox(width: 6),
+              Text('Sales'),
+            ],
+          ),
+        ),
+      );
       views.add(const SalesTab());
     }
 
@@ -57,15 +93,15 @@ class BillingScreen extends StatelessWidget {
 
     int initialIndex = 0;
     if (initialTabName != null) {
-      final found = tabs.indexWhere(
-        (t) => (t.text ?? '').toLowerCase() == initialTabName!.toLowerCase(),
-      );
+      final found = tabs.indexWhere((t) {
+        final txt = t.text ?? '';
+        if (txt.isNotEmpty) return txt.toLowerCase() == initialTabName!.toLowerCase();
+        return t.toStringShort().toLowerCase().contains(initialTabName!.toLowerCase());
+      });
       if (found >= 0) initialIndex = found;
     } else if (initialTabIndex > 0) {
       if (initialTabIndex == 2) {
-        // Requested Sales tab index
-        final salesIdx = tabs.indexWhere((t) => t.text == 'Sales');
-        initialIndex = salesIdx >= 0 ? salesIdx : initialTabIndex.clamp(0, tabs.length - 1);
+        initialIndex = (views.length - 1).clamp(0, tabs.length - 1);
       } else {
         initialIndex = initialTabIndex.clamp(0, tabs.length - 1);
       }
@@ -76,9 +112,21 @@ class BillingScreen extends StatelessWidget {
       initialIndex: initialIndex,
       child: CustomScaffold(
         title: 'Billing & Operations',
-        bottom: TabBar(
-          isScrollable: true,
-          tabs: tabs,
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(44),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: TabBar(
+              isScrollable: true,
+              tabAlignment: TabAlignment.start,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              labelColor: Colors.white,
+              unselectedLabelColor: Colors.white70,
+              indicatorColor: Colors.amberAccent,
+              indicatorWeight: 3,
+              tabs: tabs,
+            ),
+          ),
         ),
         body: TabBarView(
           children: views,

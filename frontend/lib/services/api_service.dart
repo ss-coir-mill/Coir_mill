@@ -33,9 +33,25 @@ class ApiService {
 
   static String _baseUrl = defaultBaseUrl;
 
+  static SharedPreferences? _cachedPrefs;
+  static bool _baseUrlResolved = false;
+
+  static Future<SharedPreferences> _getPrefs() async {
+    return _cachedPrefs ??= await SharedPreferences.getInstance();
+  }
+
   List<Map<String, dynamic>>? _cachedSubTypes;
   int? _cachedSubTypesCompanyId;
   DateTime? _cachedSubTypesTime;
+
+  static final Map<String, List<Map<String, dynamic>>> _configHttpCache = {};
+  static final Map<String, DateTime> _configHttpCacheTime = {};
+  static int? lastCreatedUserId;
+
+  static void invalidateAppConfigCache() {
+    _configHttpCache.clear();
+    _configHttpCacheTime.clear();
+  }
 
   String get baseUrl => _baseUrl;
 
@@ -52,9 +68,12 @@ class ApiService {
   /// 1. Build-time `--dart-define=API_URL=...` when provided.
   /// 2. Valid saved `custom_base_url` in SharedPreferences (ignoring/migrating stale `onrender.com` URLs across all platforms).
   /// 3. Hostinger production VPS default (`https://api.am.veininfotech.com`).
-  static Future<String> resolveBaseUrl() async {
+  static Future<String> resolveBaseUrl({bool forceRefresh = false}) async {
+    if (_baseUrlResolved && !forceRefresh && _isValidHttpUrl(_baseUrl)) {
+      return _baseUrl;
+    }
     const envApiUrl = String.fromEnvironment('API_URL');
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _getPrefs();
 
     final normalizedEnv = normalizeBaseUrl(envApiUrl);
     if (normalizedEnv.isNotEmpty && _isValidHttpUrl(normalizedEnv)) {
@@ -62,6 +81,7 @@ class ApiService {
         await prefs.setString('custom_base_url', normalizedEnv);
       }
       _baseUrl = normalizedEnv;
+      _baseUrlResolved = true;
       return normalizedEnv;
     }
 
@@ -74,12 +94,14 @@ class ApiService {
           await prefs.setString('custom_base_url', normalizedStored);
         }
         _baseUrl = normalizedStored;
+        _baseUrlResolved = true;
         return normalizedStored;
       }
     }
 
     await prefs.setString('custom_base_url', defaultBaseUrl);
     _baseUrl = defaultBaseUrl;
+    _baseUrlResolved = true;
     return defaultBaseUrl;
   }
 
@@ -89,16 +111,17 @@ class ApiService {
 
   Future<void> setBaseUrl(String url) async {
     final cleanUrl = normalizeBaseUrl(url);
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _getPrefs();
     await prefs.setString('custom_base_url', cleanUrl);
     _baseUrl = cleanUrl;
+    _baseUrlResolved = true;
   }
 
 
 
   Future<Map<String, String>> _getHeaders({int? companyId}) async {
 
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _getPrefs();
 
     final token = prefs.getString('jwt_token') ?? '';
 
@@ -132,7 +155,7 @@ class ApiService {
 
   Future<String?> _getToken() async {
 
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _getPrefs();
 
     return prefs.getString('jwt_token');
 
@@ -147,7 +170,7 @@ class ApiService {
 
 
   Future<int?> _getCompanyId() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _getPrefs();
     final raw = prefs.get('company_id') ?? prefs.get('selected_company_id');
     return raw is int ? raw : int.tryParse(raw?.toString() ?? '');
   }
@@ -3953,6 +3976,191 @@ class ApiService {
 
   }
 
+  Future<Map<String, dynamic>> fetchPaginatedAuditLogs({
+    int? companyId,
+    int? organisationId,
+    int? userId,
+    String? action,
+    String? entityType,
+    String? module,
+    String? entityId,
+    String? dateFrom,
+    String? dateTo,
+    String? search,
+    int limit = 50,
+    int offset = 0,
+  }) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany(companyId: companyId);
+    final qp = <String, String>{
+      'limit': '$limit',
+      'offset': '$offset',
+      if (companyId != null) 'company_id': '$companyId',
+      if (organisationId != null) 'organisation_id': '$organisationId',
+      if (userId != null) 'user_id': '$userId',
+      if (action != null && action.isNotEmpty && action != 'ALL') 'action': action,
+      if (entityType != null && entityType.isNotEmpty && entityType != 'ALL') 'entity_type': entityType,
+      if (module != null && module.isNotEmpty && module != 'ALL') 'module': module,
+      if (entityId != null && entityId.isNotEmpty) 'entity_id': entityId,
+      if (dateFrom != null && dateFrom.isNotEmpty) 'date_from': dateFrom,
+      if (dateTo != null && dateTo.isNotEmpty) 'date_to': dateTo,
+      if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+    };
+    final uri = Uri.parse('$_baseUrl/audit-logs/paginated').replace(queryParameters: qp);
+    var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany(companyId: companyId);
+      res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    }
+    if (res.statusCode == 200) {
+      return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+    }
+    throw Exception(_extractApiError(res, 'Failed to load activity history', uri: uri));
+  }
+
+  Future<String> exportAuditLogsCsv({
+    int? companyId,
+    int? organisationId,
+    int? userId,
+    String? action,
+    String? entityType,
+    String? module,
+    String? dateFrom,
+    String? dateTo,
+    String? search,
+  }) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany(companyId: companyId);
+    final qp = <String, String>{
+      if (companyId != null) 'company_id': '$companyId',
+      if (organisationId != null) 'organisation_id': '$organisationId',
+      if (userId != null) 'user_id': '$userId',
+      if (action != null && action.isNotEmpty && action != 'ALL') 'action': action,
+      if (entityType != null && entityType.isNotEmpty && entityType != 'ALL') 'entity_type': entityType,
+      if (module != null && module.isNotEmpty && module != 'ALL') 'module': module,
+      if (dateFrom != null && dateFrom.isNotEmpty) 'date_from': dateFrom,
+      if (dateTo != null && dateTo.isNotEmpty) 'date_to': dateTo,
+      if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+    };
+    final uri = Uri.parse('$_baseUrl/audit-logs/export').replace(queryParameters: qp.isNotEmpty ? qp : null);
+    var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany(companyId: companyId);
+      res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode == 200) {
+      return res.body;
+    }
+    throw Exception(_extractApiError(res, 'Failed to export activity history', uri: uri));
+  }
+
+  Future<Map<String, dynamic>> fetchRecycleBinItems({
+    int? companyId,
+    String status = 'BINNED',
+    String? module,
+    String? entityType,
+    int? userId,
+    String? dateFrom,
+    String? dateTo,
+    String? search,
+    int limit = 50,
+    int offset = 0,
+  }) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany(companyId: companyId);
+    final qp = <String, String>{
+      'status': status,
+      'limit': '$limit',
+      'offset': '$offset',
+      if (companyId != null) 'company_id': '$companyId',
+      if (module != null && module.isNotEmpty && module != 'ALL') 'module': module,
+      if (entityType != null && entityType.isNotEmpty && entityType != 'ALL') 'entity_type': entityType,
+      if (userId != null) 'user_id': '$userId',
+      if (dateFrom != null && dateFrom.isNotEmpty) 'date_from': dateFrom,
+      if (dateTo != null && dateTo.isNotEmpty) 'date_to': dateTo,
+      if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+    };
+    final uri = Uri.parse('$_baseUrl/audit-logs/recycle-bin').replace(queryParameters: qp);
+    var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany(companyId: companyId);
+      res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    }
+    if (res.statusCode == 200) {
+      return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+    }
+    throw Exception(_extractApiError(res, 'Failed to load Recycle Bin items', uri: uri));
+  }
+
+  Future<Map<String, dynamic>> restoreRecycleBinItem(int itemId, {int? companyId}) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany(companyId: companyId);
+    final qp = companyId != null ? '?company_id=$companyId' : '';
+    final uri = Uri.parse('$_baseUrl/audit-logs/recycle-bin/$itemId/restore$qp');
+    var res = await http.post(uri, headers: headers).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany(companyId: companyId);
+      res = await http.post(uri, headers: headers).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode == 200) {
+      SyncService.notifyDataChanged();
+      return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+    }
+    throw Exception(_extractApiError(res, 'Failed to restore record', uri: uri));
+  }
+
+  Future<Map<String, dynamic>> bulkRestoreRecycleBinItems(List<int> ids, {int? companyId}) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany(companyId: companyId);
+    final qp = companyId != null ? '?company_id=$companyId' : '';
+    final uri = Uri.parse('$_baseUrl/audit-logs/recycle-bin/bulk-restore$qp');
+    final body = jsonEncode({'ids': ids});
+    var res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 30));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany(companyId: companyId);
+      res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 30));
+    }
+    if (res.statusCode == 200) {
+      SyncService.notifyDataChanged();
+      return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+    }
+    throw Exception(_extractApiError(res, 'Failed to restore selected records', uri: uri));
+  }
+
+  Future<Map<String, dynamic>> reverseAuditRecords(List<Map<String, dynamic>> items, {int? companyId}) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany(companyId: companyId);
+    final qp = companyId != null ? '?company_id=$companyId' : '';
+    final uri = Uri.parse('$_baseUrl/audit-logs/reverse$qp');
+    final body = jsonEncode({'items': items});
+    var res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 30));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany(companyId: companyId);
+      res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 30));
+    }
+    if (res.statusCode == 200) {
+      SyncService.notifyDataChanged();
+      return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+    }
+    throw Exception(_extractApiError(res, 'Failed to reverse record(s)', uri: uri));
+  }
+
+  Future<Map<String, dynamic>> purgeRecycleBinItems(List<int> ids) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/audit-logs/recycle-bin/purge');
+    final body = jsonEncode({'ids': ids});
+    var res = await http.delete(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.delete(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode == 200) {
+      return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+    }
+    throw Exception(_extractApiError(res, 'Failed to purge snapshots', uri: uri));
+  }
+
 
 
   Future<bool> updateUserStatus(int userId, String status) async {
@@ -5221,6 +5429,8 @@ class ApiService {
           if (decoded is Map) {
 
             final serverData = Map<String, dynamic>.from(decoded);
+            final rawUid = serverData['id'];
+            lastCreatedUserId = rawUid is int ? rawUid : int.tryParse(rawUid?.toString() ?? '');
 
             serverData.remove('password');
 
@@ -5839,6 +6049,71 @@ class ApiService {
 
     return false;
 
+  }
+
+  /// Uploads profile picture for a target user ID (supports Web bytes and Desktop/Android path).
+  Future<String?> uploadUserProfilePicture(
+    int userId, {
+    String? localFilePath,
+    List<int>? bytes,
+    String filename = 'profile.jpg',
+  }) async {
+    try {
+      await initBaseUrl();
+      final uri = Uri.parse('$_baseUrl/auth/users/$userId/picture');
+      final prefs = await _getPrefs();
+      final jwt = prefs.getString('jwt_token') ?? '';
+
+      final request = http.MultipartRequest('POST', uri);
+      request.headers['Authorization'] = 'Bearer $jwt';
+      if (bytes != null && bytes.isNotEmpty) {
+        request.files.add(http.MultipartFile.fromBytes('file', bytes, filename: filename));
+      } else if (localFilePath != null && localFilePath.isNotEmpty && !kIsWeb) {
+        final f = File(localFilePath);
+        if (!f.existsSync()) return null;
+        request.files.add(await http.MultipartFile.fromPath('file', localFilePath));
+      } else {
+        return null;
+      }
+
+      final streamedRes = await request.send().timeout(const Duration(seconds: 35));
+      final res = await http.Response.fromStream(streamedRes);
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map && data['profile_pic'] != null) {
+          final picUrl = data['profile_pic'].toString();
+          try {
+            final db = await _db.database;
+            await db.rawUpdate('UPDATE users SET profile_pic = ? WHERE id = ?', [picUrl, userId]);
+          } catch (_) {}
+          return picUrl;
+        }
+      }
+      debugPrint('[ApiService] uploadUserProfilePicture failed: ${res.statusCode} ${res.body}');
+    } catch (e) {
+      debugPrint('[ApiService] uploadUserProfilePicture error: $e');
+    }
+    return null;
+  }
+
+  /// Deletes profile picture for a target user ID.
+  Future<bool> deleteUserProfilePicture(int userId) async {
+    try {
+      await initBaseUrl();
+      final uri = Uri.parse('$_baseUrl/auth/users/$userId/picture');
+      final headers = await _getHeaders();
+      final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        try {
+          final db = await _db.database;
+          await db.rawUpdate('UPDATE users SET profile_pic = NULL WHERE id = ?', [userId]);
+        } catch (_) {}
+        return true;
+      }
+    } catch (e) {
+      debugPrint('[ApiService] deleteUserProfilePicture error: $e');
+    }
+    return false;
   }
 
 
@@ -10096,9 +10371,37 @@ class ApiService {
 
 
 
-  Future<List<dynamic>> getInvoices() async {
-    final db = await _db.database;
+  Future<List<dynamic>> getInvoices({int? skip, int? limit}) async {
     final compId = await _getCompanyId();
+    // Fast path: eager-loaded backend endpoint eliminates N+1 per-invoice HTTP calls
+    try {
+      await initBaseUrl();
+      final jwt = await _getToken();
+      if (jwt != null && jwt.isNotEmpty && !jwt.startsWith('offline_token_')) {
+        var headers = await _getAuthHeadersWithCompany(companyId: compId);
+        final qp = <String, String>{
+          if (skip != null && skip > 0) 'skip': '$skip',
+          if (limit != null && limit > 0) 'limit': '$limit',
+        };
+        final uri = Uri.parse('$_baseUrl/sales/invoices').replace(queryParameters: qp.isNotEmpty ? qp : null);
+        var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+        if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+          headers = await _getAuthHeadersWithCompany(companyId: compId);
+          res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+        }
+        if (res.statusCode == 200) {
+          final decoded = jsonDecode(res.body);
+          if (decoded is List) {
+            return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] getInvoices REST fallback: $e');
+    }
+
+    // Batched local/offline fallback (no N+1 queries)
+    final db = await _db.database;
     final invoices = compId != null
         ? await db.query(
             'invoices',
@@ -10108,32 +10411,50 @@ class ApiService {
           )
         : await db.query('invoices', orderBy: 'id DESC');
 
-    final List<Map<String, dynamic>> result = [];
-    for (var inv in invoices) {
-      final items = await db.query('invoice_items', where: 'invoice_id = ?', whereArgs: [inv['id']]);
-      final itemsWithProduct = <Map<String, dynamic>>[];
-      for (var it in items) {
-        final itMap = Map<String, dynamic>.from(it);
-        if (it['product_id'] != null) {
-          final prods = await db.query('products', where: 'id = ?', whereArgs: [it['product_id']]);
-          if (prods.isNotEmpty) {
-            itMap['product'] = prods.first;
-          }
-        }
-        itemsWithProduct.add(itMap);
-      }
+    if (invoices.isEmpty) return [];
 
-      final m = Map<String, dynamic>.from(inv);
-      m['items'] = itemsWithProduct;
-      if (m['client_id'] != null) {
-        final clients = await db.query('clients', where: 'id = ?', whereArgs: [m['client_id']]);
-        if (clients.isNotEmpty) {
-          m['client'] = Map<String, dynamic>.from(clients.first);
-        }
+    final invIds = invoices.map((r) => r['id']).where((x) => x != null).toSet().toList();
+    final clientIds = invoices.map((r) => r['client_id']).where((x) => x != null).toSet().toList();
+
+    final itemsFuture = invIds.isEmpty
+        ? Future.value(<Map<String, dynamic>>[])
+        : db.query('invoice_items', where: 'invoice_id IN (${List.filled(invIds.length, '?').join(',')})', whereArgs: invIds);
+    final clientsFuture = clientIds.isEmpty
+        ? Future.value(<Map<String, dynamic>>[])
+        : db.query('clients', where: 'id IN (${List.filled(clientIds.length, '?').join(',')})', whereArgs: clientIds);
+
+    final batch = await Future.wait([itemsFuture, clientsFuture]);
+    final allItems = batch[0];
+    final allClients = batch[1];
+
+    final prodIds = allItems.map((it) => it['product_id']).where((x) => x != null).toSet().toList();
+    final allProducts = prodIds.isEmpty
+        ? <Map<String, dynamic>>[]
+        : await db.query('products', where: 'id IN (${List.filled(prodIds.length, '?').join(',')})', whereArgs: prodIds);
+
+    final prodMap = {for (final pr in allProducts) pr['id']?.toString(): Map<String, dynamic>.from(pr)};
+    final clientMap = {for (final cl in allClients) cl['id']?.toString(): Map<String, dynamic>.from(cl)};
+    final itemsByInv = <String, List<Map<String, dynamic>>>{};
+    for (final it in allItems) {
+      final itMap = Map<String, dynamic>.from(it);
+      final pidStr = it['product_id']?.toString();
+      if (pidStr != null && prodMap.containsKey(pidStr)) {
+        itMap['product'] = prodMap[pidStr];
       }
-      result.add(m);
+      final iidStr = it['invoice_id']?.toString() ?? '';
+      itemsByInv.putIfAbsent(iidStr, () => []).add(itMap);
     }
-    return result;
+
+    return invoices.map((inv) {
+      final m = Map<String, dynamic>.from(inv);
+      final iidStr = inv['id']?.toString() ?? '';
+      m['items'] = itemsByInv[iidStr] ?? <Map<String, dynamic>>[];
+      final cidStr = m['client_id']?.toString();
+      if (cidStr != null && clientMap.containsKey(cidStr)) {
+        m['client'] = clientMap[cidStr];
+      }
+      return m;
+    }).toList();
   }
 
 
@@ -11735,6 +12056,15 @@ class ApiService {
 
 
     try {
+      final cacheKey = '${compId ?? 0}::${category ?? ''}::${status ?? ''}';
+      final cachedAt = _configHttpCacheTime[cacheKey];
+      if (cachedAt != null &&
+          DateTime.now().difference(cachedAt).inSeconds < 30 &&
+          _configHttpCache.containsKey(cacheKey)) {
+        return _configHttpCache[cacheKey]!
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      }
       await initBaseUrl();
       var headers = await _getAuthHeadersWithCompany();
       final qp = <String, String>{
@@ -11751,13 +12081,13 @@ class ApiService {
       if (res.statusCode == 200) {
         final decoded = jsonDecode(res.body);
         if (decoded is List) {
-          final parsed = decoded
+          var parsed = decoded
               .whereType<Map>()
               .map((e) => Map<String, dynamic>.from(e))
               .toList();
           if (status != null && status.isNotEmpty) {
             final cleanStat = status.trim().toLowerCase();
-            return parsed.where((row) {
+            parsed = parsed.where((row) {
               final rowStat = (row['status'] ?? 'Active').toString().trim().toLowerCase();
               if (cleanStat == 'active') {
                 return rowStat.isEmpty || rowStat == 'active';
@@ -11765,7 +12095,9 @@ class ApiService {
               return rowStat == cleanStat;
             }).toList();
           }
-          return parsed;
+          _configHttpCache[cacheKey] = parsed;
+          _configHttpCacheTime[cacheKey] = DateTime.now();
+          return parsed.map((e) => Map<String, dynamic>.from(e)).toList();
         }
       }
     } catch (e) {
@@ -11804,6 +12136,7 @@ class ApiService {
 
 
   Future<bool> addAppConfiguration(Map<String, dynamic> data) async {
+    invalidateAppConfigCache();
     data = Map<String, dynamic>.from(data);
     final db = await _db.database;
     final compId = await _getCompanyId();
@@ -11909,6 +12242,7 @@ class ApiService {
 
 
   Future<bool> updateAppConfiguration(int id, Map<String, dynamic> data) async {
+    invalidateAppConfigCache();
 
     final db = await _db.database;
 
@@ -12180,6 +12514,7 @@ class ApiService {
   }
 
   Future<bool> deleteAppConfiguration(int id) async {
+    invalidateAppConfigCache();
 
     bool hasApiError = false;
     try {

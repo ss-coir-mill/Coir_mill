@@ -524,14 +524,28 @@ class GovernanceAuditHook:
 
         canonical_details_str = rfc8785_canonical_str(envelope)
 
+        from services.audit_recycle_service import build_human_summary
+        module_name, entity_label, summary_text = build_human_summary(
+            action=action,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            before_data=norm_before if isinstance(norm_before, dict) else None,
+            after_data=norm_after if isinstance(norm_after, dict) else None,
+            metadata=norm_meta if isinstance(norm_meta, dict) else None,
+        )
+
         audit_entry = models.AuditLog(
             organisation_id=organisation_id,
             company_id=company_id,
             user_id=getattr(actor, 'id', None),
             username=getattr(actor, 'username', None),
+            actor_profile_pic=getattr(actor, 'profile_pic', None),
             action=action,
             entity_type=entity_type,
             entity_id=str(entity_id),
+            module=module_name,
+            entity_label=entity_label,
+            summary=summary_text,
             details=canonical_details_str,
             created_at=datetime.datetime.now(datetime.timezone.utc)
         )

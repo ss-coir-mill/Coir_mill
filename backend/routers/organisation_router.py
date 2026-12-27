@@ -397,9 +397,10 @@ def get_current_user_profile(
 
 
 
-    # 1. Retrieve user's organisations
+    # 1. Retrieve user's organisations (eagerly load role objects to avoid per-role lookups)
+    from sqlalchemy.orm import joinedload
 
-    active_user_roles = reg_db.query(models.UserRole).filter(
+    active_user_roles = reg_db.query(models.UserRole).options(joinedload(models.UserRole.role)).filter(
 
         models.UserRole.user_id == current_user.id,
 
@@ -465,23 +466,10 @@ def get_current_user_profile(
 
         eff_role = current_user.role
 
-        ur = reg_db.query(models.UserRole).filter(
-
-            models.UserRole.user_id == current_user.id,
-
-            models.UserRole.company_id == comp.id,
-
-            models.UserRole.is_active == True
-
-        ).first()
-
-        if ur and ur.role_id:
-
-            role_obj = reg_db.query(models.Role).filter(models.Role.id == ur.role_id).first()
-
-            if role_obj:
-
-                eff_role = role_obj.name
+        for ur in active_user_roles:
+            if ur.company_id == comp.id and ur.is_active and ur.role:
+                eff_role = ur.role.name
+                break
 
 
 
@@ -3431,24 +3419,21 @@ def list_company_user_roles(
     """Lists structured user role memberships for a company with temporal and active status."""
 
     query = (
-
         reg_db.query(models.UserRole)
-
         .filter(models.UserRole.company_id == company_id)
-
         .all()
-
     )
-
+    uids = {ur.user_id for ur in query if ur.user_id}
+    rids = {ur.role_id for ur in query if ur.role_id}
+    cids = {ur.company_id for ur in query if ur.company_id}
+    u_map = {u.id: u for u in reg_db.query(models.User).filter(models.User.id.in_(uids)).all()} if uids else {}
+    r_map = {r.id: r for r in reg_db.query(models.Role).filter(models.Role.id.in_(rids)).all()} if rids else {}
+    c_map = {c.id: c for c in reg_db.query(models.Company).filter(models.Company.id.in_(cids)).all()} if cids else {}
     result = []
-
     for ur in query:
-
-        u = reg_db.query(models.User).filter(models.User.id == ur.user_id).first()
-
-        r = reg_db.query(models.Role).filter(models.Role.id == ur.role_id).first()
-
-        c = reg_db.query(models.Company).filter(models.Company.id == ur.company_id).first()
+        u = u_map.get(ur.user_id)
+        r = r_map.get(ur.role_id) if ur.role_id else None
+        c = c_map.get(ur.company_id) if ur.company_id else None
 
         result.append(schemas.UserRoleOut(
 
@@ -3827,16 +3812,17 @@ def list_all_user_roles(
 
 
     records = query.order_by(models.UserRole.user_role_id.desc()).all()
-
+    uids = {ur.user_id for ur in records if ur.user_id}
+    rids = {ur.role_id for ur in records if ur.role_id}
+    cids = {ur.company_id for ur in records if ur.company_id}
+    u_map = {u.id: u for u in reg_db.query(models.User).filter(models.User.id.in_(uids)).all()} if uids else {}
+    r_map = {r.id: r for r in reg_db.query(models.Role).filter(models.Role.id.in_(rids)).all()} if rids else {}
+    c_map = {c.id: c for c in reg_db.query(models.Company).filter(models.Company.id.in_(cids)).all()} if cids else {}
     result = []
-
     for ur in records:
-
-        u = reg_db.query(models.User).filter(models.User.id == ur.user_id).first()
-
-        r = reg_db.query(models.Role).filter(models.Role.id == ur.role_id).first()
-
-        c = reg_db.query(models.Company).filter(models.Company.id == ur.company_id).first() if ur.company_id else None
+        u = u_map.get(ur.user_id)
+        r = r_map.get(ur.role_id) if ur.role_id else None
+        c = c_map.get(ur.company_id) if ur.company_id else None
 
         
 
@@ -4457,6 +4443,37 @@ def get_user_effective_permissions_endpoint(
 
 
 
+    # Collect all active role assignments for this user (company, org, system) with company/role names
+    from sqlalchemy.orm import joinedload
+    all_active_urs = (
+        reg_db.query(models.UserRole)
+        .options(joinedload(models.UserRole.role))
+        .filter(
+            models.UserRole.user_id == target_user_id,
+            models.UserRole.is_active == True,
+        )
+        .all()
+    )
+    ur_comp_ids = {int(x.company_id) for x in all_active_urs if x.company_id}
+    ur_comp_map = {
+        int(c.id): c.name
+        for c in reg_db.query(models.Company).filter(models.Company.id.in_(ur_comp_ids)).all()
+    } if ur_comp_ids else {}
+
+    assigned_roles: List[Dict[str, Any]] = []
+    for x in all_active_urs:
+        r_obj = x.role
+        assigned_roles.append({
+            "role_id": x.role_id,
+            "role_name": r_obj.name if r_obj else target_user.role,
+            "role_scope": r_obj.scope if r_obj else "company",
+            "company_id": x.company_id,
+            "company_name": ur_comp_map.get(int(x.company_id)) if x.company_id else (
+                "Organization-Wide" if x.organization_id else "System / Global"
+            ),
+            "organization_id": x.organization_id,
+        })
+
     role_id = ur.role_id if ur else None
 
     role_name = None
@@ -4489,13 +4506,47 @@ def get_user_effective_permissions_endpoint(
 
             role_scope = 'company'
 
+    # Map permission codes to human-readable business capabilities
+    perm_defs = {}
+    if eff_perms:
+        for p in reg_db.query(models.Permission).filter(models.Permission.permission_code.in_(eff_perms)).all():
+            if p.permission_code:
+                perm_defs[p.permission_code] = p
 
+    capabilities = []
+    for code in eff_perms:
+        p = perm_defs.get(code)
+        if p:
+            capabilities.append({
+                "code": p.permission_code,
+                "name": p.name,
+                "module": p.module,
+                "screen": p.screen,
+                "tab_name": getattr(p, "tab_name", None),
+                "action": p.action,
+                "description": p.description,
+            })
+        else:
+            parts = str(code).split(":")
+            mod = parts[0].replace("_", " ").replace(".", " / ").title() if parts else "General"
+            act = parts[1].replace("_", " ").title() if len(parts) > 1 else "Access"
+            capabilities.append({
+                "code": code,
+                "name": f"{act} {mod}".strip(),
+                "module": mod,
+                "screen": mod,
+                "tab_name": None,
+                "action": act.lower(),
+                "description": f"Allows user to {act.lower()} in {mod}.",
+            })
 
     return schemas.UserEffectivePermissionsOut(
 
         user_id=target_user.id,
 
         username=target_user.username,
+
+        name=getattr(target_user, "name", None),
 
         company_id=target_company_id,
 
@@ -4505,9 +4556,19 @@ def get_user_effective_permissions_endpoint(
 
         role_name=role_name,
 
+        assigned_role_name=role_name,
+
         role_scope=role_scope,
 
-        effective_permissions=eff_perms
+        is_system_admin=RBACService.is_system_admin_user(reg_db, target_user),
+
+        is_read_only=RBACService.is_read_only_user(reg_db, target_user),
+
+        assigned_roles=assigned_roles,
+
+        effective_permissions=eff_perms,
+
+        capabilities=capabilities,
 
     )
 

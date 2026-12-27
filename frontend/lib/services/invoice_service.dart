@@ -11,6 +11,8 @@ class InvoiceService {
   static final ValueNotifier<int> gstInvoiceUpdateNotifier = ValueNotifier<int>(
     0,
   );
+  static bool _gstInvoiceColumnsVerified = false;
+  static final Map<int, DateTime> _lastCustomerSyncAt = {};
 
   // ── Invoice Number ──────────────────────────────────────────────────────────
   Future<String> generateInvoiceNo() async {
@@ -160,81 +162,69 @@ class InvoiceService {
   }
 
   // ── Customers CRUD ──────────────────────────────────────────────────────────
-  Future<List<Map<String, dynamic>>> getGstCustomers() async {
+  Future<List<Map<String, dynamic>>> getGstCustomers({bool forceSync = false}) async {
     final db = await _db.database;
     final compId = db.companyId;
-    // Sync company-scoped clients table into gst_customers table if not already present
-    try {
-      final clients = compId != null
-          ? await db.query('clients', where: 'company_id = ? OR company_id IS NULL', whereArgs: [compId])
-          : await db.query('clients');
-      for (var c in clients) {
-        final name = (c['company_name'] as String? ?? '').trim();
-        if (name.isEmpty) continue;
-        final existing = compId != null
-            ? await db.query(
-                'gst_customers',
-                where: '(company_id = ? OR company_id IS NULL) AND LOWER(name_board) = ?',
-                whereArgs: [compId, name.toLowerCase()],
-              )
-            : await db.query(
-                'gst_customers',
-                where: 'LOWER(name_board) = ?',
-                whereArgs: [name.toLowerCase()],
-              );
-        if (existing.isEmpty) {
-          await db.insert('gst_customers', {
-            if (compId != null) 'company_id': compId,
-            'name_board': name,
-            'gstin': c['gstin'] ?? '',
-            'state': c['state'] ?? '',
-            'address': c['address'] ?? '',
-            'contact_person': c['contact_person'] ?? '',
-            'phone': c['phone'] ?? '',
-          });
-        } else {
-          final eg = existing.first;
-          final updateData = <String, dynamic>{};
-          if (compId != null && eg['company_id'] == null) {
-            updateData['company_id'] = compId;
-          }
-          if ((eg['gstin'] == null || eg['gstin'].toString().isEmpty) &&
-              c['gstin'] != null &&
-              c['gstin'].toString().isNotEmpty) {
-            updateData['gstin'] = c['gstin'];
-          }
-          if ((eg['state'] == null || eg['state'].toString().isEmpty) &&
-              c['state'] != null &&
-              c['state'].toString().isNotEmpty) {
-            updateData['state'] = c['state'];
-          }
-          if ((eg['address'] == null || eg['address'].toString().isEmpty) &&
-              c['address'] != null &&
-              c['address'].toString().isNotEmpty) {
-            updateData['address'] = c['address'];
-          }
-          if ((eg['contact_person'] == null ||
-                  eg['contact_person'].toString().isEmpty) &&
-              c['contact_person'] != null &&
-              c['contact_person'].toString().isNotEmpty) {
-            updateData['contact_person'] = c['contact_person'];
-          }
-          if ((eg['phone'] == null || eg['phone'].toString().isEmpty) &&
-              c['phone'] != null &&
-              c['phone'].toString().isNotEmpty) {
-            updateData['phone'] = c['phone'];
-          }
-          if (updateData.isNotEmpty) {
-            await db.update(
-              'gst_customers',
-              updateData,
-              where: 'id = ?',
-              whereArgs: [eg['id']],
-            );
+    final cacheKey = compId ?? 0;
+    final lastSync = _lastCustomerSyncAt[cacheKey];
+    final shouldSync = forceSync ||
+        lastSync == null ||
+        DateTime.now().difference(lastSync).inSeconds >= 60;
+
+    // Batch-sync clients into gst_customers without N+1 per-client queries
+    if (shouldSync) {
+      try {
+        final queries = await Future.wait([
+          compId != null
+              ? db.query('clients', where: 'company_id = ? OR company_id IS NULL', whereArgs: [compId])
+              : db.query('clients'),
+          compId != null
+              ? db.query('gst_customers', where: 'company_id = ? OR company_id IS NULL', whereArgs: [compId])
+              : db.query('gst_customers'),
+        ]);
+        final clients = queries[0];
+        final existingCusts = queries[1];
+        final custByLowerName = <String, Map<String, dynamic>>{};
+        for (final g in existingCusts) {
+          final k = (g['name_board'] ?? '').toString().trim().toLowerCase();
+          if (k.isNotEmpty) custByLowerName.putIfAbsent(k, () => g);
+        }
+
+        for (final c in clients) {
+          final name = (c['company_name'] as String? ?? '').trim();
+          if (name.isEmpty) continue;
+          final key = name.toLowerCase();
+          final eg = custByLowerName[key];
+          if (eg == null) {
+            await db.insert('gst_customers', {
+              if (compId != null) 'company_id': compId,
+              'name_board': name,
+              'gstin': c['gstin'] ?? '',
+              'state': c['state'] ?? '',
+              'address': c['address'] ?? '',
+              'contact_person': c['contact_person'] ?? '',
+              'phone': c['phone'] ?? '',
+            });
+          } else {
+            final updateData = <String, dynamic>{};
+            if (compId != null && eg['company_id'] == null) {
+              updateData['company_id'] = compId;
+            }
+            for (final field in const ['gstin', 'state', 'address', 'contact_person', 'phone']) {
+              if ((eg[field] == null || eg[field].toString().isEmpty) &&
+                  c[field] != null &&
+                  c[field].toString().isNotEmpty) {
+                updateData[field] = c[field];
+              }
+            }
+            if (updateData.isNotEmpty) {
+              await db.update('gst_customers', updateData, where: 'id = ?', whereArgs: [eg['id']]);
+            }
           }
         }
-      }
-    } catch (_) {}
+        _lastCustomerSyncAt[cacheKey] = DateTime.now();
+      } catch (_) {}
+    }
 
     final list = compId != null
         ? await db.query(
@@ -302,6 +292,7 @@ class InvoiceService {
 
   // ── Invoices CRUD ───────────────────────────────────────────────────────────
   Future<void> _ensureSaleIdColumn(dynamic db) async {
+    if (_gstInvoiceColumnsVerified) return;
     try {
       final cols = await db.rawQuery("PRAGMA table_info(gst_invoices)");
       final names = cols.map((c) => (c['name'] ?? '').toString()).toSet();
@@ -320,6 +311,7 @@ class InvoiceService {
           await db.execute("ALTER TABLE gst_invoices ADD COLUMN $colDef");
         }
       }
+      _gstInvoiceColumnsVerified = true;
     } catch (_) {}
   }
 

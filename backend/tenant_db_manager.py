@@ -347,21 +347,26 @@ def get_current_company(
     # 3. Check active Organisation-scoped role
     target_org = company.organization_id or getattr(company, "organisation_id", None)
     if target_org:
-        org_urs = reg_db.query(models.UserRole).filter(
-            models.UserRole.user_id == current_user.id,
-            models.UserRole.is_active == True,
-            models.UserRole.start_date <= now,
-            (models.UserRole.end_date.is_(None) | (models.UserRole.end_date >= now))
-        ).all()
+        from sqlalchemy.orm import joinedload
+        org_urs = (
+            reg_db.query(models.UserRole)
+            .options(joinedload(models.UserRole.role))
+            .filter(
+                models.UserRole.user_id == current_user.id,
+                models.UserRole.is_active == True,
+                models.UserRole.start_date <= now,
+                (models.UserRole.end_date.is_(None) | (models.UserRole.end_date >= now)),
+            )
+            .all()
+        )
         for our in org_urs:
-            if our.role_id:
-                r_cand = reg_db.query(models.Role).filter(models.Role.id == our.role_id).first()
-                if r_cand and r_cand.scope in ("organisation", "organization"):
-                    cand_org = r_cand.organization_id or getattr(r_cand, "organisation_id", None) or our.organization_id
-                    if cand_org and cand_org == target_org:
-                        return company
-                elif r_cand and r_cand.scope == "system":
+            r_cand = our.role
+            if r_cand and r_cand.scope in ("organisation", "organization"):
+                cand_org = r_cand.organization_id or getattr(r_cand, "organisation_id", None) or our.organization_id
+                if cand_org and cand_org == target_org:
                     return company
+            elif r_cand and r_cand.scope == "system":
+                return company
 
     # 5. Check direct User Company
     if current_user.company_id == target_id:

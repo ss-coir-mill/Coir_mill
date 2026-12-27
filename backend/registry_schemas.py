@@ -216,12 +216,18 @@ class RoleOut(RoleBase):
 class UserEffectivePermissionsOut(BaseModel):
     user_id: int
     username: str
+    name: Optional[str] = None
     company_id: int
     company_name: Optional[str] = None
     role_id: Optional[int] = None
     role_name: Optional[str] = None
+    assigned_role_name: Optional[str] = None
     role_scope: Optional[str] = None
+    is_system_admin: bool = False
+    is_read_only: bool = False
+    assigned_roles: List[Dict[str, Any]] = []
     effective_permissions: List[str] = []
+    capabilities: List[Dict[str, Any]] = []
 
     class Config:
         from_attributes = True
@@ -388,13 +394,59 @@ class AuditLogOut(BaseModel):
     id: int
     organisation_id: Optional[int] = None
     company_id: Optional[int] = None
+    company_name: Optional[str] = None
+    organisation_name: Optional[str] = None
     user_id: Optional[int] = None
     username: Optional[str] = None
+    actor_name: Optional[str] = None
+    actor_profile_pic: Optional[str] = None
     action: str
+    action_label: Optional[str] = None
+    module: Optional[str] = None
     entity_type: Optional[str] = None
+    entity_name: Optional[str] = None
     entity_id: Optional[str] = None
+    entity_label: Optional[str] = None
+    summary: Optional[str] = None
+    changes: List[Dict[str, Any]] = []
+    before_data: Optional[Dict[str, Any]] = None
+    after_data: Optional[Dict[str, Any]] = None
+    metadata: Optional[Dict[str, Any]] = None
+    is_reversible: bool = False
+    recycle_bin_item_id: Optional[int] = None
     details: Optional[str] = None
     created_at: Optional[Union[datetime, str]] = None
+
+    class Config:
+        from_attributes = True
+
+
+class RecycleBinItemOut(BaseModel):
+    id: int
+    organisation_id: Optional[int] = None
+    company_id: Optional[int] = None
+    company_name: Optional[str] = None
+    module: str
+    entity_type: str
+    entity_name: Optional[str] = None
+    entity_id: str
+    entity_label: str
+    action: str
+    record_kind: str
+    restore_strategy: str
+    status: str
+    summary: Optional[str] = None
+    snapshot_preview: Optional[Dict[str, Any]] = None
+    deleted_by_user_id: Optional[int] = None
+    deleted_by_username: Optional[str] = None
+    deleted_by_name: Optional[str] = None
+    deleted_by_profile_pic: Optional[str] = None
+    deleted_at: Optional[Union[datetime, str]] = None
+    restored_by_user_id: Optional[int] = None
+    restored_by_username: Optional[str] = None
+    restored_at: Optional[Union[datetime, str]] = None
+    reversal_ref: Optional[str] = None
+    audit_log_id: Optional[int] = None
 
     class Config:
         from_attributes = True

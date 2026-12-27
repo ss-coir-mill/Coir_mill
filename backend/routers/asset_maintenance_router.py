@@ -520,18 +520,39 @@ def list_maintenance_records(
 
     records = query.order_by(desc(AssetMaintenanceRecord.maintenance_date)).all()
 
-    # Preload asset names & categories
+    # Preload asset names, categories, document counts, and payment counts in bulk
+    maint_ids = [r.id for r in records]
     asset_ids = {r.asset_id for r in records}
     assets_map = {a.id: a for a in db.query(UniversalAsset).filter(UniversalAsset.id.in_(asset_ids)).all()} if asset_ids else {}
     type_ids = {a.asset_type_id for a in assets_map.values() if a.asset_type_id is not None}
     types_map = {t.id: t for t in db.query(AssetType).filter(AssetType.id.in_(type_ids)).all()} if type_ids else {}
+    doc_counts = (
+        dict(
+            db.query(UniversalAssetDocument.maintenance_id, func.count(UniversalAssetDocument.id))
+            .filter(UniversalAssetDocument.maintenance_id.in_(maint_ids))
+            .group_by(UniversalAssetDocument.maintenance_id)
+            .all()
+        )
+        if maint_ids
+        else {}
+    )
+    pay_counts = (
+        dict(
+            db.query(AssetMaintenancePayment.maintenance_id, func.count(AssetMaintenancePayment.id))
+            .filter(AssetMaintenancePayment.maintenance_id.in_(maint_ids))
+            .group_by(AssetMaintenancePayment.maintenance_id)
+            .all()
+        )
+        if maint_ids
+        else {}
+    )
 
     results = []
     for r in records:
         a = assets_map.get(r.asset_id)
         t = types_map.get(a.asset_type_id) if a else None
-        doc_count = db.query(UniversalAssetDocument).filter(UniversalAssetDocument.maintenance_id == r.id).count()
-        pay_count = db.query(AssetMaintenancePayment).filter(AssetMaintenancePayment.maintenance_id == r.id).count()
+        doc_count = int(doc_counts.get(r.id, 0) or 0)
+        pay_count = int(pay_counts.get(r.id, 0) or 0)
 
         results.append(
             MaintenanceSummaryOut(

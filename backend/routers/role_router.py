@@ -371,14 +371,20 @@ def list_roles(
         .all()
     )
     
+    role_ids = [r.id for r in roles]
+    perms_by_role: Dict[int, list] = {}
+    if role_ids:
+        for rp_role_id, perm_obj in (
+            reg_db.query(models.RolePermission.role_id, models.Permission)
+            .join(models.Permission, models.RolePermission.permission_id == models.Permission.id)
+            .filter(models.RolePermission.role_id.in_(role_ids))
+            .all()
+        ):
+            perms_by_role.setdefault(rp_role_id, []).append(perm_obj)
+
     out = []
     for r in roles:
-        r_perms = (
-            reg_db.query(models.Permission)
-            .join(models.RolePermission, models.RolePermission.permission_id == models.Permission.id)
-            .filter(models.RolePermission.role_id == r.id)
-            .all()
-        )
+        r_perms = perms_by_role.get(r.id, [])
         r_comp_ids = [r.company_id] if r.company_id else []
 
         assigned_count = user_role_counts.get(r.id, 0)
@@ -1374,6 +1380,20 @@ def delete_role(
         )
 
     role_name = role.name
+    from services.audit_recycle_service import archive_to_recycle_bin
+    role_perms = reg_db.query(models.RolePermission).filter(models.RolePermission.role_id == role.id).all()
+    archive_to_recycle_bin(
+        reg_db,
+        entity_type="roles",
+        entity_id=role_id,
+        parent_record=role,
+        children={"role_permissions": role_perms},
+        actor=current_user,
+        company_id=role.company_id,
+        organisation_id=role.organization_id,
+        action="DELETE_ROLE",
+        summary=f"Deleted Role: {role_name}",
+    )
     reg_db.query(models.RolePermission).filter(models.RolePermission.role_id == role.id).delete(synchronize_session=False)
     reg_db.query(models.UserRole).filter(models.UserRole.role_id == role.id).delete(synchronize_session=False)
     reg_db.delete(role)

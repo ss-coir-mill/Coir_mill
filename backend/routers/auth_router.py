@@ -539,12 +539,24 @@ def delete_user(
     if not db_user:
         raise HTTPException(status_code=404, detail="User not found")
         
-    # Clean up company permissions and user roles
+    # Clean up company permissions, user roles, and avatar blob
     try:
         from sqlalchemy import text
         db.execute(text("DELETE FROM user_company_permissions WHERE user_id = :uid"), {"uid": user_id})
     except Exception:
         pass
+    _remove_user_avatar_blob(db, db_user)
+    from services.governance_guard import GovernanceAuditHook
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="DELETE",
+        entity_type="users",
+        entity_id=user_id,
+        company_id=db_user.company_id,
+        organisation_id=db_user.organization_id,
+        before_state={"id": db_user.id, "username": db_user.username, "name": db_user.name, "role": db_user.role},
+    )
     db.query(models.UserRole).filter(models.UserRole.user_id == user_id).delete(synchronize_session=False)
     db.delete(db_user)
     db.commit()
@@ -552,17 +564,23 @@ def delete_user(
     return {"status": "success"}
 
 
+def _remove_user_avatar_blob(db: Session, target_user: models.User):
+    old_pic = (target_user.profile_pic or "").strip()
+    if old_pic:
+        old_key = os.path.basename(old_pic)
+        if old_key:
+            delete_media_blob(db, storage_key=old_key, media_category="avatar")
+        if old_pic.startswith("/uploads/avatars/"):
+            old_path = old_pic.lstrip("/")
+            if os.path.exists(old_path):
+                try:
+                    os.remove(old_path)
+                except Exception:
+                    pass
+    target_user.profile_pic = None
 
 
-@router.post("/profile/picture")
-async def upload_profile_picture(
-    file: UploadFile = File(...),
-    current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
-):
-    """
-    Uploads and stores the profile picture persistently in the database for all connected devices.
-    """
+async def _save_user_avatar_blob(db: Session, target_user: models.User, file: UploadFile) -> str:
     allowed_exts = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
     orig_name = os.path.basename(file.filename or "avatar.jpg")
     _, ext = os.path.splitext(orig_name)
@@ -576,19 +594,8 @@ async def upload_profile_picture(
     if len(raw_bytes) > 10 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Profile picture exceeds 10 MB limit")
 
-    filename = f"avatar_{current_user.id}_{int(time.time())}{ext}"
-    old_pic = (current_user.profile_pic or "").strip()
-    if old_pic:
-        old_key = os.path.basename(old_pic)
-        if old_key:
-            delete_media_blob(db, storage_key=old_key, media_category="avatar")
-        if old_pic.startswith("/uploads/avatars/"):
-            old_path = old_pic.lstrip("/")
-            if os.path.exists(old_path):
-                try:
-                    os.remove(old_path)
-                except Exception:
-                    pass
+    filename = f"avatar_{target_user.id}_{int(time.time())}{ext}"
+    _remove_user_avatar_blob(db, target_user)
 
     upsert_media_blob(
         db,
@@ -597,11 +604,10 @@ async def upload_profile_picture(
         original_filename=orig_name,
         content_type=file.content_type,
         blob_data=raw_bytes,
-        company_id=getattr(current_user, "company_id", None),
-        organisation_id=getattr(current_user, "organization_id", None),
-        user_id=current_user.id,
+        company_id=getattr(target_user, "company_id", None),
+        organisation_id=getattr(target_user, "organization_id", None),
+        user_id=target_user.id,
     )
-
     try:
         os.makedirs("uploads/avatars", exist_ok=True)
         with open(os.path.join("uploads", "avatars", filename), "wb+") as buffer:
@@ -610,10 +616,73 @@ async def upload_profile_picture(
         pass
 
     relative_url = f"/auth/profile/picture/{filename}"
-    current_user.profile_pic = relative_url
+    target_user.profile_pic = relative_url
     db.commit()
-    db.refresh(current_user)
+    db.refresh(target_user)
+    return relative_url
 
+
+def _assert_can_edit_target_user_avatar(db: Session, current_user: models.User, target_user: models.User):
+    if current_user.id == target_user.id:
+        return
+    curr_role = (current_user.role or "").replace(" ", "")
+    has_admin_role = (
+        curr_role in ("Admin", "SuperAdmin", "Owner", "OrgAdmin", "CompanyAdmin")
+        or getattr(current_user, "is_global_admin", False)
+    )
+    eff_cid = target_user.company_id or getattr(current_user, "company_id", None) or 0
+    if not has_admin_role and not RBACService.has_permission(db, current_user, "settings.users.edit", eff_cid):
+        raise HTTPException(status_code=403, detail="Not authorized to update another user's profile picture")
+    if not RBACService.is_system_admin_user(db, current_user):
+        if RBACService.is_system_admin_user(db, target_user):
+            raise HTTPException(status_code=403, detail="Cannot modify a System-level user's profile picture")
+        caller_org = current_user.organization_id or getattr(current_user, "organisation_id", None)
+        target_org = target_user.organization_id or getattr(target_user, "organisation_id", None)
+        if caller_org and target_org and caller_org != target_org:
+            raise HTTPException(status_code=403, detail="Cannot modify a user belonging to another organisation")
+
+
+@router.post("/users/{user_id}/picture")
+async def upload_target_user_picture(
+    user_id: int,
+    file: UploadFile = File(...),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    target_user = db.query(models.User).filter(models.User.id == user_id).first()
+    if not target_user:
+        raise HTTPException(status_code=404, detail="User not found")
+    _assert_can_edit_target_user_avatar(db, current_user, target_user)
+    relative_url = await _save_user_avatar_blob(db, target_user, file)
+    return {"status": "success", "profile_pic": relative_url, "message": "User profile picture updated"}
+
+
+@router.delete("/users/{user_id}/picture")
+def delete_target_user_picture(
+    user_id: int,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    target_user = db.query(models.User).filter(models.User.id == user_id).first()
+    if not target_user:
+        raise HTTPException(status_code=404, detail="User not found")
+    _assert_can_edit_target_user_avatar(db, current_user, target_user)
+    _remove_user_avatar_blob(db, target_user)
+    db.commit()
+    db.refresh(target_user)
+    return {"status": "success", "profile_pic": None, "message": "User profile picture removed"}
+
+
+@router.post("/profile/picture")
+async def upload_profile_picture(
+    file: UploadFile = File(...),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """
+    Uploads and stores the profile picture persistently in the database for all connected devices.
+    """
+    relative_url = await _save_user_avatar_blob(db, current_user, file)
     return {
         "status": "success",
         "profile_pic": relative_url,

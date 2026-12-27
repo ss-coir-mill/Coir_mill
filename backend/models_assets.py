@@ -20,7 +20,7 @@ remain completely untouched.
 """
 
 from sqlalchemy import (
-    Column, Integer, String, Float, ForeignKey, DateTime, Boolean, Text, LargeBinary, UniqueConstraint
+    Column, Integer, String, Float, ForeignKey, DateTime, Boolean, Text, LargeBinary, UniqueConstraint, Index
 )
 from sqlalchemy.dialects.mysql import LONGBLOB
 from sqlalchemy.orm import relationship
@@ -51,6 +51,11 @@ class AssetType(Base):
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    __table_args__ = (
+        Index("ix_univ_asset_docs_comp_active_exp", "company_id", "is_active", "is_current_version", "expiry_date"),
+        Index("ix_univ_asset_docs_asset_active_cur", "asset_id", "is_active", "is_current_version"),
+    )
 
     __table_args__ = (
         UniqueConstraint("company_id", "code", name="uq_asset_type_company_code"),
@@ -105,6 +110,11 @@ class AssetSection(Base):
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
 
     __table_args__ = (
+        Index("ix_univ_asset_docs_comp_active_exp", "company_id", "is_active", "is_current_version", "expiry_date"),
+        Index("ix_univ_asset_docs_asset_active_cur", "asset_id", "is_active", "is_current_version"),
+    )
+
+    __table_args__ = (
         UniqueConstraint("asset_type_id", "section_code", name="uq_asset_section_type_code"),
     )
 
@@ -153,6 +163,11 @@ class AssetLookupField(Base):
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
 
     __table_args__ = (
+        Index("ix_univ_asset_docs_comp_active_exp", "company_id", "is_active", "is_current_version", "expiry_date"),
+        Index("ix_univ_asset_docs_asset_active_cur", "asset_id", "is_active", "is_current_version"),
+    )
+
+    __table_args__ = (
         UniqueConstraint("scope", "company_id", "field_code", name="uq_lookup_field_scope_company_code"),
     )
 
@@ -186,6 +201,11 @@ class AssetFieldDefinition(Base):
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    __table_args__ = (
+        Index("ix_univ_asset_docs_comp_active_exp", "company_id", "is_active", "is_current_version", "expiry_date"),
+        Index("ix_univ_asset_docs_asset_active_cur", "asset_id", "is_active", "is_current_version"),
+    )
 
     __table_args__ = (
         UniqueConstraint("asset_type_id", "field_code", name="uq_field_def_type_code"),
@@ -230,6 +250,8 @@ class UniversalAsset(Base):
 
     __table_args__ = (
         UniqueConstraint("company_id", "asset_code", name="uq_universal_asset_company_code"),
+        Index("ix_universal_assets_comp_active_status", "company_id", "is_active", "status"),
+        Index("ix_universal_assets_comp_type", "company_id", "asset_type_id"),
     )
 
     # Relationships
@@ -257,6 +279,11 @@ class AssetFieldValue(Base):
     value_boolean = Column(Boolean, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    __table_args__ = (
+        Index("ix_univ_asset_docs_comp_active_exp", "company_id", "is_active", "is_current_version", "expiry_date"),
+        Index("ix_univ_asset_docs_asset_active_cur", "asset_id", "is_active", "is_current_version"),
+    )
 
     __table_args__ = (
         UniqueConstraint("asset_id", "field_def_id", name="uq_asset_field_val"),
@@ -296,6 +323,11 @@ class UniversalAssetDocument(Base):
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    __table_args__ = (
+        Index("ix_univ_asset_docs_comp_active_exp", "company_id", "is_active", "is_current_version", "expiry_date"),
+        Index("ix_univ_asset_docs_asset_active_cur", "asset_id", "is_active", "is_current_version"),
+    )
 
     # Relationships
     asset = relationship("UniversalAsset", back_populates="documents")
@@ -351,6 +383,11 @@ class AssetDocumentRequirement(Base):
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    __table_args__ = (
+        Index("ix_univ_asset_docs_comp_active_exp", "company_id", "is_active", "is_current_version", "expiry_date"),
+        Index("ix_univ_asset_docs_asset_active_cur", "asset_id", "is_active", "is_current_version"),
+    )
 
     __table_args__ = (
         UniqueConstraint("asset_type_id", "scope", "company_id", "document_code", name="uq_doc_req_type_code"),
@@ -432,7 +469,15 @@ class AssetMaintenanceRecord(Base):
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
 
     __table_args__ = (
+        Index("ix_univ_asset_docs_comp_active_exp", "company_id", "is_active", "is_current_version", "expiry_date"),
+        Index("ix_univ_asset_docs_asset_active_cur", "asset_id", "is_active", "is_current_version"),
+    )
+
+    __table_args__ = (
         UniqueConstraint("company_id", "maintenance_code", name="uq_maint_company_code"),
+        Index("ix_asset_maint_comp_asset", "company_id", "asset_id"),
+        Index("ix_asset_maint_comp_date", "company_id", "maintenance_date"),
+        Index("ix_asset_maint_comp_status_pay", "company_id", "status", "payment_status"),
     )
 
     # Relationships
@@ -499,6 +544,10 @@ class AssetMaintenancePayment(Base):
     created_by_user_id = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    __table_args__ = (
+        Index("ix_asset_maint_pay_comp_maint", "company_id", "maintenance_id"),
+    )
 
     # Relationships
     maintenance = relationship("AssetMaintenanceRecord", back_populates="payments")

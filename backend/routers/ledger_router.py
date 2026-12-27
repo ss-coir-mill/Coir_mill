@@ -481,6 +481,19 @@ def delete_transaction(
         "source_record_id": txn.source_record_id,
     }
 
+    from services.audit_recycle_service import archive_to_recycle_bin
+    archive_to_recycle_bin(
+        db,
+        entity_type="transactions",
+        entity_id=txn_id,
+        parent_record=txn,
+        actor=current_user,
+        company_id=eff_company_id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        action="LEDGER_TRANSACTION_DELETED",
+        summary=f"Deleted {txn.txn_type or 'Ledger'} TXN #{txn_id}: {txn.description or txn.category or ''} ({float(txn.amount or 0):.2f})",
+    )
+
     cascade_info = cascade_delete_from_transaction(db, txn, eff_company_id, current_user)
 
     db.delete(txn)

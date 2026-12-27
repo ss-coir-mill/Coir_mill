@@ -186,6 +186,8 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   Map<String, dynamic>? _userEffectiveData;
   bool _loadingEffective = false;
   String? _effError;
+  String _effUserSearchQuery = '';
+  bool _showTechnicalPermCodes = false;
 
   // Group Definitions (Canonical 9 Groups)
   // Group Definitions (Canonical Top-Level Modules)
@@ -1095,14 +1097,51 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
     return CustomScaffold(
       title: 'Access Control Center',
-      bottom: TabBar(
-        controller: _tabController,
-        isScrollable: true,
-        tabAlignment: TabAlignment.start,
-        tabs: const [
-          Tab(icon: Icon(Icons.security_outlined), text: 'Role Permissions'),
-          Tab(icon: Icon(Icons.manage_accounts_outlined), text: 'User Effective Capabilities'),
-        ],
+      bottom: PreferredSize(
+        preferredSize: const Size.fromHeight(46),
+        child: Container(
+          alignment: Alignment.centerLeft,
+          decoration: BoxDecoration(
+            border: Border(
+              top: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
+            ),
+          ),
+          child: TabBar(
+            controller: _tabController,
+            isScrollable: true,
+            tabAlignment: TabAlignment.start,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            labelColor: Colors.white,
+            unselectedLabelColor: Colors.white70,
+            indicatorColor: Colors.amberAccent,
+            indicatorWeight: 3,
+            labelPadding: const EdgeInsets.symmetric(horizontal: 14),
+            tabs: const [
+              Tab(
+                height: 44,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.security_outlined, size: 18),
+                    SizedBox(width: 8),
+                    Text('Role Permissions', style: TextStyle(fontWeight: FontWeight.w600)),
+                  ],
+                ),
+              ),
+              Tab(
+                height: 44,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.manage_accounts_outlined, size: 18),
+                    SizedBox(width: 8),
+                    Text('User Effective Capabilities', style: TextStyle(fontWeight: FontWeight.w600)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
@@ -3507,10 +3546,14 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
               ),
               branch(
                 'set_audit_branch',
-                'Audit Trail & Logs',
+                'Audit Trail & Recycle Bin',
                 children: [
-                  leaf('system.audit.view', customTitle: 'View Audit Trail & Logs'),
-                  leaf('system.audit.export', customTitle: 'Export Security Audit Trail'),
+                  leaf('system.audit.view', customTitle: 'View Activity History & Audit Trail'),
+                  leaf('system.audit.export', customTitle: 'Export Activity History (CSV)'),
+                  leaf('system.recycle_bin.view', customTitle: 'View Safe Recycle Bin'),
+                  leaf('system.recycle_bin.restore', customTitle: 'Restore Deleted Records from Recycle Bin', sensitive: true),
+                  leaf('system.recycle_bin.reverse', customTitle: 'Create Compensating Reversals for Transactions / Invoices / Stock', sensitive: true),
+                  leaf('system.recycle_bin.purge', customTitle: 'Permanently Purge Recycle Bin Snapshots (SuperAdmin Only)', sensitive: true),
                 ],
               ),
               branch(
@@ -4172,6 +4215,41 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       return true;
     }).toList();
 
+    // Auto-select company context & first eligible user so User Effective Capabilities populates immediately
+    final validCompanyId = _companies.any((c) => _parseIntId(c['id']) == _effCompanyId)
+        ? _effCompanyId
+        : (cp.currentCompanyId != null && _companies.any((c) => _parseIntId(c['id']) == cp.currentCompanyId)
+            ? cp.currentCompanyId
+            : (_companies.isNotEmpty ? _parseIntId(_companies.first['id']) : null));
+    if (validCompanyId != _effCompanyId && validCompanyId != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        setState(() => _effCompanyId = validCompanyId);
+        if (_effUserId != null) _loadUserEffectiveReport();
+      });
+    }
+
+    final validUserId = effectiveUsers.any((u) => _parseIntId(u['id']) == _effUserId)
+        ? _effUserId
+        : (effectiveUsers.isNotEmpty ? _parseIntId(effectiveUsers.first['id']) : null);
+    if (validUserId != _effUserId && validUserId != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        setState(() => _effUserId = validUserId);
+        _loadUserEffectiveReport();
+      });
+    }
+
+    final q = _effUserSearchQuery.trim().toLowerCase();
+    final filteredEligibleUsers = q.isEmpty
+        ? effectiveUsers
+        : effectiveUsers.where((u) {
+            final fullName = (u['name'] ?? '').toString().toLowerCase();
+            final uname = (u['username'] ?? '').toString().toLowerCase();
+            final matchedRole = (_findRoleForUser(u)?['name'] ?? u['role'] ?? '').toString().toLowerCase();
+            return fullName.contains(q) || uname.contains(q) || matchedRole.contains(q);
+          }).toList();
+
     return SingleChildScrollView(
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.all(16),
@@ -4184,99 +4262,180 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('Audit User Permissions', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 8),
-                  const Text('Inspect the resolved business capabilities for an authenticated user within a specific company scope.'),
-                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Eligible Users & Assigned Roles',
+                              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                            ),
+                            SizedBox(height: 4),
+                            Text(
+                              'Select any eligible user below to inspect their resolved roles and understandable business capabilities for a company.',
+                              style: TextStyle(fontSize: 12.5, color: Colors.black54),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Chip(
+                        label: Text('${effectiveUsers.length} Eligible Users', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                        backgroundColor: Colors.teal.shade50,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
                   LayoutBuilder(builder: (context, box) {
-                    final isNarrow = box.maxWidth < 600;
+                    final isNarrow = box.maxWidth < 680;
+                    final userDropdown = DropdownButtonFormField<int>(
+                      initialValue: validUserId,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Selected User',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      items: effectiveUsers.map<DropdownMenuItem<int>>((u) {
+                        final uid = _parseIntId(u['id']) ?? 0;
+                        final fullName = (u['name'] ?? '').toString().trim();
+                        final uname = (u['username'] ?? 'User $uid').toString();
+                        final matchedRole = _findRoleForUser(u);
+                        final role = (matchedRole?['name'] ?? u['role'] ?? 'Unassigned').toString();
+                        final label = fullName.isNotEmpty && fullName != uname
+                            ? '$fullName (@$uname) — $role'
+                            : '$uname — $role';
+                        return DropdownMenuItem<int>(
+                          value: uid,
+                          child: Text(label, overflow: TextOverflow.ellipsis),
+                        );
+                      }).toList(),
+                      onChanged: (v) {
+                        setState(() => _effUserId = v);
+                        _loadUserEffectiveReport();
+                      },
+                    );
+                    final companyDropdown = DropdownButtonFormField<int>(
+                      initialValue: validCompanyId,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Company Context',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      items: _companies.map<DropdownMenuItem<int>>((c) {
+                        final cid = _parseIntId(c['id']) ?? 0;
+                        final cname = (c['name'] ?? 'Company $cid').toString();
+                        return DropdownMenuItem<int>(
+                          value: cid,
+                          child: Text(cname, overflow: TextOverflow.ellipsis),
+                        );
+                      }).toList(),
+                      onChanged: (v) {
+                        setState(() => _effCompanyId = v);
+                        _loadUserEffectiveReport();
+                      },
+                    );
+                    final searchField = TextField(
+                      decoration: InputDecoration(
+                        hintText: 'Filter eligible users or roles...',
+                        prefixIcon: const Icon(Icons.search, size: 18),
+                        isDense: true,
+                        border: const OutlineInputBorder(),
+                        suffixIcon: _effUserSearchQuery.isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(Icons.clear, size: 16),
+                                onPressed: () => setState(() => _effUserSearchQuery = ''),
+                              )
+                            : null,
+                      ),
+                      onChanged: (v) => setState(() => _effUserSearchQuery = v),
+                    );
                     if (isNarrow) {
                       return Column(
                         children: [
-                          DropdownButtonFormField<int>(
-                            initialValue: _effUserId,
-                            isExpanded: true,
-                            decoration: const InputDecoration(labelText: 'Select User', border: OutlineInputBorder()),
-                            items: effectiveUsers.map<DropdownMenuItem<int>>((u) {
-                              final uid = u['id'] as int;
-                              final uname = u['username'] ?? 'User $uid';
-                              final role = u['role'] ?? 'No role';
-                              return DropdownMenuItem<int>(
-                                value: uid,
-                                child: Text('$uname ($role)', overflow: TextOverflow.ellipsis),
-                              );
-                            }).toList(),
-                            onChanged: (v) {
-                              setState(() => _effUserId = v);
-                              _loadUserEffectiveReport();
-                            },
-                          ),
-                          const SizedBox(height: 12),
-                          DropdownButtonFormField<int>(
-                            initialValue: _effCompanyId,
-                            isExpanded: true,
-                            decoration: const InputDecoration(labelText: 'Company Context', border: OutlineInputBorder()),
-                            items: _companies.map<DropdownMenuItem<int>>((c) {
-                              final cid = c['id'] as int;
-                              final cname = c['name'] ?? 'Company $cid';
-                              return DropdownMenuItem<int>(
-                                value: cid,
-                                child: Text(cname, overflow: TextOverflow.ellipsis),
-                              );
-                            }).toList(),
-                            onChanged: (v) {
-                              setState(() => _effCompanyId = v);
-                              _loadUserEffectiveReport();
-                            },
-                          ),
+                          userDropdown,
+                          const SizedBox(height: 10),
+                          companyDropdown,
+                          const SizedBox(height: 10),
+                          searchField,
                         ],
                       );
                     }
                     return Row(
                       children: [
-                        Expanded(
-                          child: DropdownButtonFormField<int>(
-                            initialValue: _effUserId,
-                            isExpanded: true,
-                            decoration: const InputDecoration(labelText: 'Select User', border: OutlineInputBorder()),
-                            items: effectiveUsers.map<DropdownMenuItem<int>>((u) {
-                              final uid = u['id'] as int;
-                              final uname = u['username'] ?? 'User $uid';
-                              final role = u['role'] ?? 'No role';
-                              return DropdownMenuItem<int>(
-                                value: uid,
-                                child: Text('$uname ($role)', overflow: TextOverflow.ellipsis),
-                              );
-                            }).toList(),
-                            onChanged: (v) {
-                              setState(() => _effUserId = v);
-                              _loadUserEffectiveReport();
-                            },
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: DropdownButtonFormField<int>(
-                            initialValue: _effCompanyId,
-                            isExpanded: true,
-                            decoration: const InputDecoration(labelText: 'Company Context', border: OutlineInputBorder()),
-                            items: _companies.map<DropdownMenuItem<int>>((c) {
-                              final cid = c['id'] as int;
-                              final cname = c['name'] ?? 'Company $cid';
-                              return DropdownMenuItem<int>(
-                                value: cid,
-                                child: Text(cname, overflow: TextOverflow.ellipsis),
-                              );
-                            }).toList(),
-                            onChanged: (v) {
-                              setState(() => _effCompanyId = v);
-                              _loadUserEffectiveReport();
-                            },
-                          ),
-                        ),
+                        Expanded(flex: 3, child: userDropdown),
+                        const SizedBox(width: 10),
+                        Expanded(flex: 2, child: companyDropdown),
+                        const SizedBox(width: 10),
+                        Expanded(flex: 2, child: searchField),
                       ],
                     );
                   }),
+                  if (filteredEligibleUsers.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      height: 68,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: filteredEligibleUsers.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 8),
+                        itemBuilder: (context, idx) {
+                          final u = filteredEligibleUsers[idx];
+                          final uid = _parseIntId(u['id']) ?? 0;
+                          final fullName = (u['name'] ?? '').toString().trim();
+                          final uname = (u['username'] ?? '').toString();
+                          final display = fullName.isNotEmpty ? fullName : uname;
+                          final matchedRole = _findRoleForUser(u);
+                          final roleLabel = (matchedRole?['name'] ?? u['role'] ?? 'Unassigned').toString();
+                          final isSelected = uid == validUserId;
+                          return InkWell(
+                            onTap: () {
+                              setState(() => _effUserId = uid);
+                              _loadUserEffectiveReport();
+                            },
+                            borderRadius: BorderRadius.circular(10),
+                            child: Container(
+                              width: 210,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                              decoration: BoxDecoration(
+                                color: isSelected ? Colors.teal.shade50 : Colors.grey.shade50,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: isSelected ? Colors.teal : Colors.grey.shade300,
+                                  width: isSelected ? 1.5 : 1,
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Text(
+                                    display,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.bold,
+                                      color: isSelected ? Colors.teal.shade900 : Colors.black87,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'Role: $roleLabel',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -4292,7 +4451,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
             const Center(
               child: Padding(
                 padding: EdgeInsets.all(32.0),
-                child: Text('Select a user and company above to preview their effective capabilities.'),
+                child: Text('Select an eligible user above to preview their effective capabilities.'),
               ),
             ),
         ],
@@ -4336,10 +4495,58 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   Widget _buildEffectiveReportContent() {
     final data = _userEffectiveData!;
     final permissions = List<String>.from(data['effective_permissions'] ?? []);
-    final roleName = data['assigned_role_name'] ?? 'None';
-    final scope = data['role_scope'] ?? 'None';
-    final isSuper = data['is_system_admin'] ?? false;
-    final isReadOnly = data['is_read_only'] ?? false;
+    final roleName = (data['assigned_role_name'] ?? data['role_name'] ?? 'None').toString();
+    final scope = (data['role_scope'] ?? 'company').toString();
+    final displayName = (data['name']?.toString().trim().isNotEmpty == true)
+        ? data['name'].toString().trim()
+        : (data['username']?.toString() ?? 'User');
+    final isSuper = data['is_system_admin'] == true;
+    final isReadOnly = data['is_read_only'] == true;
+    final assignedRoles = (data['assigned_roles'] as List?)?.whereType<Map>().toList() ?? [];
+
+    // Prefer structured human-readable capabilities from backend, falling back to local permission registry
+    final Map<String, Map<String, dynamic>> localPermByCode = {
+      for (final p in _allPermissions)
+        if ((p['permission_code'] ?? '').toString().isNotEmpty)
+          p['permission_code'].toString(): p,
+    };
+    final rawCaps = (data['capabilities'] as List?)?.whereType<Map>().toList() ?? [];
+    final List<Map<String, dynamic>> caps = rawCaps.isNotEmpty
+        ? rawCaps.map((c) => Map<String, dynamic>.from(c)).toList()
+        : permissions.map((code) {
+            final local = localPermByCode[code];
+            if (local != null) {
+              return {
+                'code': code,
+                'name': local['name'] ?? code,
+                'module': local['module'] ?? 'General',
+                'screen': local['screen'] ?? 'General',
+                'action': local['action'] ?? 'access',
+                'description': local['description'] ?? '',
+              };
+            }
+            final parts = code.split(':');
+            final modPart = parts.first.replaceAll('_', ' ').replaceAll('.', ' / ');
+            final actPart = parts.length > 1 ? parts[1].replaceAll('_', ' ') : 'access';
+            return {
+              'code': code,
+              'name': '${actPart[0].toUpperCase()}${actPart.substring(1)} $modPart',
+              'module': modPart,
+              'screen': modPart,
+              'action': actPart,
+              'description': 'Authorized to $actPart in $modPart.',
+            };
+          }).toList();
+
+    final Map<String, List<Map<String, dynamic>>> groupedCaps = {};
+    for (final cap in caps) {
+      final rawMod = (cap['module'] ?? 'General').toString().trim();
+      final modTitle = rawMod.isEmpty
+          ? 'General'
+          : rawMod.split(RegExp(r'[\s_]+')).map((w) => w.isEmpty ? '' : '${w[0].toUpperCase()}${w.substring(1)}').join(' ');
+      groupedCaps.putIfAbsent(modTitle, () => []).add(cap);
+    }
+    final sortedModules = groupedCaps.keys.toList()..sort();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -4348,42 +4555,124 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
           color: Colors.blue.shade50,
           child: Padding(
             padding: const EdgeInsets.all(16),
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(Icons.shield, color: Colors.blue.shade800, size: 36),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Assigned Role: $roleName ($scope)', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.blue.shade900)),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Total Granted Capabilities: ${permissions.length} ${isSuper ? '(Platform SuperAdmin - Universal Wildcard)' : ''}',
-                        style: TextStyle(fontSize: 13, color: Colors.blue.shade800),
+                Row(
+                  children: [
+                    Icon(Icons.shield, color: Colors.blue.shade800, size: 34),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '$displayName — Primary Role: $roleName (${scope.toUpperCase()})',
+                            style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.bold, color: Colors.blue.shade900),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Granted Business Capabilities: ${caps.length}${isSuper ? ' (System SuperAdmin - Full Access)' : ''}',
+                            style: TextStyle(fontSize: 13, color: Colors.blue.shade800),
+                          ),
+                          if (isReadOnly)
+                            const Padding(
+                              padding: EdgeInsets.only(top: 4),
+                              child: Text(
+                                'Read-Only Access: Modifications are restricted across modules.',
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.orange),
+                              ),
+                            ),
+                        ],
                       ),
-                      if (isReadOnly)
-                        const Text('Strictly READ ONLY: Mutations blocked platform-wide', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.orange)),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
+                if (assignedRoles.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: assignedRoles.map((ar) {
+                      final rName = (ar['role_name'] ?? 'Role').toString();
+                      final cName = (ar['company_name'] ?? 'Global').toString();
+                      return Chip(
+                        avatar: const Icon(Icons.verified_user_outlined, size: 15, color: Colors.teal),
+                        label: Text('$rName • $cName', style: const TextStyle(fontSize: 12)),
+                        backgroundColor: Colors.white,
+                      );
+                    }).toList(),
+                  ),
+                ],
               ],
             ),
           ),
         ),
         const SizedBox(height: 12),
-        const Text('Granted Business Capabilities:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: permissions.map((p) {
-            return Chip(
-              label: Text(p, style: const TextStyle(fontSize: 11)),
-              backgroundColor: Colors.grey.shade100,
-            );
-          }).toList(),
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'Granted Business Capabilities (Plain-Language Breakdown)',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15.5),
+              ),
+            ),
+            TextButton.icon(
+              icon: Icon(_showTechnicalPermCodes ? Icons.visibility_off : Icons.code, size: 16),
+              label: Text(_showTechnicalPermCodes ? 'Hide Codes' : 'Show Codes', style: const TextStyle(fontSize: 12)),
+              onPressed: () => setState(() => _showTechnicalPermCodes = !_showTechnicalPermCodes),
+            ),
+          ],
         ),
+        const SizedBox(height: 8),
+        if (groupedCaps.isEmpty)
+          const Card(
+            child: Padding(
+              padding: EdgeInsets.all(20),
+              child: Text('No explicit capabilities assigned for this user in the selected company.'),
+            ),
+          )
+        else
+          ...sortedModules.map((mod) {
+            final list = groupedCaps[mod]!;
+            return Card(
+              margin: const EdgeInsets.only(bottom: 10),
+              child: ExpansionTile(
+                initiallyExpanded: sortedModules.length <= 4,
+                leading: const Icon(Icons.folder_shared_outlined, color: Colors.teal),
+                title: Text(
+                  '$mod (${list.length})',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                ),
+                childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                children: list.map((cap) {
+                  final title = (cap['name'] ?? cap['screen'] ?? cap['code'] ?? '').toString();
+                  final screen = (cap['screen'] ?? '').toString();
+                  final action = (cap['action'] ?? '').toString();
+                  final desc = (cap['description'] ?? '').toString();
+                  final code = (cap['code'] ?? '').toString();
+                  return ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.check_circle_outline, color: Colors.green, size: 18),
+                    title: Text(title, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+                    subtitle: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (desc.isNotEmpty)
+                          Text(desc, style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+                        if (screen.isNotEmpty && screen != title)
+                          Text('Area: $screen${action.isNotEmpty ? ' • Action: ${action.toUpperCase()}' : ''}',
+                              style: TextStyle(fontSize: 11.5, color: Colors.teal.shade700)),
+                        if (_showTechnicalPermCodes && code.isNotEmpty)
+                          Text(code, style: const TextStyle(fontSize: 11, fontFamily: 'monospace', color: Colors.blueGrey)),
+                      ],
+                    ),
+                  );
+                }).toList(),
+              ),
+            );
+          }),
       ],
     );
   }

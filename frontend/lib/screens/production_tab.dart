@@ -419,48 +419,56 @@ class _ProductionTabState extends State<ProductionTab> {
 
     return Column(
       children: [
-        // Filter & Action Row
+        // Filter & Action Row (Responsive Wrap so Add Production stays clearly visible)
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0),
           child: Row(
             children: [
-              ActionChip(
-                avatar: Icon(
-                  Icons.filter_list,
-                  size: 16,
-                  color: (_startDate != null || _selectedProductId != null)
-                      ? Colors.blue
-                      : null,
+              Expanded(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    ActionChip(
+                      avatar: Icon(
+                        Icons.filter_list,
+                        size: 16,
+                        color: (_startDate != null || _selectedProductId != null)
+                            ? Colors.blue
+                            : null,
+                      ),
+                      label: Text(
+                        (_startDate != null || _selectedProductId != null)
+                            ? "Filters Active"
+                            : "Filters",
+                      ),
+                      onPressed: () => _showFilterSheet(),
+                    ),
+                    if (_startDate != null || _selectedProductId != null)
+                      IconButton(
+                        icon: const Icon(Icons.clear, color: Colors.red, size: 20),
+                        onPressed: () => setState(() {
+                          _startDate = null;
+                          _endDate = null;
+                          _selectedProductId = null;
+                        }),
+                        tooltip: "Clear Filters",
+                      ),
+                  ],
                 ),
-                label: Text(
-                  (_startDate != null || _selectedProductId != null)
-                      ? "Filters Active"
-                      : "Filters",
-                ),
-                onPressed: () => _showFilterSheet(),
               ),
-              if (_startDate != null || _selectedProductId != null)
-                Padding(
-                  padding: const EdgeInsets.only(left: 8.0),
-                  child: IconButton(
-                    icon: const Icon(Icons.refresh, color: Colors.red),
-                    onPressed: () => setState(() {
-                      _startDate = null;
-                      _endDate = null;
-                      _selectedProductId = null;
-                    }),
-                    tooltip: "Clear Filters",
-                  ),
-                ),
-              const Spacer(),
-              IconButton(
+              ElevatedButton.icon(
+                key: const Key('production_add_btn'),
                 onPressed: _showAddEditDialog,
-                icon: const Icon(
-                  Icons.add_circle,
-                  size: 40,
-                  color: Colors.blue,
+                icon: const Icon(Icons.add_circle_outline, size: 18),
+                label: const Text('Add Production'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.teal.shade700,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                 ),
-                tooltip: "Add Production Entry",
               ),
             ],
           ),

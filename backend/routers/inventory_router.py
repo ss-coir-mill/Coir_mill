@@ -1578,6 +1578,28 @@ def delete_product(
     ).first()
     if not db_product:
         raise HTTPException(status_code=404, detail="Product not found.")
+    from services.audit_recycle_service import archive_to_recycle_bin
+    archive_to_recycle_bin(
+        db,
+        entity_type="products",
+        entity_id=db_product.id,
+        parent_record=db_product,
+        actor=current_user,
+        company_id=db_product.company_id or company_id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        action="DELETE",
+        summary=f"Deleted Product: {db_product.name}",
+    )
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="DELETE",
+        entity_type="products",
+        entity_id=product_id,
+        company_id=db_product.company_id or company_id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        before_state={"id": db_product.id, "name": db_product.name, "primary_unit": db_product.primary_unit},
+    )
     db.delete(db_product)
     db.commit()
     return {"status": "deleted"}
@@ -1909,6 +1931,18 @@ def delete_raw_material(
     }
 
     eff_cid = db_purchase.company_id or company_id
+    from services.audit_recycle_service import archive_to_recycle_bin
+    archive_to_recycle_bin(
+        db,
+        entity_type="raw_material_purchases",
+        entity_id=purchase_id,
+        parent_record=db_purchase,
+        actor=current_user,
+        company_id=eff_cid,
+        organisation_id=getattr(current_user, "organization_id", None),
+        action="DELETE",
+        summary=f"Deleted Raw Material Purchase #{purchase_id} (Cost {float(db_purchase.cost or 0):.2f})",
+    )
     # Reverse Product Stock
     product = db.query(models.Product).filter(
         (models.Product.company_id == db_purchase.company_id) | (models.Product.company_id.is_(None)),
@@ -2034,6 +2068,33 @@ def delete_production(
     ).first()
     if not existing:
         raise HTTPException(status_code=404, detail="Production entry not found.")
+    from services.audit_recycle_service import archive_to_recycle_bin
+    archive_to_recycle_bin(
+        db,
+        entity_type="product_entries",
+        entity_id=entry_id,
+        parent_record=existing,
+        actor=current_user,
+        company_id=existing.company_id or company_id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        action="DELETE",
+        summary=f"Deleted Production Entry #{entry_id} (Qty {float(existing.quantity_primary_produced or 0):.2f})",
+    )
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="DELETE",
+        entity_type="product_entries",
+        entity_id=entry_id,
+        company_id=existing.company_id or company_id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        before_state={
+            "id": existing.id,
+            "product_id": existing.product_id,
+            "quantity_primary_produced": existing.quantity_primary_produced,
+            "remarks": existing.remarks,
+        },
+    )
     success = crud.delete_product_entry(db, entry_id)
     if not success:
         raise HTTPException(status_code=404, detail="Production entry not found.")
@@ -3250,6 +3311,22 @@ def delete_purchase_invoice(
         "payment_account": db_inv.payment_account,
     }
     try:
+        from services.audit_recycle_service import archive_to_recycle_bin
+        inv_items = db.query(models.PurchaseInvoiceItem).filter(
+            models.PurchaseInvoiceItem.purchase_invoice_id == invoice_id
+        ).all()
+        archive_to_recycle_bin(
+            db,
+            entity_type="purchase_invoices",
+            entity_id=invoice_id,
+            parent_record=db_inv,
+            children={"items": inv_items},
+            actor=current_user,
+            company_id=db_inv.company_id or company_id,
+            organisation_id=getattr(current_user, "organization_id", None),
+            action="DELETE",
+            summary=f"Deleted Purchase Invoice {db_inv.invoice_no} (Total {float(db_inv.grand_total or 0):.2f})",
+        )
         _sync_purchase_invoice_ledger_backend(db, db_inv, company_id, current_user=current_user, delete_only=True)
         delete_linked_ledger_transactions(
             db,

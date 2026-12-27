@@ -343,13 +343,24 @@ def get_asset_tco_report(
 
     type_ids = {a.asset_type_id for a in assets}
     types_map = {t.id: t for t in db.query(AssetType).filter(AssetType.id.in_(type_ids)).all()} if type_ids else {}
+    asset_ids = [a.id for a in assets]
+    all_maint = (
+        db.query(AssetMaintenanceRecord)
+        .filter(
+            AssetMaintenanceRecord.asset_id.in_(asset_ids),
+            AssetMaintenanceRecord.company_id == company_id,
+        )
+        .all()
+        if asset_ids
+        else []
+    )
+    maint_by_asset: Dict[int, list] = {}
+    for mr in all_maint:
+        maint_by_asset.setdefault(mr.asset_id, []).append(mr)
 
     results = []
     for a in assets:
-        records = db.query(AssetMaintenanceRecord).filter(
-            AssetMaintenanceRecord.asset_id == a.id,
-            AssetMaintenanceRecord.company_id == company_id
-        ).all()
+        records = maint_by_asset.get(a.id, [])
 
         parts_sum = sum(float(r.parts_cost or 0.0) for r in records)
         labour_sum = sum(float(r.labour_cost or 0.0) for r in records)
@@ -543,6 +554,20 @@ def get_document_expiries(
     valid_count = 0
 
     new_notifications = []
+    doc_ids = [d.id for d in docs]
+    existing_notif_keys = (
+        {
+            (row[0], row[1])
+            for row in db.query(
+                AssetDocumentNotification.document_id,
+                AssetDocumentNotification.notification_stage,
+            )
+            .filter(AssetDocumentNotification.document_id.in_(doc_ids))
+            .all()
+        }
+        if doc_ids
+        else set()
+    )
 
     for d in docs:
         asset = assets_map.get(d.asset_id)
@@ -572,11 +597,8 @@ def get_document_expiries(
 
         # Deduplicated Notification Tracking for alert stages
         if doc_stage in ("Expired", "Critical", "Warning", "Upcoming"):
-            existing_notif = db.query(AssetDocumentNotification).filter(
-                AssetDocumentNotification.document_id == d.id,
-                AssetDocumentNotification.notification_stage == doc_stage
-            ).first()
-            if not existing_notif:
+            if (d.id, doc_stage) not in existing_notif_keys:
+                existing_notif_keys.add((d.id, doc_stage))
                 new_notif = AssetDocumentNotification(
                     document_id=d.id,
                     asset_id=d.asset_id,

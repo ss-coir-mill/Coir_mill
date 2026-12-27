@@ -136,8 +136,11 @@ def create_product_entry(db: Session, entry: schemas.ProductEntryCreate, company
     db.flush()
     eff_cid = getattr(db_entry, "company_id", None) or company_id
     if eff_cid is not None:
+        seen_pids = set()
         for p_item in affected_products:
-            sync_product_stock_from_sources(db, eff_cid, p_item, skip_if_manually_adjusted=False)
+            if p_item and p_item.id not in seen_pids:
+                seen_pids.add(p_item.id)
+                sync_product_stock_from_sources(db, eff_cid, p_item, skip_if_manually_adjusted=False)
 
     db.commit()
     db.refresh(db_entry)
@@ -351,14 +354,25 @@ def create_invoice(db: Session, invoice: schemas.InvoiceCreate, company_id: int 
     db.refresh(db_invoice)
 
     computed_total = 0.0
+    from routers.inventory_router import _sync_secondary_stock_from_primary, sync_product_stock_from_sources
+    req_pids = {item.product_id for item in invoice.items if getattr(item, "product_id", None)}
+    req_sids = {getattr(item, "sub_type_id", None) for item in invoice.items if getattr(item, "sub_type_id", None)}
+    prods_map = {
+        p.id: p for p in db.query(models.Product).filter(models.Product.id.in_(req_pids)).all()
+    } if req_pids else {}
+    subs_map = {
+        s.id: s for s in db.query(models.ProductSubType).filter(models.ProductSubType.id.in_(req_sids)).all()
+    } if req_sids else {}
+    affected_products_by_id = {}
+
     for item in invoice.items:
-        product = get_product(db, item.product_id)
+        product = prods_map.get(item.product_id)
         resolved = _resolve_invoice_item_values(item, product)
         computed_total += resolved["amount"]
         sub_id = getattr(item, "sub_type_id", None)
         sub_name = getattr(item, "sub_type_name", None)
         if sub_id and not sub_name:
-            sub_obj = db.query(models.ProductSubType).filter(models.ProductSubType.id == sub_id).first()
+            sub_obj = subs_map.get(sub_id)
             if sub_obj:
                 sub_name = sub_obj.name
         db_item = models.InvoiceItem(
@@ -378,7 +392,6 @@ def create_invoice(db: Session, invoice: schemas.InvoiceCreate, company_id: int 
         db.add(db_item)
 
         if product:
-            from routers.inventory_router import _sync_secondary_stock_from_primary, sync_product_stock_from_sources
             qty_p = float(resolved["quantity"] or 0.0)
             qty_s = resolved["secondary_quantity"]
             product.stock_primary = round(float(product.stock_primary or 0.0) - qty_p, 4)
@@ -387,10 +400,14 @@ def create_invoice(db: Session, invoice: schemas.InvoiceCreate, company_id: int 
                 delta_primary=-qty_p,
                 delta_secondary=(-float(qty_s) if (not getattr(product, "auto_convert", False) and qty_s is not None) else None),
             )
-            eff_cid = company_id or getattr(product, "company_id", None)
+            affected_products_by_id[product.id] = product
+
+    if affected_products_by_id:
+        db.flush()
+        for prod_obj in affected_products_by_id.values():
+            eff_cid = company_id or getattr(prod_obj, "company_id", None)
             if eff_cid is not None:
-                db.flush()
-                sync_product_stock_from_sources(db, eff_cid, product, skip_if_manually_adjusted=False)
+                sync_product_stock_from_sources(db, eff_cid, prod_obj, skip_if_manually_adjusted=False)
 
     if float(db_invoice.total_amount or 0.0) <= 0.0 and computed_total > 0.0:
         db_invoice.total_amount = round(computed_total, 2)

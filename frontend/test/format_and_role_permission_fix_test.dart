@@ -340,6 +340,10 @@ void main() {
 
       expect(find.text('Format & Appearance'), findsOneWidget);
 
+      // Expand Data & Currency Format section (collapsed by default)
+      await tester.tap(find.text('Data & Currency Format'));
+      await tester.pumpAndSettle();
+
       // Select yyyy-MM-dd
       await tester.tap(find.text('DD/MM/YYYY (14/12/2026)'));
       await tester.pumpAndSettle();

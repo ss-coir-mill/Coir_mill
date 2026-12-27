@@ -11,6 +11,8 @@ from tenant_db_manager import get_registry_db, get_current_company
 # Thread-safe in-memory cache for effective user permissions
 # Cache Key: (user_id, company_id) -> (effective_permissions_set, expiry_timestamp)
 _PERMISSIONS_CACHE: Dict[Tuple[int, int], Tuple[Set[str], float]] = {}
+_SYS_ADMIN_CACHE: Dict[int, Tuple[bool, float]] = {}
+_READ_ONLY_CACHE: Dict[Tuple[int, int], Tuple[bool, float]] = {}
 _CACHE_LOCK = threading.Lock()
 _CACHE_TTL_SECONDS = 300.0  # 5 minutes TTL
 
@@ -20,10 +22,12 @@ def invalidate_permissions_cache(user_id: Optional[int] = None, company_id: Opti
     If user_id or company_id is provided, invalidates matching entries.
     If both are None, flushes the entire cache.
     """
-    global _PERMISSIONS_CACHE
+    global _PERMISSIONS_CACHE, _SYS_ADMIN_CACHE, _READ_ONLY_CACHE
     with _CACHE_LOCK:
         if user_id is None and company_id is None:
             _PERMISSIONS_CACHE.clear()
+            _SYS_ADMIN_CACHE.clear()
+            _READ_ONLY_CACHE.clear()
         else:
             keys_to_remove = [
                 k for k in _PERMISSIONS_CACHE.keys()
@@ -31,6 +35,16 @@ def invalidate_permissions_cache(user_id: Optional[int] = None, company_id: Opti
             ]
             for k in keys_to_remove:
                 _PERMISSIONS_CACHE.pop(k, None)
+            if user_id is None:
+                _SYS_ADMIN_CACHE.clear()
+            else:
+                _SYS_ADMIN_CACHE.pop(user_id, None)
+            ro_remove = [
+                k for k in _READ_ONLY_CACHE.keys()
+                if (user_id is None or k[0] == user_id) and (company_id is None or k[1] == company_id)
+            ]
+            for k in ro_remove:
+                _READ_ONLY_CACHE.pop(k, None)
 
 
 class RBACService:
@@ -43,19 +57,33 @@ class RBACService:
             return True
         if user.username and user.username.lower() in ("admin", "scope_super_admin") or user.id in (1, 16):
             return True
+        now_ts = time.time()
+        with _CACHE_LOCK:
+            cached = _SYS_ADMIN_CACHE.get(user.id)
+            if cached and cached[1] > now_ts:
+                return cached[0]
+        is_sys = False
         try:
-            active_urs = registry_db.query(models.UserRole).filter(
-                models.UserRole.user_id == user.id,
-                (models.UserRole.is_active == True) | (models.UserRole.is_active.is_(None)) | (models.UserRole.status == "Active")
-            ).all()
+            from sqlalchemy.orm import joinedload
+            active_urs = (
+                registry_db.query(models.UserRole)
+                .options(joinedload(models.UserRole.role))
+                .filter(
+                    models.UserRole.user_id == user.id,
+                    (models.UserRole.is_active == True) | (models.UserRole.is_active.is_(None)) | (models.UserRole.status == "Active"),
+                )
+                .all()
+            )
             for ur in active_urs:
-                if ur.role_id:
-                    r = registry_db.query(models.Role).filter(models.Role.id == ur.role_id).first()
-                    if r and (getattr(r, "scope", "") or "").lower().strip() == "system":
-                        return True
+                r = ur.role
+                if r and (getattr(r, "scope", "") or "").lower().strip() == "system":
+                    is_sys = True
+                    break
         except Exception:
             pass
-        return False
+        with _CACHE_LOCK:
+            _SYS_ADMIN_CACHE[user.id] = (is_sys, now_ts + _CACHE_TTL_SECONDS)
+        return is_sys
 
     @classmethod
     def _apply_user_permission_overrides(
@@ -432,6 +460,14 @@ class RBACService:
         if user_role_str in ("readonly", "viewer"):
             return True
 
+        eff_cid = company_id or 0
+        cache_key = (user.id, eff_cid)
+        now_ts = time.time()
+        with _CACHE_LOCK:
+            cached = _READ_ONLY_CACHE.get(cache_key)
+            if cached and cached[1] > now_ts:
+                return cached[0]
+
         query = registry_db.query(models.Role).join(
             models.UserRole, models.UserRole.role_id == models.Role.id
         ).filter(
@@ -443,12 +479,16 @@ class RBACService:
                 (models.UserRole.company_id == company_id) | (models.UserRole.company_id.is_(None))
             )
         assigned_roles = query.all()
+        is_ro = False
         for r in assigned_roles:
             r_scope = (getattr(r, "scope", "") or "").lower().replace("_", "").replace(" ", "")
             r_code = (getattr(r, "code", "") or "").lower().replace("_", "").replace(" ", "")
             if r_scope == "readonly" or r_code in ("readonly", "viewer"):
-                return True
-        return False
+                is_ro = True
+                break
+        with _CACHE_LOCK:
+            _READ_ONLY_CACHE[cache_key] = (is_ro, now_ts + _CACHE_TTL_SECONDS)
+        return is_ro
 
     @classmethod
     def has_permission(

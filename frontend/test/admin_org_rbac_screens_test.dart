@@ -166,9 +166,9 @@ void main() {
       await tester.pumpWidget(createTestWidget(const AuditLogScreen()));
       await tester.pump();
 
-      expect(find.text('Audit Log & Activity Trail'), findsOneWidget);
-      expect(find.text('Action: ALL'), findsOneWidget);
-      expect(find.text('Entity: ALL'), findsOneWidget);
+      expect(find.text('Activity History & Recycle Bin'), findsOneWidget);
+      expect(find.text('Activity History'), findsOneWidget);
+      expect(find.textContaining('Safe Recycle Bin'), findsOneWidget);
       expect(find.byIcon(Icons.search), findsOneWidget);
     });
   });

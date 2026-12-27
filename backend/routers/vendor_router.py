@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 import models, schemas, auth
 from tenant_db_manager import get_tenant_db
 from rbac import require_permission
-from services.governance_guard import VerificationLockGuard
+from services.governance_guard import GovernanceAuditHook, VerificationLockGuard
 
 router = APIRouter(prefix="/vendors", tags=["vendors"])
 
@@ -76,6 +76,29 @@ def delete_vendor(
     ).first()
     if not db_vendor:
         raise HTTPException(status_code=404, detail="Vendor not found")
+    from services.audit_recycle_service import archive_to_recycle_bin
+    archive_to_recycle_bin(
+        db,
+        entity_type="vendors",
+        entity_id=db_vendor.id,
+        parent_record=db_vendor,
+        actor=current_user,
+        company_id=db_vendor.company_id or company_id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        action="DELETE",
+        summary=f"Deleted Vendor: {db_vendor.name}",
+    )
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="DELETE",
+        entity_type="vendors",
+        entity_id=vendor_id,
+        company_id=db_vendor.company_id or company_id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        before_state={"id": db_vendor.id, "name": db_vendor.name, "phone": db_vendor.phone, "gstin": db_vendor.gstin},
+        metadata={"deleted": True},
+    )
     db.delete(db_vendor)
     db.commit()
     VerificationLockGuard.apply_post_mutation_transition("vendors", vendor_id, is_delete=True)

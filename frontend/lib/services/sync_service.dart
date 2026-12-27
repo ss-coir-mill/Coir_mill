@@ -76,6 +76,7 @@ class SyncService {
 
   /// Broadcasts that cloud data was inserted/updated/deleted so screens update immediately
   static void notifyDataChanged() {
+    ApiService.invalidateAppConfigCache();
     dataChangeNotifier.value++;
     lastSyncTime.value = DateTime.now();
   }

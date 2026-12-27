@@ -16,6 +16,8 @@ class _AttendanceViewScreenState extends State<AttendanceViewScreen> {
   final ApiService api = ApiService();
   bool _isLoading = true;
   List<dynamic> _attendanceRecords = [];
+  String _searchQuery = '';
+  final TextEditingController _searchCtrl = TextEditingController();
 
   @override
   void initState() {
@@ -23,9 +25,16 @@ class _AttendanceViewScreenState extends State<AttendanceViewScreen> {
     _fetchAttendance();
   }
 
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
   Future<void> _fetchAttendance() async {
     setState(() => _isLoading = true);
     final records = await api.getAllAttendance();
+    if (!mounted) return;
     setState(() {
       _attendanceRecords = records;
       _isLoading = false;
@@ -34,6 +43,16 @@ class _AttendanceViewScreenState extends State<AttendanceViewScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final q = _searchQuery.trim().toLowerCase();
+    final filtered = q.isEmpty
+        ? _attendanceRecords
+        : _attendanceRecords.where((r) {
+            return (r['date'] ?? '').toString().toLowerCase().contains(q) ||
+                (r['employee_name'] ?? '').toString().toLowerCase().contains(q) ||
+                (r['status'] ?? '').toString().toLowerCase().contains(q) ||
+                (r['notes'] ?? '').toString().toLowerCase().contains(q);
+          }).toList();
+
     return CustomScaffold(
       title: 'All Attendance Records',
       onRefresh: _fetchAttendance,
@@ -45,15 +64,42 @@ class _AttendanceViewScreenState extends State<AttendanceViewScreen> {
       ],
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
-          : _attendanceRecords.isEmpty
-              ? const Center(child: Text('No attendance records found.'))
-              : SingleChildScrollView(
-                  scrollDirection: Axis.vertical,
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: DataTable(
-                      headingRowColor: MaterialStateProperty.resolveWith(
-                          (states) => Theme.of(context).primaryColor.withOpacity(0.1)),
+          : Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+                  child: TextField(
+                    controller: _searchCtrl,
+                    decoration: InputDecoration(
+                      hintText: 'Search date, employee, status or notes...',
+                      prefixIcon: const Icon(Icons.search, size: 19),
+                      suffixIcon: _searchQuery.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.clear, size: 18),
+                              onPressed: () {
+                                _searchCtrl.clear();
+                                setState(() => _searchQuery = '');
+                              },
+                            )
+                          : null,
+                      isDense: true,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    onChanged: (v) => setState(() => _searchQuery = v),
+                  ),
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: filtered.isEmpty
+                      ? const Center(child: Text('No attendance records found.'))
+                      : Scrollbar(
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.vertical,
+                              child: DataTable(
+                      headingRowColor: WidgetStateProperty.resolveWith(
+                          (states) => Theme.of(context).primaryColor.withValues(alpha: 0.1)),
                       columns: const [
                         DataColumn(label: Text('Date', style: TextStyle(fontWeight: FontWeight.bold))),
                         DataColumn(label: Text('Employee', style: TextStyle(fontWeight: FontWeight.bold))),
@@ -62,7 +108,7 @@ class _AttendanceViewScreenState extends State<AttendanceViewScreen> {
                         DataColumn(label: Text('Notes', style: TextStyle(fontWeight: FontWeight.bold))),
                         DataColumn(label: Text('Actions', style: TextStyle(fontWeight: FontWeight.bold))),
                       ],
-                      rows: _attendanceRecords.map((record) {
+                      rows: filtered.map((record) {
                         return DataRow(
                           cells: [
                             DataCell(Text(record['date'] ?? '')),
@@ -174,6 +220,10 @@ class _AttendanceViewScreenState extends State<AttendanceViewScreen> {
                     ),
                   ),
                 ),
+              ),
+            ),
+          ],
+        ),
     );
   }
 }

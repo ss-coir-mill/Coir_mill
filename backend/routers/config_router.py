@@ -67,6 +67,10 @@ def _ensure_category_defaults_seeded(
     company_id: Optional[int] = None,
 ):
     """Idempotently seed default lookup items for a category only when none exist yet."""
+    from services.schema_cache import is_guard_done, mark_guard_done
+    guard_key = f"cfg_defaults:{category}:{company_id or 0}"
+    if is_guard_done(db, guard_key):
+        return
     query = db.query(models.AppConfiguration).filter(
         models.AppConfiguration.category == category
     )
@@ -103,6 +107,7 @@ def _ensure_category_defaults_seeded(
             db.commit()
         except Exception as e:
             db.rollback()
+    mark_guard_done(db, guard_key)
 
 def _ensure_payment_modes_seeded(db: Session, company_id: Optional[int] = None):
     """Idempotently seed default payment modes if none exist."""
@@ -769,6 +774,29 @@ def delete_config_item(
             name=item.name,
         )
 
+    from services.audit_recycle_service import archive_to_recycle_bin
+    from services.governance_guard import GovernanceAuditHook
+    archive_to_recycle_bin(
+        db,
+        entity_type="app_configurations",
+        entity_id=item.id,
+        parent_record=item,
+        actor=current_user,
+        company_id=item.company_id or company_id,
+        organisation_id=item.organisation_id or getattr(current_user, "organization_id", None),
+        action="DELETE",
+        summary=f"Deleted {item.category}: {item.name}",
+    )
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="DELETE",
+        entity_type="app_configurations",
+        entity_id=item_id,
+        company_id=item.company_id or company_id,
+        organisation_id=item.organisation_id or getattr(current_user, "organization_id", None),
+        before_state={"category": item.category, "name": item.name, "scope": item.scope},
+    )
     db.delete(item)
     db.commit()
     return {"status": "success", "message": "Configuration item deleted."}

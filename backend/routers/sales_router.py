@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Body, Depends, HTTPException, Header
+from fastapi import APIRouter, Body, Depends, HTTPException, Header, Query
 from sqlalchemy.orm import Session, selectinload
 from typing import Optional
 import json
@@ -102,6 +102,29 @@ def delete_client(
     ).first()
     if not db_client:
         raise HTTPException(status_code=404, detail="Client not found.")
+    from services.audit_recycle_service import archive_to_recycle_bin
+    archive_to_recycle_bin(
+        db,
+        entity_type="clients",
+        entity_id=db_client.id,
+        parent_record=db_client,
+        actor=current_user,
+        company_id=db_client.company_id or company_id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        action="DELETE",
+        summary=f"Deleted Client: {db_client.company_name}",
+    )
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="DELETE",
+        entity_type="clients",
+        entity_id=client_id,
+        company_id=db_client.company_id or company_id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        before_state={"id": db_client.id, "company_name": db_client.company_name, "phone": db_client.phone, "gstin": db_client.gstin},
+        metadata={"deleted": True},
+    )
     db.delete(db_client)
     db.commit()
     return {"status": "deleted"}
@@ -144,16 +167,27 @@ def construct_invoice(
 
 @router.get("/invoices", response_model=list[schemas.Invoice])
 def get_invoices(
+    skip: int = 0,
+    limit: Optional[int] = Query(None, ge=1, le=1000),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(require_permission("sales", "read")),
     db: Session = Depends(get_tenant_db)
 ):
-    return (
+    from sqlalchemy.orm import selectinload, joinedload
+    q = (
         db.query(models.Invoice)
-        .options(selectinload(models.Invoice.items))
+        .options(
+            joinedload(models.Invoice.client),
+            selectinload(models.Invoice.items).joinedload(models.InvoiceItem.product),
+        )
         .filter((models.Invoice.company_id == company_id) | (models.Invoice.company_id.is_(None)))
-        .all()
+        .order_by(models.Invoice.id.desc())
     )
+    if skip and skip > 0:
+        q = q.offset(skip)
+    if limit is not None:
+        q = q.limit(limit)
+    return q.all()
 
 @router.put("/invoices/{invoice_id}", response_model=schemas.Invoice)
 def update_invoice(
@@ -266,6 +300,20 @@ def delete_invoice(
         "client_id": db_invoice.client_id,
         "total_amount": float(db_invoice.total_amount) if db_invoice.total_amount else 0.0
     }
+    from services.audit_recycle_service import archive_to_recycle_bin
+    inv_items = db.query(models.InvoiceItem).filter(models.InvoiceItem.invoice_id == invoice_id).all()
+    archive_to_recycle_bin(
+        db,
+        entity_type="invoices",
+        entity_id=invoice_id,
+        parent_record=db_invoice,
+        children={"items": inv_items},
+        actor=current_user,
+        company_id=db_invoice.company_id or company_id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        action="DELETE",
+        summary=f"Deleted Sales Order #{invoice_id} (Total {float(db_invoice.total_amount or 0):.2f})",
+    )
 
     result = crud.delete_invoice(db, invoice_id)
 

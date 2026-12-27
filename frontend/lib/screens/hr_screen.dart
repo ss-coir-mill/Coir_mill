@@ -4022,500 +4022,525 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
       dateSubtitle = "Week ${_getWeekNumber(_currentDate)}";
     }
 
-    return Column(
-      children: [
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          decoration: BoxDecoration(
-            color: Theme.of(context).primaryColor.withOpacity(0.08),
-            border: Border(bottom: BorderSide(color: Colors.grey.shade300, width: 0.5)),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // Row 1: Weekly / Monthly Option Switcher & Quick Shortcuts
-              Row(
-                children: [
-                  Expanded(
-                    child: SegmentedButton<String>(
-                      style: const ButtonStyle(
-                        visualDensity: VisualDensity.compact,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                      segments: const [
-                        ButtonSegment(
-                          value: 'Weekly',
-                          icon: Icon(Icons.view_week_outlined, size: 16),
-                          label: Text('Weekly'),
-                        ),
-                        ButtonSegment(
-                          value: 'Monthly',
-                          icon: Icon(Icons.calendar_view_month_outlined, size: 16),
-                          label: Text('Monthly'),
-                        ),
-                      ],
-                      selected: {_viewType},
-                      onSelectionChanged: (newSelection) {
-                        setState(() {
-                          _viewType = newSelection.first;
-                        });
-                        if (mounted) _loadData();
-                      },
-                    ),
-                  ),
-                  if (!isCurrentMonth || (_viewType == 'Weekly' && _currentDate.difference(now).inDays.abs() > 3)) ...[
-                    const SizedBox(width: 8),
-                    ActionChip(
-                      visualDensity: VisualDensity.compact,
-                      avatar: const Icon(Icons.today, size: 15),
-                      label: const Text('Today', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                      backgroundColor: Colors.white,
-                      side: BorderSide(color: Theme.of(context).primaryColor.withOpacity(0.4)),
-                      onPressed: () {
-                        setState(() => _currentDate = DateTime.now());
-                        _loadData();
-                      },
-                    ),
-                  ],
-                  if (Provider.of<CompanyProvider>(context).hasPermission('hr.holidays', 'view') ||
-                      Provider.of<CompanyProvider>(context).hasPermission('hr.holidays', 'create') ||
-                      Provider.of<CompanyProvider>(context).hasPermission('hr.holidays', 'edit') ||
-                      Provider.of<CompanyProvider>(context).hasPermission('hr.holidays', 'delete')) ...[
-                    const SizedBox(width: 8),
-                    OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
-                        foregroundColor: Colors.amber.shade900,
-                        side: BorderSide(color: Colors.amber.shade600),
-                      ),
-                      icon: Icon(Icons.celebration, size: 16, color: Colors.amber.shade800),
-                      label: const Text('Holidays', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                      onPressed: _showHolidayManagementDialog,
-                    ),
-                  ],
-                  if (_isAttendanceVerificationEnabled && (Provider.of<CompanyProvider>(context, listen: false).isCompanyAdmin ||
-                      Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage') ||
-                      Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr.attendance', 'verify') ||
-                      Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr.attendance', 'mark'))) ...[
-                    const SizedBox(width: 8),
-                    OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
-                      ),
-                      icon: const Icon(Icons.verified_user, size: 16, color: Colors.indigo),
-                      label: const Text('Verify Visible', style: TextStyle(fontSize: 12)),
-                      onPressed: _verifyVisibleAttendance,
-                    ),
-                  ],
-                ],
-              ),
-              const SizedBox(height: 6),
-
-              // Row 2: Date Navigation (< Prev, Clickable Month/Year Redirect Pill, Next >)
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  IconButton.filledTonal(
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.chevron_left, size: 20),
-                    tooltip: _viewType == 'Monthly' ? 'Previous Month' : 'Previous Week',
-                    onPressed: () => _changeDate(_viewType == 'Monthly' ? -1 : 0, _viewType == 'Weekly' ? -1 : 0),
-                  ),
-                  const SizedBox(width: 8),
-
-                  // User-friendly clickable calendar pill that redirects to any Month & Year
-                  InkWell(
-                    borderRadius: BorderRadius.circular(12),
-                    onTap: () => _showMonthYearPicker(context),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: Theme.of(context).primaryColor.withOpacity(0.35)),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withOpacity(0.04),
-                            blurRadius: 4,
-                            offset: const Offset(0, 1),
-                          ),
-                        ],
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.calendar_month, size: 18, color: Theme.of(context).primaryColor),
-                          const SizedBox(width: 8),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    dateTitle,
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 15,
-                                      color: Theme.of(context).primaryColor,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Icon(Icons.arrow_drop_down, size: 18, color: Theme.of(context).primaryColor),
-                                ],
-                              ),
-                              if (dateSubtitle.isNotEmpty)
-                                Text(
-                                  dateSubtitle,
-                                  style: TextStyle(fontSize: 10, color: Colors.grey.shade600, height: 1.0),
-                                ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-
-                  IconButton.filledTonal(
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.chevron_right, size: 20),
-                    tooltip: _viewType == 'Monthly' ? 'Next Month' : 'Next Week',
-                    onPressed: () => _changeDate(_viewType == 'Monthly' ? 1 : 0, _viewType == 'Weekly' ? 1 : 0),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        if (_holidays.isNotEmpty)
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-            decoration: BoxDecoration(
-              color: Colors.amber.shade50,
-              border: Border(bottom: BorderSide(color: Colors.amber.shade300, width: 0.8)),
-            ),
-            child: Wrap(
-              spacing: 12,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
+    final Widget calendarAndFiltersHeader = Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+      decoration: BoxDecoration(
+        color: Theme.of(context).primaryColor.withValues(alpha: 0.06),
+        border: Border(bottom: BorderSide(color: Colors.grey.shade300, width: 0.5)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Independently horizontally scrollable Calendar Switcher + Quick Actions
+          SingleChildScrollView(
+            key: const Key('att_calendar_bar_scroll'),
+            scrollDirection: Axis.horizontal,
+            child: Row(
               children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.celebration, size: 16, color: Colors.amber.shade900),
-                    const SizedBox(width: 6),
-                    Text(
-                      'Holiday: ${_holidays.map((h) => '${h['name']} (${h['holiday_date']})').join(' • ')}',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.amber.shade900),
+                SegmentedButton<String>(
+                  style: const ButtonStyle(
+                    visualDensity: VisualDensity.compact,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  segments: const [
+                    ButtonSegment(
+                      value: 'Weekly',
+                      icon: Icon(Icons.view_week_outlined, size: 16),
+                      label: Text('Weekly'),
+                    ),
+                    ButtonSegment(
+                      value: 'Monthly',
+                      icon: Icon(Icons.calendar_view_month_outlined, size: 16),
+                      label: Text('Monthly'),
                     ),
                   ],
+                  selected: {_viewType},
+                  onSelectionChanged: (newSelection) {
+                    setState(() {
+                      _viewType = newSelection.first;
+                    });
+                    if (mounted) _loadData();
+                  },
                 ),
-                Text(
-                  'H = Holiday / Not Worked • Tap any cell to enter attendance if worked',
-                  style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+                const SizedBox(width: 8),
+                IconButton.filledTonal(
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.chevron_left, size: 20),
+                  tooltip: _viewType == 'Monthly' ? 'Previous Month' : 'Previous Week',
+                  onPressed: () => _changeDate(_viewType == 'Monthly' ? -1 : 0, _viewType == 'Weekly' ? -1 : 0),
                 ),
+                const SizedBox(width: 6),
+                InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: () => _showMonthYearPicker(context),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: isDark ? Theme.of(context).cardColor : Colors.white,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Theme.of(context).primaryColor.withValues(alpha: 0.35)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.calendar_month, size: 16, color: Theme.of(context).primaryColor),
+                        const SizedBox(width: 6),
+                        Text(
+                          dateTitle,
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13.5,
+                            color: Theme.of(context).primaryColor,
+                          ),
+                        ),
+                        const Icon(Icons.arrow_drop_down, size: 18),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                IconButton.filledTonal(
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.chevron_right, size: 20),
+                  tooltip: _viewType == 'Monthly' ? 'Next Month' : 'Next Week',
+                  onPressed: () => _changeDate(_viewType == 'Monthly' ? 1 : 0, _viewType == 'Weekly' ? 1 : 0),
+                ),
+                if (!isCurrentMonth || (_viewType == 'Weekly' && _currentDate.difference(now).inDays.abs() > 3)) ...[
+                  const SizedBox(width: 8),
+                  ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    avatar: const Icon(Icons.today, size: 15),
+                    label: const Text('Today', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                    onPressed: () {
+                      setState(() => _currentDate = DateTime.now());
+                      _loadData();
+                    },
+                  ),
+                ],
+                if (Provider.of<CompanyProvider>(context).hasPermission('hr.holidays', 'view') ||
+                    Provider.of<CompanyProvider>(context).hasPermission('hr.holidays', 'create') ||
+                    Provider.of<CompanyProvider>(context).hasPermission('hr.holidays', 'edit') ||
+                    Provider.of<CompanyProvider>(context).hasPermission('hr.holidays', 'delete')) ...[
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+                      foregroundColor: Colors.amber.shade900,
+                      side: BorderSide(color: Colors.amber.shade600),
+                    ),
+                    icon: Icon(Icons.celebration, size: 16, color: Colors.amber.shade800),
+                    label: const Text('Holidays', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                    onPressed: _showHolidayManagementDialog,
+                  ),
+                ],
+                if (_isAttendanceVerificationEnabled && (Provider.of<CompanyProvider>(context, listen: false).isCompanyAdmin ||
+                    Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage') ||
+                    Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr.attendance', 'verify') ||
+                    Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr.attendance', 'mark'))) ...[
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+                    ),
+                    icon: const Icon(Icons.verified_user, size: 16, color: Colors.indigo),
+                    label: const Text('Verify Visible', style: TextStyle(fontSize: 12)),
+                    onPressed: _verifyVisibleAttendance,
+                  ),
+                ],
               ],
             ),
           ),
-        const Divider(height: 1),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-          child: TextField(
-            key: const Key('att_search_field'),
-            controller: _searchCtrl,
-            decoration: InputDecoration(
-              hintText: 'Search employees by name, phone, type, category...',
-              prefixIcon: const Icon(Icons.search, size: 19),
-              suffixIcon: _searchQuery.isNotEmpty
-                  ? IconButton(
-                      icon: const Icon(Icons.clear, size: 18),
-                      onPressed: () {
-                        _searchCtrl.clear();
-                        setState(() {
-                          _searchQuery = '';
-                          _autoExpandOverrides.clear();
-                        });
-                      },
-                    )
-                  : null,
-              isDense: true,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+          if (_holidays.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: Colors.amber.shade50,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: Colors.amber.shade300, width: 0.8),
+              ),
+              child: Text(
+                'Holiday: ${_holidays.map((h) => '${h['name']} (${h['holiday_date']})').join(' • ')}  (H = Holiday • Tap cell if worked)',
+                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Colors.amber.shade900),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
-            onChanged: (v) => setState(() {
-              _searchQuery = v;
-              _autoExpandOverrides.clear();
-            }),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
-          child: Row(
-            children: [
-              Expanded(
-                child: DropdownButtonFormField<String>(
-                  key: const Key('att_category_filter_dropdown'),
-                  value: activeCategory,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Employee Category',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  ),
-                  items: categories.map((cat) {
-                    final cnt = allActiveEmployees
-                        .where((e) => EmployeeTypeHelper.matchesFilters(
-                              e,
-                              selectedCategory: cat,
-                              selectedEmployeeType: activeEmpType,
-                              searchQuery: _searchQuery,
-                            ))
-                        .length;
-                    return DropdownMenuItem<String>(
-                      value: cat,
-                      child: Text('$cat ($cnt)', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
-                    );
-                  }).toList(),
-                  onChanged: (v) {
-                    if (v != null) {
-                      setState(() {
-                        _selectedCategory = v;
-                        _autoExpandOverrides.clear();
-                      });
-                    }
-                  },
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: DropdownButtonFormField<String>(
-                  key: const Key('att_type_filter_dropdown'),
-                  value: activeEmpType,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Employee Type',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  ),
-                  items: empTypes.map((et) {
-                    final cnt = allActiveEmployees
-                        .where((e) => EmployeeTypeHelper.matchesFilters(
-                              e,
-                              selectedCategory: activeCategory,
-                              selectedEmployeeType: et,
-                              searchQuery: _searchQuery,
-                            ))
-                        .length;
-                    return DropdownMenuItem<String>(
-                      value: et,
-                      child: Text('$et ($cnt)', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
-                    );
-                  }).toList(),
-                  onChanged: (v) {
-                    if (v != null) {
-                      setState(() {
-                        _selectedEmployeeType = v;
-                        _autoExpandOverrides.clear();
-                      });
-                    }
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
-        const Divider(height: 1),
-        Expanded(
-          child: partitioned.isAllEmpty
-              ? Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        _employees.isEmpty
-                            ? 'No employees found.'
-                            : 'No matching employees for current filters.',
-                      ),
-                      if (_employees.isNotEmpty) ...[
-                        const SizedBox(height: 6),
-                        TextButton(
+          ],
+          const SizedBox(height: 6),
+          // Independently scrollable Search + Category + Type Filters Bar
+          LayoutBuilder(
+            builder: (context, fBox) {
+              final searchWidget = TextField(
+                key: const Key('att_search_field'),
+                controller: _searchCtrl,
+                decoration: InputDecoration(
+                  hintText: 'Search employees by name, phone, type, category...',
+                  prefixIcon: const Icon(Icons.search, size: 18),
+                  suffixIcon: _searchQuery.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.clear, size: 17),
                           onPressed: () {
                             _searchCtrl.clear();
                             setState(() {
-                              _selectedCategory = 'ALL';
-                              _selectedEmployeeType = 'ALL';
                               _searchQuery = '';
                               _autoExpandOverrides.clear();
                             });
                           },
-                          child: const Text('Reset Filters'),
-                        ),
+                        )
+                      : null,
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                onChanged: (v) => setState(() {
+                  _searchQuery = v;
+                  _autoExpandOverrides.clear();
+                }),
+              );
+              final catFilter = DropdownButtonFormField<String>(
+                key: const Key('att_category_filter_dropdown'),
+                value: activeCategory,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Employee Category',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                  contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                ),
+                items: categories.map((cat) {
+                  final cnt = allActiveEmployees
+                      .where((e) => EmployeeTypeHelper.matchesFilters(
+                            e,
+                            selectedCategory: cat,
+                            selectedEmployeeType: activeEmpType,
+                            searchQuery: _searchQuery,
+                          ))
+                      .length;
+                  return DropdownMenuItem<String>(
+                    value: cat,
+                    child: Text('$cat ($cnt)', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
+                  );
+                }).toList(),
+                onChanged: (v) {
+                  if (v != null) {
+                    setState(() {
+                      _selectedCategory = v;
+                      _autoExpandOverrides.clear();
+                    });
+                  }
+                },
+              );
+              final typeFilter = DropdownButtonFormField<String>(
+                key: const Key('att_type_filter_dropdown'),
+                value: activeEmpType,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Employee Type',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                  contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                ),
+                items: empTypes.map((et) {
+                  final cnt = allActiveEmployees
+                      .where((e) => EmployeeTypeHelper.matchesFilters(
+                            e,
+                            selectedCategory: activeCategory,
+                            selectedEmployeeType: et,
+                            searchQuery: _searchQuery,
+                          ))
+                      .length;
+                  return DropdownMenuItem<String>(
+                    value: et,
+                    child: Text('$et ($cnt)', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
+                  );
+                }).toList(),
+                onChanged: (v) {
+                  if (v != null) {
+                    setState(() {
+                      _selectedEmployeeType = v;
+                      _autoExpandOverrides.clear();
+                    });
+                  }
+                },
+              );
+              if (fBox.maxWidth < 720) {
+                return Column(
+                  children: [
+                    searchWidget,
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(child: catFilter),
+                        const SizedBox(width: 8),
+                        Expanded(child: typeFilter),
                       ],
-                    ],
+                    ),
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(flex: 3, child: searchWidget),
+                  const SizedBox(width: 8),
+                  Expanded(flex: 2, child: catFilter),
+                  const SizedBox(width: 8),
+                  Expanded(flex: 2, child: typeFilter),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+
+    final Widget pinnedDateAndColumnHeader = Container(
+      color: Theme.of(context).scaffoldBackgroundColor,
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // Always-visible Selected Date Strip pinned above employee attendance rows
+          InkWell(
+            key: const Key('att_pinned_selected_date_bar'),
+            onTap: () => _showMonthYearPicker(context),
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: Theme.of(context).primaryColor.withValues(alpha: 0.1),
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(6)),
+                border: Border.all(color: Theme.of(context).primaryColor.withValues(alpha: 0.25)),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.event_note, size: 15, color: Theme.of(context).primaryColor),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '$dateTitle${dateSubtitle.isNotEmpty ? ' • $dateSubtitle' : ''}',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12.5,
+                        color: Theme.of(context).primaryColor,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                )
-              : Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-                  child: Column(
-                    children: [
-                      // Fixed Top Header Row: stays visible while scrolling vertically through employees
-                      Row(
-                        children: [
-                          Container(
-                            width: 120,
-                            height: 46,
-                            alignment: Alignment.centerLeft,
-                            padding: const EdgeInsets.only(left: 8),
-                            decoration: BoxDecoration(
-                              color: Colors.grey.shade200,
-                              border: Border.all(color: Colors.grey.shade300, width: 0.6),
-                            ),
-                            child: const Text('Employee', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  Text(
+                    'Tap to jump',
+                    style: TextStyle(fontSize: 10.5, color: Theme.of(context).primaryColor),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          // Fixed Employee + Date Day Column Header Row
+          Row(
+            children: [
+              Container(
+                width: 120,
+                height: 46,
+                alignment: Alignment.centerLeft,
+                padding: const EdgeInsets.only(left: 8),
+                decoration: BoxDecoration(
+                  color: isDark ? Colors.grey.shade800 : Colors.grey.shade200,
+                  border: Border.all(color: Colors.grey.shade300, width: 0.6),
+                ),
+                child: const Text('Employee', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+              ),
+              Expanded(
+                child: SingleChildScrollView(
+                  key: const Key('att_date_header_scroll'),
+                  controller: _headerHorizCtrl,
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: dates.map((d) {
+                      final dayHolidays = _holidaysOn(d);
+                      final isHol = dayHolidays.isNotEmpty;
+                      final isToday = d.year == now.year && d.month == now.month && d.day == now.day;
+                      final weekdayShort = DateFormat('E').format(d).substring(0, 2);
+                      final holBox = Container(
+                        key: Key('att_date_header_${d.day}'),
+                        width: 40,
+                        height: 46,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: isHol
+                              ? Colors.amber.shade100
+                              : (isToday
+                                  ? Theme.of(context).primaryColor.withValues(alpha: 0.14)
+                                  : (isDark ? Colors.grey.shade800 : Colors.grey.shade200)),
+                          border: Border.all(
+                            color: isToday
+                                ? Theme.of(context).primaryColor
+                                : (isHol ? Colors.amber.shade400 : Colors.grey.shade300),
+                            width: isToday ? 1.4 : (isHol ? 0.9 : 0.5),
                           ),
-                          Expanded(
-                            child: SingleChildScrollView(
-                              key: const Key('att_date_header_scroll'),
-                              controller: _headerHorizCtrl,
-                              scrollDirection: Axis.horizontal,
-                              child: Row(
-                                children: dates.map((d) {
-                                  final dayHolidays = _holidaysOn(d);
-                                  final isHol = dayHolidays.isNotEmpty;
-                                  final isToday = d.year == now.year && d.month == now.month && d.day == now.day;
-                                  final weekdayShort = DateFormat('E').format(d).substring(0, 2);
-                                  final holBox = Container(
-                                    key: Key('att_date_header_${d.day}'),
-                                    width: 40,
-                                    height: 46,
-                                    alignment: Alignment.center,
-                                    decoration: BoxDecoration(
-                                      color: isHol
-                                          ? Colors.amber.shade100
-                                          : (isToday ? Theme.of(context).primaryColor.withValues(alpha: 0.14) : Colors.grey.shade200),
-                                      border: Border.all(
-                                        color: isToday
-                                            ? Theme.of(context).primaryColor
-                                            : (isHol ? Colors.amber.shade400 : Colors.grey.shade300),
-                                        width: isToday ? 1.4 : (isHol ? 0.9 : 0.5),
-                                      ),
-                                    ),
-                                    child: Column(
-                                      mainAxisAlignment: MainAxisAlignment.center,
-                                      children: [
-                                        Text(
-                                          '${d.day}',
-                                          style: TextStyle(
-                                            fontWeight: FontWeight.bold,
-                                            color: isHol
-                                                ? Colors.amber.shade900
-                                                : (d.weekday == 7 ? Colors.red : (isToday ? Theme.of(context).primaryColor : Colors.black87)),
-                                            fontSize: 12,
-                                            height: 1.05,
-                                          ),
-                                        ),
-                                        Text(
-                                          isHol ? 'H' : weekdayShort,
-                                          style: TextStyle(
-                                            fontSize: 9,
-                                            fontWeight: isHol || isToday ? FontWeight.bold : FontWeight.w500,
-                                            color: isHol
-                                                ? Colors.amber.shade900
-                                                : (d.weekday == 7 ? Colors.red.shade400 : Colors.grey.shade700),
-                                            height: 1.1,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  );
-                                  if (!isHol) return holBox;
-                                  return Tooltip(
-                                    message: 'Holiday: ${_holidayNamesFor(dayHolidays)}',
-                                    child: holBox,
-                                  );
-                                }).toList(),
+                        ),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(
+                              '${d.day}',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                color: isHol
+                                    ? Colors.amber.shade900
+                                    : (d.weekday == 7
+                                        ? Colors.red
+                                        : (isToday ? Theme.of(context).primaryColor : (isDark ? Colors.white : Colors.black87))),
+                                fontSize: 12,
+                                height: 1.05,
                               ),
                             ),
-                          ),
-                        ],
-                      ),
-                      const Divider(height: 1),
-                      // Vertically scrollable body: Company Employees expanded by default,
-                      // Other Employee Types/Categories collapsible, Inactive collapsed by default.
-                      Expanded(
-                        child: Scrollbar(
-                          controller: _vertBodyCtrl,
-                          thumbVisibility: true,
-                          child: SingleChildScrollView(
-                            key: const Key('att_vertical_body_scroll'),
-                            controller: _vertBodyCtrl,
-                            scrollDirection: Axis.vertical,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                if (partitioned.companyActive.isNotEmpty) ...[
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
-                                    child: Row(
-                                      children: [
-                                        Icon(Icons.business_center_outlined, size: 15, color: Theme.of(context).primaryColor),
-                                        const SizedBox(width: 6),
-                                        Text(
-                                          'Company Employees (${partitioned.companyActive.length})',
-                                          style: TextStyle(
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 12.5,
-                                            color: Theme.of(context).primaryColor,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  buildMatrixRowsForGroup(
-                                    groupEmployees: partitioned.companyActive,
-                                    horizController: _bodyHorizCtrl,
-                                    horizKey: const Key('att_body_horiz_scroll'),
-                                  ),
-                                ],
-                                for (final grp in partitioned.otherActiveGroups)
-                                  buildCollapsibleMatrixSection(
-                                    headerKey: Key('att_group_${grp.groupKey}'),
-                                    sectionKey: grp.groupKey,
-                                    title: grp.title,
-                                    subtitle: EmployeeTypeHelper.subtitleHint(grp.employeeType),
-                                    icon: Icons.groups_2_outlined,
-                                    accentColor: EmployeeTypeHelper.textColor(grp.employeeType, isDark: isDark),
-                                    autoExpand: hasSearch || hasSpecificNonCompanyFilter,
-                                    groupEmployees: grp.employees,
-                                  ),
-                                if (partitioned.inactive.isNotEmpty)
-                                  buildCollapsibleMatrixSection(
-                                    headerKey: const Key('att_inactive_employees_section'),
-                                    sectionKey: '_inactive',
-                                    title: 'Inactive Employees (${partitioned.inactive.length})',
-                                    subtitle: 'Collapsed by default • Confirmation required for new attendance',
-                                    icon: Icons.person_off_outlined,
-                                    accentColor: Colors.grey.shade700,
-                                    autoExpand: hasSearch,
-                                    groupEmployees: partitioned.inactive,
-                                    isInactiveGroup: true,
-                                  ),
-                              ],
+                            Text(
+                              isHol ? 'H' : weekdayShort,
+                              style: TextStyle(
+                                fontSize: 9,
+                                fontWeight: isHol || isToday ? FontWeight.bold : FontWeight.w500,
+                                color: isHol
+                                    ? Colors.amber.shade900
+                                    : (d.weekday == 7 ? Colors.red.shade400 : Colors.grey.shade600),
+                                height: 1.1,
+                              ),
                             ),
+                          ],
+                        ),
+                      );
+                      if (!isHol) return holBox;
+                      return Tooltip(
+                        message: 'Holiday: ${_holidayNamesFor(dayHolidays)}',
+                        child: holBox,
+                      );
+                    }).toList(),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const Divider(height: 1),
+        ],
+      ),
+    );
+
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final maxControlsHeight = (screenHeight * 0.28).clamp(110.0, 210.0);
+
+    return Column(
+      children: [
+        // Independently scrollable Calendar & Filter Controls panel (never squeezes or scrolls with employee grid)
+        ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxControlsHeight),
+          child: SingleChildScrollView(
+            key: const Key('att_controls_independent_scroll'),
+            child: calendarAndFiltersHeader,
+          ),
+        ),
+        if (partitioned.isAllEmpty)
+          Expanded(
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _employees.isEmpty
+                        ? 'No employees found.'
+                        : 'No matching employees for current filters.',
+                  ),
+                  if (_employees.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    TextButton(
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        setState(() {
+                          _selectedCategory = 'ALL';
+                          _selectedEmployeeType = 'ALL';
+                          _searchQuery = '';
+                          _autoExpandOverrides.clear();
+                        });
+                      },
+                      child: const Text('Reset Filters'),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          )
+        else ...[
+          // Pinned Selected Date Strip + Employee/Day Header stays fixed above attendance rows
+          pinnedDateAndColumnHeader,
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+              child: Scrollbar(
+                controller: _vertBodyCtrl,
+                thumbVisibility: true,
+                child: SingleChildScrollView(
+                  key: const Key('att_vertical_body_scroll'),
+                  controller: _vertBodyCtrl,
+                  scrollDirection: Axis.vertical,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (partitioned.companyActive.isNotEmpty) ...[
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
+                          child: Row(
+                            children: [
+                              Icon(Icons.business_center_outlined, size: 15, color: Theme.of(context).primaryColor),
+                              const SizedBox(width: 6),
+                              Text(
+                                'Company Employees (${partitioned.companyActive.length})',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12.5,
+                                  color: Theme.of(context).primaryColor,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ),
+                        buildMatrixRowsForGroup(
+                          groupEmployees: partitioned.companyActive,
+                          horizController: _bodyHorizCtrl,
+                          horizKey: const Key('att_body_horiz_scroll'),
+                        ),
+                      ],
+                      for (final grp in partitioned.otherActiveGroups)
+                        buildCollapsibleMatrixSection(
+                          headerKey: Key('att_group_${grp.groupKey}'),
+                          sectionKey: grp.groupKey,
+                          title: grp.title,
+                          subtitle: EmployeeTypeHelper.subtitleHint(grp.employeeType),
+                          icon: Icons.groups_2_outlined,
+                          accentColor: EmployeeTypeHelper.textColor(grp.employeeType, isDark: isDark),
+                          autoExpand: hasSearch || hasSpecificNonCompanyFilter,
+                          groupEmployees: grp.employees,
+                        ),
+                      if (partitioned.inactive.isNotEmpty)
+                        buildCollapsibleMatrixSection(
+                          headerKey: const Key('att_inactive_employees_section'),
+                          sectionKey: '_inactive',
+                          title: 'Inactive Employees (${partitioned.inactive.length})',
+                          subtitle: 'Collapsed by default • Confirmation required for new attendance',
+                          icon: Icons.person_off_outlined,
+                          accentColor: Colors.grey.shade700,
+                          autoExpand: hasSearch,
+                          groupEmployees: partitioned.inactive,
+                          isInactiveGroup: true,
+                        ),
                     ],
                   ),
                 ),
-        ),
-
+              ),
+            ),
+          ),
+        ],
       ],
     );
   }

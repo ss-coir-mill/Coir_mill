@@ -711,11 +711,36 @@ def delete_asset(
         raise HTTPException(status_code=404, detail="Asset not found.")
 
     try:
+        from services.audit_recycle_service import archive_to_recycle_bin
         maint_count = db.query(AssetMaintenanceRecord).filter(AssetMaintenanceRecord.asset_id == asset_id).count()
         if maint_count > 0:
             asset.status = "Decommissioned"
             asset.is_active = False
             asset.updated_at = datetime.utcnow()
+            archive_to_recycle_bin(
+                db,
+                entity_type="universal_assets",
+                entity_id=asset_id,
+                parent_record=asset,
+                actor=current_user,
+                company_id=company_id,
+                organisation_id=getattr(current_user, "organization_id", None),
+                action="SOFT_DECOMMISSION_ASSET",
+                record_kind="soft_deleted",
+                restore_strategy="reactivate",
+                summary=f"Decommissioned Asset {asset.name} ({asset.asset_code})",
+            )
+            GovernanceAuditHook.record_audit(
+                db=db,
+                actor=current_user,
+                action="STATUS_CHANGE",
+                entity_type="universal_assets",
+                entity_id=asset_id,
+                company_id=company_id,
+                organisation_id=getattr(current_user, "organization_id", None),
+                before_state={"status": "Active", "is_active": True},
+                after_state={"status": "Decommissioned", "is_active": False},
+            )
             db.commit()
             return {
                 "status": "decommissioned",
@@ -727,13 +752,61 @@ def delete_asset(
             asset.status = "Decommissioned"
             asset.is_active = False
             asset.updated_at = datetime.utcnow()
+            archive_to_recycle_bin(
+                db,
+                entity_type="universal_assets",
+                entity_id=asset_id,
+                parent_record=asset,
+                actor=current_user,
+                company_id=company_id,
+                organisation_id=getattr(current_user, "organization_id", None),
+                action="SOFT_DECOMMISSION_ASSET",
+                record_kind="soft_deleted",
+                restore_strategy="reactivate",
+                summary=f"Decommissioned Asset {asset.name} ({asset.asset_code})",
+            )
+            GovernanceAuditHook.record_audit(
+                db=db,
+                actor=current_user,
+                action="STATUS_CHANGE",
+                entity_type="universal_assets",
+                entity_id=asset_id,
+                company_id=company_id,
+                organisation_id=getattr(current_user, "organization_id", None),
+                before_state={"status": "Active", "is_active": True},
+                after_state={"status": "Decommissioned", "is_active": False},
+            )
             db.commit()
             return {
                 "status": "decommissioned",
                 "message": f"Asset {asset.asset_code} has {docs_count} statutory compliance documents. Status safely transitioned to 'Decommissioned' to preserve document records."
             }
 
-        # Zero maintenance records and zero documents: safe to delete cleanly
+        # Zero maintenance records and zero documents: capture snapshot before deleting cleanly
+        fvals = db.query(AssetFieldValue).filter(AssetFieldValue.asset_id == asset_id).all()
+        archive_to_recycle_bin(
+            db,
+            entity_type="universal_assets",
+            entity_id=asset_id,
+            parent_record=asset,
+            children={"field_values": fvals},
+            actor=current_user,
+            company_id=company_id,
+            organisation_id=getattr(current_user, "organization_id", None),
+            action="DELETE",
+            summary=f"Deleted Asset {asset.name} ({asset.asset_code})",
+        )
+        GovernanceAuditHook.record_audit(
+            db=db,
+            actor=current_user,
+            action="DELETE",
+            entity_type="universal_assets",
+            entity_id=asset_id,
+            company_id=company_id,
+            organisation_id=getattr(current_user, "organization_id", None),
+            before_state={"name": asset.name, "asset_code": asset.asset_code, "status": asset.status},
+            metadata={"deleted": True},
+        )
         db.query(AssetFieldValue).filter(AssetFieldValue.asset_id == asset_id).delete(synchronize_session=False)
         db.delete(asset)
         db.commit()

@@ -38,7 +38,25 @@ class AuditService:
         Guarantees zero exposure of plaintext credentials or secret tokens.
         """
         sanitized_details = cls._sanitize(details) if details else None
-        details_str = json.dumps(sanitized_details) if sanitized_details else None
+        details_str = json.dumps(sanitized_details, default=str) if sanitized_details else None
+
+        before_d = sanitized_details.get("before") if isinstance(sanitized_details, dict) else None
+        after_d = sanitized_details.get("after") if isinstance(sanitized_details, dict) else None
+        if isinstance(sanitized_details, dict) and not before_d and not after_d:
+            if "DELETE" in (action or "").upper():
+                before_d = sanitized_details
+            else:
+                after_d = sanitized_details
+
+        from services.audit_recycle_service import build_human_summary
+        module_name, entity_label, summary_text = build_human_summary(
+            action=action,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            before_data=before_d if isinstance(before_d, dict) else None,
+            after_data=after_d if isinstance(after_d, dict) else None,
+            metadata=sanitized_details if isinstance(sanitized_details, dict) else None,
+        )
 
         entry = models.AuditLog(
             organisation_id=organisation_id,
@@ -48,6 +66,9 @@ class AuditService:
             action=action,
             entity_type=entity_type,
             entity_id=str(entity_id) if entity_id is not None else None,
+            module=module_name,
+            entity_label=entity_label,
+            summary=summary_text,
             details=details_str,
             created_at=datetime.datetime.now(datetime.timezone.utc)
         )

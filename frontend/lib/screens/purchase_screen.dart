@@ -29,14 +29,39 @@ class PurchaseTab extends StatelessWidget {
       child: Column(
         children: [
           Container(
+            width: double.infinity,
             color: Theme.of(context).primaryColor,
             child: const TabBar(
               isScrollable: true,
+              tabAlignment: TabAlignment.start,
+              padding: EdgeInsets.symmetric(horizontal: 8),
               labelColor: Colors.white,
               unselectedLabelColor: Colors.white70,
+              indicatorColor: Colors.amberAccent,
+              indicatorWeight: 3,
               tabs: [
-                Tab(text: 'Purchases', icon: Icon(Icons.shopping_cart)),
-                Tab(text: 'Purchases Invoices', icon: Icon(Icons.receipt)),
+                Tab(
+                  height: 40,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.shopping_cart, size: 17),
+                      SizedBox(width: 6),
+                      Text('Purchases'),
+                    ],
+                  ),
+                ),
+                Tab(
+                  height: 40,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.receipt, size: 17),
+                      SizedBox(width: 6),
+                      Text('Purchases Invoices'),
+                    ],
+                  ),
+                ),
               ],
             ),
           ),

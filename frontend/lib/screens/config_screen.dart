@@ -180,13 +180,30 @@ class ConfigScreen extends StatelessWidget {
             MaterialPageRoute(builder: (_) => const UserRoleAssignmentScreen()),
           ),
         ),
-      if (isSys || company.hasPermission('system.audit', 'view') || company.hasPermission('system.audit', 'export') || company.hasPermission('audit', 'read') || company.hasPermission('audit', 'view'))
+      if (isSys ||
+          company.hasPermission('system.audit', 'view') ||
+          company.hasPermission('system.audit', 'export') ||
+          company.hasPermission('system.recycle_bin', 'view') ||
+          company.hasPermission('system.recycle_bin', 'restore') ||
+          company.hasPermission('audit', 'read') ||
+          company.hasPermission('audit', 'view'))
         _buildConfigItem(
-          'Audit Trail & Logs',
+          'Activity History & Recycle Bin',
           Icons.history_edu,
           () => Navigator.push(
             context,
             MaterialPageRoute(builder: (_) => const AuditLogScreen()),
+          ),
+        ),
+      if (isSys ||
+          company.hasPermission('system.recycle_bin', 'view') ||
+          company.hasPermission('system.recycle_bin', 'restore'))
+        _buildConfigItem(
+          'Safe Recycle Bin',
+          Icons.restore_from_trash_outlined,
+          () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const AuditLogScreen(initialTabIndex: 1)),
           ),
         ),
 

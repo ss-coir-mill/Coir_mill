@@ -1,5 +1,8 @@
 import 'dart:math' as math;
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import '../../services/api_service.dart';
 import '../../providers/company_provider.dart';
@@ -312,6 +315,160 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
     return items;
   }
 
+  Future<Map<String, dynamic>?> _pickUserPhoto({required bool fromCamera}) async {
+    try {
+      if (fromCamera) {
+        final picker = ImagePicker();
+        final xfile = await picker.pickImage(
+          source: ImageSource.camera,
+          imageQuality: 85,
+          maxWidth: 1024,
+          maxHeight: 1024,
+        );
+        if (xfile == null) return null;
+        final bytes = await xfile.readAsBytes();
+        return {'bytes': bytes, 'path': xfile.path, 'name': xfile.name};
+      }
+
+      try {
+        final result = await FilePicker.pickFiles(
+          type: FileType.image,
+        );
+        if (result.isNotEmpty) {
+          final f = result.first;
+          Uint8List? bytes;
+          try {
+            bytes = await f.readAsBytes();
+          } catch (_) {
+            if (!kIsWeb && f.path != null) {
+              bytes = await XFile(f.path!).readAsBytes();
+            }
+          }
+          if (bytes != null && bytes.isNotEmpty) {
+            return {'bytes': bytes, 'path': f.path ?? '', 'name': f.name};
+          }
+        }
+      } catch (_) {}
+
+      final picker = ImagePicker();
+      final xfile = await picker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 85,
+        maxWidth: 1024,
+        maxHeight: 1024,
+      );
+      if (xfile == null) return null;
+      final bytes = await xfile.readAsBytes();
+      return {'bytes': bytes, 'path': xfile.path, 'name': xfile.name};
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              fromCamera
+                  ? 'Camera is unavailable or permission was denied on this device.'
+                  : 'Unable to open image picker: $e',
+            ),
+            backgroundColor: Colors.orange.shade800,
+          ),
+        );
+      }
+      return null;
+    }
+  }
+
+  Widget _buildUserPhotoPickerSection({
+    required Uint8List? pickedBytes,
+    required String? existingPicUrl,
+    required bool photoRemoved,
+    required String fallbackInitial,
+    required VoidCallback onPickFile,
+    required VoidCallback onTakePhoto,
+    required VoidCallback onRemove,
+  }) {
+    ImageProvider? bgImage;
+    if (pickedBytes != null && pickedBytes.isNotEmpty) {
+      bgImage = MemoryImage(pickedBytes);
+    } else if (!photoRemoved && existingPicUrl != null && existingPicUrl.isNotEmpty) {
+      bgImage = NetworkImage(_api.resolveMediaUrl(existingPicUrl));
+    }
+    final hasPhoto = bgImage != null;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.teal.withValues(alpha: 0.04),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.teal.withValues(alpha: 0.2)),
+      ),
+      child: Row(
+        children: [
+          CircleAvatar(
+            radius: 30,
+            backgroundColor: Colors.teal.shade100,
+            backgroundImage: bgImage,
+            onBackgroundImageError: hasPhoto ? (_, __) {} : null,
+            child: hasPhoto
+                ? null
+                : Text(
+                    fallbackInitial.isNotEmpty ? fallbackInitial[0].toUpperCase() : 'U',
+                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.teal.shade800),
+                  ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Profile Photo',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      ),
+                      icon: const Icon(Icons.photo_library_outlined, size: 15),
+                      label: Text(hasPhoto ? 'Change Photo' : 'Choose Photo', style: const TextStyle(fontSize: 12)),
+                      onPressed: onPickFile,
+                    ),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      ),
+                      icon: const Icon(Icons.camera_alt_outlined, size: 15),
+                      label: const Text('Take Photo', style: TextStyle(fontSize: 12)),
+                      onPressed: onTakePhoto,
+                    ),
+                    if (hasPhoto)
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                          foregroundColor: Colors.red,
+                        ),
+                        icon: const Icon(Icons.delete_outline, size: 15),
+                        label: const Text('Remove', style: TextStyle(fontSize: 12)),
+                        onPressed: onRemove,
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _showAddUserDialog() {
     final fullNameCtrl = TextEditingController();
     final unameCtrl = TextEditingController();
@@ -320,6 +477,9 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
     final phoneCtrl = TextEditingController();
     final desigCtrl = TextEditingController();
     bool obscurePassword = true;
+    Uint8List? pickedPhotoBytes;
+    String? pickedPhotoPath;
+    String? pickedPhotoName;
 
     int selectedOrg = 1;
     if (_organisations.isNotEmpty) {
@@ -386,7 +546,42 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const SizedBox(height: 8),
+                    _buildUserPhotoPickerSection(
+                      pickedBytes: pickedPhotoBytes,
+                      existingPicUrl: null,
+                      photoRemoved: false,
+                      fallbackInitial: fullNameCtrl.text.trim().isNotEmpty
+                          ? fullNameCtrl.text.trim()
+                          : (unameCtrl.text.trim().isNotEmpty ? unameCtrl.text.trim() : 'U'),
+                      onPickFile: () async {
+                        final res = await _pickUserPhoto(fromCamera: false);
+                        if (res != null) {
+                          setDialogState(() {
+                            pickedPhotoBytes = res['bytes'] as Uint8List?;
+                            pickedPhotoPath = res['path']?.toString();
+                            pickedPhotoName = res['name']?.toString();
+                          });
+                        }
+                      },
+                      onTakePhoto: () async {
+                        final res = await _pickUserPhoto(fromCamera: true);
+                        if (res != null) {
+                          setDialogState(() {
+                            pickedPhotoBytes = res['bytes'] as Uint8List?;
+                            pickedPhotoPath = res['path']?.toString();
+                            pickedPhotoName = res['name']?.toString();
+                          });
+                        }
+                      },
+                      onRemove: () {
+                        setDialogState(() {
+                          pickedPhotoBytes = null;
+                          pickedPhotoPath = null;
+                          pickedPhotoName = null;
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 10),
 
                     // Organization Dropdown (only visible if user has org manage permissions)
                     if (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin ||
@@ -636,6 +831,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                   setState(() => _isLoading = true);
 
                   try {
+                    ApiService.lastCreatedUserId = null;
                     await _api.addUser({
                       'username': uname,
                       'name': fullName.isNotEmpty ? fullName : uname,
@@ -647,6 +843,15 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                       'phone': phoneCtrl.text.trim(),
                       'designation': desigCtrl.text.trim(),
                     });
+                    final createdId = ApiService.lastCreatedUserId;
+                    if (createdId != null && pickedPhotoBytes != null && pickedPhotoBytes!.isNotEmpty) {
+                      await _api.uploadUserProfilePicture(
+                        createdId,
+                        localFilePath: pickedPhotoPath,
+                        bytes: pickedPhotoBytes,
+                        filename: pickedPhotoName ?? 'profile.jpg',
+                      );
+                    }
 
                     if (mounted) {
                       setState(() {
@@ -730,6 +935,11 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
         : null;
 
     String roleValue = user['role']?.toString() ?? 'OrgAdmin';
+    Uint8List? pickedPhotoBytes;
+    String? pickedPhotoPath;
+    String? pickedPhotoName;
+    String? existingPicUrl = user['profile_pic']?.toString();
+    bool photoRemoved = false;
 
     showDialog(
       context: context,
@@ -784,7 +994,46 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const SizedBox(height: 8),
+                    _buildUserPhotoPickerSection(
+                      pickedBytes: pickedPhotoBytes,
+                      existingPicUrl: existingPicUrl,
+                      photoRemoved: photoRemoved,
+                      fallbackInitial: fullNameCtrl.text.trim().isNotEmpty
+                          ? fullNameCtrl.text.trim()
+                          : (unameCtrl.text.trim().isNotEmpty ? unameCtrl.text.trim() : 'U'),
+                      onPickFile: () async {
+                        final res = await _pickUserPhoto(fromCamera: false);
+                        if (res != null) {
+                          setDialogState(() {
+                            pickedPhotoBytes = res['bytes'] as Uint8List?;
+                            pickedPhotoPath = res['path']?.toString();
+                            pickedPhotoName = res['name']?.toString();
+                            photoRemoved = false;
+                          });
+                        }
+                      },
+                      onTakePhoto: () async {
+                        final res = await _pickUserPhoto(fromCamera: true);
+                        if (res != null) {
+                          setDialogState(() {
+                            pickedPhotoBytes = res['bytes'] as Uint8List?;
+                            pickedPhotoPath = res['path']?.toString();
+                            pickedPhotoName = res['name']?.toString();
+                            photoRemoved = false;
+                          });
+                        }
+                      },
+                      onRemove: () {
+                        setDialogState(() {
+                          pickedPhotoBytes = null;
+                          pickedPhotoPath = null;
+                          pickedPhotoName = null;
+                          existingPicUrl = null;
+                          photoRemoved = true;
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 10),
 
                     if (isTargetSelf)
                       Container(
@@ -1111,6 +1360,22 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
 
                     final userId = user['id'] is int ? user['id'] as int : int.parse(user['id'].toString());
                     await _api.updateUser(userId, updateData);
+                    if (photoRemoved) {
+                      final removed = await _api.deleteUserProfilePicture(userId);
+                      if (removed && isTargetSelf && mounted) {
+                        cp.updateProfilePic(null);
+                      }
+                    } else if (pickedPhotoBytes != null && pickedPhotoBytes!.isNotEmpty) {
+                      final uploadedUrl = await _api.uploadUserProfilePicture(
+                        userId,
+                        localFilePath: pickedPhotoPath,
+                        bytes: pickedPhotoBytes,
+                        filename: pickedPhotoName ?? 'profile.jpg',
+                      );
+                      if (uploadedUrl != null && isTargetSelf && mounted) {
+                        cp.updateProfilePic(uploadedUrl);
+                      }
+                    }
 
                     if (mounted) {
                       messenger.showSnackBar(
@@ -1627,57 +1892,81 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
           ),
           child: Column(
             children: [
-              // Search & Add Button Row
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      decoration: InputDecoration(
-                        hintText: 'Search by name, username, email, designation...',
-                        prefixIcon: const Icon(Icons.search, size: 20),
-                        suffixIcon: _searchQuery.isNotEmpty
-                            ? IconButton(
-                                icon: const Icon(Icons.clear, size: 18),
-                                onPressed: () => setState(() => _searchQuery = ''),
-                              )
-                            : null,
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                        isDense: true,
-                      ),
-                      onChanged: (val) => setState(() => _searchQuery = val),
+              // Search & Add Button Row (responsive so narrow widths never overflow)
+              LayoutBuilder(
+                builder: (context, topBox) {
+                  final cp = Provider.of<CompanyProvider>(context, listen: false);
+                  final canCreateUser = cp.isSuperAdmin ||
+                      cp.hasPermission('settings.users', 'create') ||
+                      cp.hasPermission('settings.users', 'manage') ||
+                      cp.hasPermission('users', 'create') ||
+                      cp.hasPermission('users', 'manage');
+                  final searchInput = TextField(
+                    decoration: InputDecoration(
+                      hintText: 'Search by name, username, email, designation...',
+                      prefixIcon: const Icon(Icons.search, size: 20),
+                      suffixIcon: _searchQuery.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.clear, size: 18),
+                              onPressed: () => setState(() => _searchQuery = ''),
+                            )
+                          : null,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      isDense: true,
                     ),
-                  ),
-                  Builder(builder: (context) {
-                    final cp = Provider.of<CompanyProvider>(context, listen: false);
-                    final canCreateUser = cp.isSuperAdmin ||
-                        cp.hasPermission('settings.users', 'create') ||
-                        cp.hasPermission('settings.users', 'manage') ||
-                        cp.hasPermission('users', 'create') ||
-                        cp.hasPermission('users', 'manage');
-                    if (!canCreateUser) return const SizedBox.shrink();
-                    return Padding(
-                      padding: const EdgeInsets.only(left: 10),
-                      child: ElevatedButton.icon(
-                        onPressed: _showAddUserDialog,
-                        icon: const Icon(Icons.person_add, size: 18),
-                        label: const Text('Add User Profile'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.teal,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    onChanged: (val) => setState(() => _searchQuery = val),
+                  );
+                  final addUserBtn = ElevatedButton.icon(
+                    onPressed: _showAddUserDialog,
+                    icon: const Icon(Icons.person_add, size: 18),
+                    label: const Text('Add User Profile'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.teal,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                  );
+                  if (topBox.maxWidth < 540) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(child: searchInput),
+                            const SizedBox(width: 4),
+                            IconButton(
+                              icon: const Icon(Icons.refresh),
+                              tooltip: 'Refresh Data',
+                              onPressed: _loadData,
+                            ),
+                          ],
                         ),
-                      ),
+                        if (canCreateUser) ...[
+                          const SizedBox(height: 8),
+                          addUserBtn,
+                        ],
+                      ],
                     );
-                  }),
-                  const SizedBox(width: 6),
-                  IconButton(
-                    icon: const Icon(Icons.refresh),
-                    tooltip: 'Refresh Data',
-                    onPressed: _loadData,
-                  ),
-                ],
+                  }
+                  return Row(
+                    children: [
+                      Expanded(child: searchInput),
+                      if (canCreateUser)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 10),
+                          child: addUserBtn,
+                        ),
+                      const SizedBox(width: 6),
+                      IconButton(
+                        icon: const Icon(Icons.refresh),
+                        tooltip: 'Refresh Data',
+                        onPressed: _loadData,
+                      ),
+                    ],
+                  );
+                },
               ),
               const SizedBox(height: 10),
 

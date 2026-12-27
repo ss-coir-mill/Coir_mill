@@ -869,10 +869,26 @@ def _inject_governance_states(db: Session, company_id: int, table_name: str, row
     """
     Seamlessly projects centralized RecordVerification and RecordUnlockGrant states
     onto queried business entities (transactions, job_work_entries, employees, etc.).
-    Guarantees that Flutter screens receive ground-truth is_verified, is_locked, and is_unlocked.
+    Skips dead SQL queries cleanly when legacy governance tables are not present.
     """
     if not rows or not table_name:
         return rows
+
+    from services.schema_cache import is_guard_done, mark_guard_done
+    bind = db.get_bind()
+    if bind is not None:
+        if not is_guard_done(db, "gov_tables_checked"):
+            try:
+                from sqlalchemy import inspect as _sqla_inspect
+                insp = _sqla_inspect(bind)
+                has_gov = insp.has_table("record_verifications") and insp.has_table("record_unlock_grants")
+                if not has_gov:
+                    mark_guard_done(db, "gov_tables_absent")
+                mark_guard_done(db, "gov_tables_checked")
+            except Exception:
+                pass
+        if is_guard_done(db, "gov_tables_absent"):
+            return rows
 
     from services.policy_resolver import TABLE_ALIASES_MAP
     tbl = table_name.lower().strip()
@@ -1635,6 +1651,7 @@ def db_delete(
     _verify_sync_action_permission(table, "delete", {}, current_user, company_id, reg_db)
 
     # Owner Decision 2: Guard against deleting locked/verified records via DB delete proxy
+    id_rows = []
     if where:
         try:
             converted_w, w_p = _convert_positional_to_named(where, where_args)
@@ -1681,7 +1698,42 @@ def db_delete(
     )
 
     try:
-        if table.lower() == "employees" and where:
+        tbl_low = table.lower()
+        # Archive deleted core records into Recycle Bin before cascade/deletion so Safe Restore / Undo works consistently across REST & Sync delete paths
+        if tbl_low in ("vendors", "clients", "products", "product_entries", "raw_material_purchases", "employees", "transactions") and where and id_rows:
+            rec_ids = [int(r[0]) for r in id_rows if r and r[0]]
+            if rec_ids:
+                from services.audit_recycle_service import archive_to_recycle_bin
+                _sync_model_map = {
+                    "vendors": models.Vendor,
+                    "clients": models.Client,
+                    "products": models.Product,
+                    "product_entries": models.ProductEntry,
+                    "raw_material_purchases": models.RawMaterialPurchase,
+                    "employees": models.Employee,
+                    "transactions": models.Transaction,
+                }
+                model_cls = _sync_model_map[tbl_low]
+                for obj in db.query(model_cls).filter(model_cls.id.in_(rec_ids)).all():
+                    label = (
+                        getattr(obj, "name", None)
+                        or getattr(obj, "company_name", None)
+                        or getattr(obj, "description", None)
+                        or getattr(obj, "product_name", None)
+                        or f"{tbl_low} #{obj.id}"
+                    )
+                    archive_to_recycle_bin(
+                        db,
+                        entity_type=tbl_low,
+                        entity_id=obj.id,
+                        parent_record=obj,
+                        actor=current_user,
+                        company_id=getattr(obj, "company_id", None) or company_id,
+                        organisation_id=getattr(current_user, "organization_id", None),
+                        action="DELETE",
+                        summary=f"Deleted {tbl_low.replace('_', ' ').rstrip('s')} {label}",
+                    )
+        if tbl_low == "employees" and where:
             from services.hr_calculation_service import cleanup_employee_fk_references
             for r in id_rows:
                 if r and r[0]:
@@ -1730,9 +1782,24 @@ def db_delete(
                     module_names=("HR", "Payroll", "HR & Payroll"),
                     source_txn_types=("EMPLOYEE_ADVANCE",),
                 )
-        elif table.lower() == "gst_invoices" and where and id_rows:
+        if table.lower() == "gst_invoices" and where and id_rows:
             gi_ids = [int(r[0]) for r in id_rows if r and r[0]]
             if gi_ids:
+                from services.audit_recycle_service import archive_to_recycle_bin
+                for gi_obj in db.query(models.GstInvoice).filter(models.GstInvoice.id.in_(gi_ids)).all():
+                    gi_items = db.query(models.GstInvoiceItem).filter(models.GstInvoiceItem.invoice_id == gi_obj.id).all()
+                    archive_to_recycle_bin(
+                        db,
+                        entity_type="gst_invoices",
+                        entity_id=gi_obj.id,
+                        parent_record=gi_obj,
+                        children={"items": gi_items},
+                        actor=current_user,
+                        company_id=gi_obj.company_id or company_id,
+                        organisation_id=getattr(current_user, "organization_id", None),
+                        action="DELETE",
+                        summary=f"Deleted Sales GST Invoice {gi_obj.invoice_no or gi_obj.id}",
+                    )
                 affected_sale_ids = [
                     int(r[0])
                     for r in db.query(models.GstInvoice.sale_id)
@@ -1771,6 +1838,21 @@ def db_delete(
         elif table.lower() == "purchase_invoices" and where and id_rows:
             pi_ids = [int(r[0]) for r in id_rows if r and r[0]]
             if pi_ids:
+                from services.audit_recycle_service import archive_to_recycle_bin
+                for pi_obj in db.query(models.PurchaseInvoice).filter(models.PurchaseInvoice.id.in_(pi_ids)).all():
+                    pi_items = db.query(models.PurchaseInvoiceItem).filter(models.PurchaseInvoiceItem.purchase_invoice_id == pi_obj.id).all()
+                    archive_to_recycle_bin(
+                        db,
+                        entity_type="purchase_invoices",
+                        entity_id=pi_obj.id,
+                        parent_record=pi_obj,
+                        children={"items": pi_items},
+                        actor=current_user,
+                        company_id=pi_obj.company_id or company_id,
+                        organisation_id=getattr(current_user, "organization_id", None),
+                        action="DELETE",
+                        summary=f"Deleted Purchase Invoice {pi_obj.invoice_no or pi_obj.id}",
+                    )
                 affected_po_ids = [
                     int(r[0])
                     for r in db.query(models.PurchaseInvoice.purchase_id)
