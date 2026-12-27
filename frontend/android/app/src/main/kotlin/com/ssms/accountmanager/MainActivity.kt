@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.StatFs
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -21,6 +22,21 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATER_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "getAvailableStorageBytes" -> {
+                        try {
+                            val stat = StatFs(cacheDir.absolutePath)
+                            result.success(stat.availableBytes)
+                        } catch (e: Exception) {
+                            result.success(null)
+                        }
+                    }
+
+                    "canInstallPackages" -> {
+                        val allowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                            packageManager.canRequestPackageInstalls()
+                        result.success(allowed)
+                    }
+
                     "getInstalledVersion" -> {
                         try {
                             val pInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

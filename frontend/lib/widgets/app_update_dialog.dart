@@ -1,10 +1,10 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../providers/company_provider.dart';
 import '../services/app_update_service.dart';
@@ -40,6 +40,7 @@ Future<void> checkAndPromptForAppUpdate(
               directApkUrl: '',
               repoReleasesUrl: '',
             ),
+        initialError: AppUpdateService.lastCheckError,
       );
     }
     return;
@@ -156,12 +157,28 @@ class AppUpdateDialog extends StatefulWidget {
   final AppUpdateInfo update;
   final http.Client? httpClient;
   final bool? isGlobalSuperAdminOverride;
+  final String? initialError;
+  final bool? isWebOverride;
+  final TargetPlatform? platformOverride;
+  final AppVersionInfo? installedVersionOverride;
+  final Directory? cacheDirOverride;
+  final Future<ApkInstallResult> Function(String filePath)? apkInstallerOverride;
+  final WindowsProcessStarter? windowsProcessStarterOverride;
+  final VoidCallback? windowsExitOverride;
 
   const AppUpdateDialog({
     super.key,
     required this.update,
     this.httpClient,
     this.isGlobalSuperAdminOverride,
+    this.initialError,
+    this.isWebOverride,
+    this.platformOverride,
+    this.installedVersionOverride,
+    this.cacheDirOverride,
+    this.apkInstallerOverride,
+    this.windowsProcessStarterOverride,
+    this.windowsExitOverride,
   });
 
   static Future<void> show(
@@ -169,6 +186,7 @@ class AppUpdateDialog extends StatefulWidget {
     AppUpdateInfo update, {
     http.Client? httpClient,
     bool? isGlobalSuperAdminOverride,
+    String? initialError,
   }) {
     return showDialog<void>(
       context: context,
@@ -177,6 +195,7 @@ class AppUpdateDialog extends StatefulWidget {
         update: update,
         httpClient: httpClient,
         isGlobalSuperAdminOverride: isGlobalSuperAdminOverride,
+        initialError: initialError,
       ),
     );
   }
@@ -185,11 +204,12 @@ class AppUpdateDialog extends StatefulWidget {
   State<AppUpdateDialog> createState() => _AppUpdateDialogState();
 }
 
-class _AppUpdateDialogState extends State<AppUpdateDialog> {
+class _AppUpdateDialogState extends State<AppUpdateDialog> with WidgetsBindingObserver {
   bool _isDownloading = false;
   bool _isVpsLoading = false;
   bool _isVpsRunning = false;
   bool _showHistory = false;
+  bool _awaitingPermissionResume = false;
   double? _progress;
   String _statusText = '';
   String? _errorText;
@@ -210,12 +230,22 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _currentUpdate = widget.update;
-    AppUpdateService.getInstalledVersion().then((v) {
-      if (mounted) {
-        setState(() => _installed = v);
-      }
-    });
+    _errorText = widget.initialError;
+    _installed = widget.installedVersionOverride ??
+        AppUpdateService.lastInstalledVersion ??
+        const AppVersionInfo(
+          versionName: AppUpdateService.fallbackVersionName,
+          versionCode: AppUpdateService.fallbackBuildNumber,
+        );
+    if (widget.installedVersionOverride == null) {
+      AppUpdateService.getInstalledVersion().then((v) {
+        if (mounted) {
+          setState(() => _installed = v);
+        }
+      });
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _isGlobalSuperAdmin) {
         _refreshVpsStatus();
@@ -225,8 +255,34 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _pollTimer?.cancel();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        _awaitingPermissionResume &&
+        _downloadedFilePath != null &&
+        !_isDownloading) {
+      _resumeApkInstallAfterPermission();
+    }
+  }
+
+  Future<void> _resumeApkInstallAfterPermission() async {
+    final allowed = await AppUpdateService.canInstallPackages();
+    if (!mounted || !allowed || _downloadedFilePath == null) return;
+    _awaitingPermissionResume = false;
+    setState(() {
+      _isDownloading = true;
+      _errorText = null;
+      _statusText = 'Launching Android installer...';
+    });
+    final res = await (widget.apkInstallerOverride?.call(_downloadedFilePath!) ??
+        AppUpdateService.installDownloadedApk(_downloadedFilePath!));
+    if (!mounted) return;
+    _handleInstallResult(res);
   }
 
   Future<void> _checkForUpdatesNow() async {
@@ -237,17 +293,33 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
     final latest = await AppUpdateService.checkForUpdate(
       force: true,
       client: widget.httpClient,
+      isWebOverride: widget.isWebOverride,
+      platformOverride: widget.platformOverride,
     );
+    final refreshedInstalled = widget.installedVersionOverride ?? await AppUpdateService.getInstalledVersion();
     if (!mounted) return;
+    _installed = refreshedInstalled;
     if (latest != null) {
       _currentUpdate = latest;
+    } else if (AppUpdateService.lastServerVersion != null) {
+      _currentUpdate = AppUpdateService.lastServerVersion!;
     }
     if (_isGlobalSuperAdmin) {
       await _refreshVpsStatus();
+      if (mounted && AppUpdateService.lastCheckError != null && _errorText == null) {
+        setState(() => _errorText = AppUpdateService.lastCheckError);
+      }
     } else if (mounted) {
       setState(() {
         _isVpsLoading = false;
-        _statusText = latest == null ? 'Application is up to date.' : 'Update available: v${latest.latestVersion}';
+        _errorText = AppUpdateService.lastCheckError;
+        if (_errorText == null) {
+          _statusText = latest == null
+              ? 'You are using the latest version.'
+              : 'Update available: v${latest.latestVersion} (Build ${latest.buildNumber})';
+        } else {
+          _statusText = '';
+        }
       });
     }
   }
@@ -461,6 +533,42 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
     }
   }
 
+  Future<void> _startWindowsUpdate() async {
+    final canProceed = await _guardUnsavedWorkBeforeClientUpdate();
+    if (!canProceed || !mounted) return;
+    setState(() {
+      _isDownloading = true;
+      _progress = null;
+      _errorText = null;
+      _statusText = 'Downloading Windows update...';
+    });
+    final res = await AppUpdateService.downloadAndInstallWindowsUpdate(
+      _currentUpdate,
+      onProgress: (progress, status) {
+        if (!mounted) return;
+        setState(() {
+          _progress = progress;
+          _statusText = status;
+        });
+      },
+      client: widget.httpClient,
+      cacheDirOverride: widget.cacheDirOverride,
+      processStarterOverride: widget.windowsProcessStarterOverride,
+      onBeforeExit: widget.windowsExitOverride,
+    );
+    if (!mounted) return;
+    setState(() {
+      _isDownloading = false;
+      if (res.status == 'LAUNCHED') {
+        _errorText = null;
+        _statusText = 'Windows update launched. Application is restarting...';
+      } else {
+        _errorText = res.message ?? 'Windows update failed.';
+        _statusText = '';
+      }
+    });
+  }
+
   Future<void> _startInAppUpdate() async {
     final canProceed = await _guardUnsavedWorkBeforeClientUpdate();
     if (!canProceed || !mounted) return;
@@ -468,9 +576,10 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
       setState(() {
         _isDownloading = true;
         _errorText = null;
-        _statusText = 'Opening Android installer...';
+        _statusText = 'Launching Android installer...';
       });
-      final retryRes = await AppUpdateService.installDownloadedApk(_downloadedFilePath!);
+      final retryRes = await (widget.apkInstallerOverride?.call(_downloadedFilePath!) ??
+          AppUpdateService.installDownloadedApk(_downloadedFilePath!));
       if (!mounted) return;
       _handleInstallResult(retryRes);
       return;
@@ -493,6 +602,8 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
         });
       },
       client: widget.httpClient,
+      cacheDirOverride: widget.cacheDirOverride,
+      installerOverride: widget.apkInstallerOverride,
     );
     if (!mounted) return;
     _handleInstallResult(res);
@@ -502,28 +613,21 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
     setState(() {
       _isDownloading = false;
       if (res.status == 'LAUNCHED') {
+        _awaitingPermissionResume = false;
         _errorText = null;
-        _statusText = 'Installer launched. Confirm Install to finish updating.';
+        _statusText = 'Installer launched. Follow Android prompt to complete update.';
       } else if (res.status == 'PERMISSION_REQUIRED') {
         _downloadedFilePath = res.filePath;
+        _awaitingPermissionResume = true;
         _errorText = res.message;
         _statusText = '';
       } else {
+        _awaitingPermissionResume = false;
+        _downloadedFilePath = null;
         _errorText = res.message ?? 'Could not complete in-app update.';
         _statusText = '';
       }
     });
-  }
-
-  Future<void> _openReleasesFallback() async {
-    final fallbackUrl = _currentUpdate.repoReleasesUrl.isNotEmpty
-        ? _currentUpdate.repoReleasesUrl
-        : _currentUpdate.preferredDownloadUrl;
-    if (fallbackUrl.isEmpty) return;
-    final uri = Uri.tryParse(fallbackUrl);
-    if (uri != null) {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    }
   }
 
   Widget _buildMetaRow(String label, String value, {Color? valueColor}) {
@@ -556,8 +660,10 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
-    final isWeb = kIsWeb;
+    final isWeb = widget.isWebOverride ?? kIsWeb;
+    final platform = widget.platformOverride ?? defaultTargetPlatform;
+    final isAndroid = !isWeb && platform == TargetPlatform.android;
+    final isWindows = !isWeb && platform == TargetPlatform.windows;
     final isSuperAdmin = _isGlobalSuperAdmin;
     final update = _currentUpdate;
     final vps = _vpsStatus;
@@ -566,17 +672,28 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
     final androidVer = vps?.androidVersion ?? update.androidVersion ?? update.latestVersion;
     final busy = _isDownloading || _isVpsRunning;
     final bool hasNewerClientVersion = _installed != null &&
-        AppUpdateService.isNewerVersion(
-          latestVersion: update.latestVersion,
-          currentVersion: _installed!.versionName,
-          latestBuild: update.buildNumber,
-          currentBuild: _installed!.versionCode,
+        AppUpdateService.hasClientUpdate(
+          update,
+          _installed!,
+          isWebOverride: isWeb,
+          platformOverride: platform,
         );
+    final bool hasVpsUpdate = isSuperAdmin && (vps?.updateAvailable == true);
+    final bool hasActionableUpdate = hasNewerClientVersion || hasVpsUpdate;
+    final bool isUpToDate = _installed != null && !hasActionableUpdate && _errorText == null;
+    final String downloadSizeLabel = isAndroid
+        ? AppUpdateService.formatBytes(update.apkSizeBytes)
+        : (isWindows ? AppUpdateService.formatBytes(update.windowsSizeBytes) : '');
+
     final String clientStatusLabel = AppUpdateService.hasUnsavedWork
         ? 'Paused (unsaved work open)'
-        : (hasNewerClientVersion
-            ? 'Update available (v${update.latestVersion}+${update.buildNumber})'
-            : (_installed != null ? 'Up to date (v${_installed!.versionName}+${_installed!.versionCode})' : 'Checking...'));
+        : (_errorText != null
+            ? 'Check/Download failed'
+            : (hasNewerClientVersion
+                ? 'Update available (v${update.latestVersion}+${update.buildNumber})'
+                : (_installed != null
+                    ? 'You are using the latest version.'
+                    : 'Checking...')));
 
     return PopScope(
       canPop: !update.mandatory && !busy,
@@ -587,10 +704,14 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
             Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: Colors.teal.shade50,
+                color: isUpToDate ? Colors.green.shade50 : Colors.teal.shade50,
                 borderRadius: BorderRadius.circular(10),
               ),
-              child: Icon(Icons.system_update, color: Colors.teal.shade700, size: 26),
+              child: Icon(
+                isUpToDate ? Icons.verified_rounded : Icons.system_update,
+                color: isUpToDate ? Colors.green.shade700 : Colors.teal.shade700,
+                size: 26,
+              ),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -599,14 +720,22 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    isSuperAdmin && !isAndroid ? 'System & App Update Manager' : 'App Update Available',
+                    isSuperAdmin && !isAndroid
+                        ? 'System & App Update Manager'
+                        : (hasNewerClientVersion ? 'App Update Available' : 'App Is Up to Date'),
                     style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.bold),
                   ),
                   Text(
                     _installed == null
                         ? 'Latest: v${update.latestVersion} (Build ${update.buildNumber})'
-                        : 'v${_installed!.versionName}  ->  v${update.latestVersion}',
-                    style: TextStyle(fontSize: 12.5, color: Colors.teal.shade700, fontWeight: FontWeight.w600),
+                        : (hasNewerClientVersion
+                            ? 'v${_installed!.versionName}+${_installed!.versionCode}  ->  v${update.latestVersion}+${update.buildNumber}'
+                            : 'v${_installed!.versionName} (Build ${_installed!.versionCode})'),
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: isUpToDate ? Colors.green.shade700 : Colors.teal.shade700,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ],
               ),
@@ -620,6 +749,35 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (isUpToDate && !busy) ...[
+                  Container(
+                    key: const Key('app_up_to_date_banner'),
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: Colors.green.shade50,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.green.shade300),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.check_circle_outline, size: 18, color: Colors.green.shade800),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'You are using the latest version.',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.green.shade900,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.all(10),
@@ -633,15 +791,24 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                     children: [
                       _buildMetaRow(
                         'Installed App:',
-                        _installed != null ? 'v${_installed!.versionName}+${_installed!.versionCode}' : 'Checking...',
+                        _installed != null
+                            ? 'v${_installed!.versionName} (Build ${_installed!.versionCode})'
+                            : 'Checking...',
                       ),
-                      _buildMetaRow('Latest Version:', 'v${update.latestVersion} (${update.tag})'),
+                      _buildMetaRow(
+                        'Latest Version:',
+                        'v${update.latestVersion} (Build ${update.buildNumber})',
+                      ),
+                      if (downloadSizeLabel.isNotEmpty)
+                        _buildMetaRow('Download Size:', downloadSizeLabel),
                       _buildMetaRow(
                         'Update Status:',
                         clientStatusLabel,
-                        valueColor: hasNewerClientVersion
-                            ? Colors.indigo.shade700
-                            : (AppUpdateService.hasUnsavedWork ? Colors.orange.shade800 : Colors.teal.shade800),
+                        valueColor: _errorText != null
+                            ? Colors.red.shade700
+                            : (hasNewerClientVersion
+                                ? Colors.indigo.shade700
+                                : (AppUpdateService.hasUnsavedWork ? Colors.orange.shade800 : Colors.teal.shade800)),
                       ),
                       _buildMetaRow('Backend Version:', 'v$backendVer'),
                       _buildMetaRow('Flutter Web:', 'v$webVer'),
@@ -710,7 +877,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                     ),
                   ),
                   const SizedBox(height: 10),
-                ] else if (!isSuperAdmin) ...[
+                ] else if (hasNewerClientVersion && !isSuperAdmin) ...[
                   const Padding(
                     padding: EdgeInsets.only(bottom: 10),
                     child: Text(
@@ -732,7 +899,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                     _statusText.isNotEmpty ? _statusText : 'Processing update...',
                     style: TextStyle(fontSize: 12, color: Colors.teal.shade800, fontWeight: FontWeight.w500),
                   ),
-                ] else if (_statusText.isNotEmpty) ...[
+                ] else if (_statusText.isNotEmpty && !isUpToDate) ...[
                   Row(
                     children: [
                       Icon(Icons.info_outline, size: 18, color: Colors.teal.shade700),
@@ -806,11 +973,11 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
           if (!update.mandatory && !busy)
             TextButton(
               onPressed: () => Navigator.pop(context),
-              child: const Text('Later'),
+              child: Text(hasActionableUpdate ? 'Later' : 'Close'),
             ),
           TextButton(
             onPressed: busy ? null : _checkForUpdatesNow,
-            child: const Text('Check for Updates'),
+            child: Text(_errorText != null && !hasNewerClientVersion ? 'Retry' : 'Check for Updates'),
           ),
           if (isSuperAdmin)
             TextButton(
@@ -825,7 +992,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
               icon: const Icon(Icons.restore, size: 16),
               label: const Text('Roll Back to Previous Version'),
             ),
-          if (!isAndroid && !isWeb && update.preferredDownloadUrl.isNotEmpty)
+          if (isWindows && hasNewerClientVersion && update.windowsUrl.isNotEmpty)
             ElevatedButton.icon(
               key: const Key('windows_client_update_now_btn'),
               style: ElevatedButton.styleFrom(
@@ -833,21 +1000,17 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                 foregroundColor: Colors.white,
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
               ),
-              onPressed: busy
-                  ? null
-                  : () async {
-                      final ok = await _guardUnsavedWorkBeforeClientUpdate();
-                      if (ok) await _openReleasesFallback();
-                    },
-              icon: const Icon(Icons.download, size: 18),
-              label: Text(isSuperAdmin ? 'Download Client Update' : 'Update Now'),
-            )
-          else if (!isAndroid && !isWeb && !isSuperAdmin && update.repoReleasesUrl.isNotEmpty)
-            TextButton(
-              onPressed: busy ? null : _openReleasesFallback,
-              child: const Text('Open Release Page'),
+              onPressed: busy ? null : _startWindowsUpdate,
+              icon: Icon(_errorText != null ? Icons.refresh : Icons.download, size: 18),
+              label: Text(
+                _isDownloading
+                    ? 'Updating...'
+                    : (_errorText != null
+                        ? 'Retry Update'
+                        : (isSuperAdmin ? 'Download Client Update' : 'Update Now')),
+              ),
             ),
-          if (isWeb && (hasNewerClientVersion || !isSuperAdmin))
+          if (isWeb && hasNewerClientVersion)
             ElevatedButton.icon(
               key: const Key('web_client_update_now_btn'),
               style: ElevatedButton.styleFrom(
@@ -857,10 +1020,11 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
               ),
               onPressed: busy ? null : _startWebReloadUpdate,
               icon: const Icon(Icons.refresh, size: 18),
-              label: Text(hasNewerClientVersion ? 'Update Now (Reload)' : 'Reload Latest Web App'),
+              label: const Text('Update Now'),
             ),
-          if (isAndroid)
+          if (isAndroid && hasNewerClientVersion)
             ElevatedButton.icon(
+              key: const Key('android_update_now_btn'),
               style: ElevatedButton.styleFrom(
                 backgroundColor: Colors.teal.shade700,
                 foregroundColor: Colors.white,
@@ -873,16 +1037,18 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                       height: 16,
                       child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                     )
-                  : Icon(_downloadedFilePath != null ? Icons.install_mobile : Icons.download),
+                  : Icon(_downloadedFilePath != null
+                      ? Icons.install_mobile
+                      : (_errorText != null ? Icons.refresh : Icons.download)),
               label: Text(
                 _isDownloading
                     ? 'Downloading...'
                     : _downloadedFilePath != null
                         ? 'Install APK'
-                        : 'Update Now',
+                        : (_errorText != null ? 'Retry Update' : 'Update Now'),
               ),
             )
-          else if (isSuperAdmin)
+          else if (!isAndroid && isSuperAdmin && hasVpsUpdate)
             ElevatedButton.icon(
               key: const Key('vps_update_now_btn'),
               style: ElevatedButton.styleFrom(

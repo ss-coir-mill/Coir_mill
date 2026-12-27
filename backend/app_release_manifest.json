@@ -1,8 +1,8 @@
 {
-  "latest_version": "1.0.15",
-  "build_number": 16,
-  "tag": "v1.0.15",
-  "release_notes": "Added Employee Type classification & filters, Employees/Attendance search & category filtering, Party Management integration across Job Work/Payroll/Daily Ledger, performance optimizations, and safer Update Now flow.",
+  "latest_version": "1.0.16",
+  "build_number": 17,
+  "tag": "v1.0.16",
+  "release_notes": "Improved Check for Updates visibility and automatic installation flow across Android, Windows, and Web, plus calculation, dual-unit conversion, and Asset Management enhancements.",
   "update_source": "hostinger_local",
   "local_apk_path": "/opt/ssms/releases/apk/SSMS_Account_Manager.apk",
   "apk_url": "",

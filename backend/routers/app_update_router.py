@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -202,6 +203,83 @@ def _resolve_local_apk_path(meta: dict[str, Any]) -> Optional[Path]:
     return None
 
 
+def _resolve_local_windows_path(meta: dict[str, Any]) -> Optional[Path]:
+    env_win = (os.getenv("SSMS_LOCAL_WINDOWS_PATH") or "").strip()
+    releases_root = Path(_get_local_releases_dir())
+    win_dir = releases_root / "windows"
+    candidates: list[Optional[Path]] = [
+        Path(env_win) if env_win else None,
+        Path(str(meta.get("local_windows_path")).strip()) if meta.get("local_windows_path") else None,
+        win_dir / "SSMS_Account_Manager_Windows_Setup.exe",
+        win_dir / "SSMS_Account_Manager.msix",
+        win_dir / "SSMS_Account_Manager_Windows.zip",
+    ]
+    if win_dir.is_dir():
+        try:
+            for entry in sorted(win_dir.iterdir(), reverse=True):
+                if entry.is_file() and entry.suffix.lower() in (".exe", ".msix", ".zip"):
+                    candidates.append(entry)
+        except Exception:
+            pass
+    for cand in candidates:
+        if cand and cand.is_file() and cand.stat().st_size > 0:
+            return cand
+    return None
+
+
+_DIGEST_CACHE: dict[tuple[str, int, int], str] = {}
+
+
+def _get_file_size_and_sha256(path: Path) -> tuple[int, str]:
+    st = path.stat()
+    key = (str(path.resolve()), int(st.st_mtime_ns), int(st.st_size))
+    cached = _DIGEST_CACHE.get(key)
+    if cached is not None:
+        return int(st.st_size), cached
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    digest = h.hexdigest()
+    if len(_DIGEST_CACHE) > 32:
+        _DIGEST_CACHE.clear()
+    _DIGEST_CACHE[key] = digest
+    return int(st.st_size), digest
+
+
+def _has_pending_vps_update(
+    staged_releases: list[str],
+    vps_state: dict[str, Any],
+    latest_ver: str,
+    backend_ver: str,
+) -> bool:
+    if latest_ver != backend_ver:
+        return True
+    if not staged_releases:
+        return False
+    state_label = str(vps_state.get("state") or vps_state.get("status") or "idle").strip().lower()
+    if state_label != "succeeded":
+        return True
+    newest_name = staged_releases[0]
+    last_target = str(vps_state.get("target_ref") or "").strip()
+    last_msg = str(vps_state.get("message") or "")
+    if last_target == newest_name or f"'{newest_name}'" in last_msg:
+        return False
+    updated_raw = str(vps_state.get("updated_at") or "").strip()
+    if updated_raw:
+        try:
+            dep_ts = datetime.fromisoformat(updated_raw.replace("Z", "+00:00")).timestamp()
+            newest_path = Path(_get_local_releases_dir()) / "staged" / newest_name
+            if newest_path.exists() and newest_path.stat().st_mtime <= dep_ts + 10.0:
+                return False
+        except Exception:
+            pass
+    return True
+
+
 def _resolve_release_metadata(db: Session) -> dict[str, Any]:
     meta = dict(_read_bundled_manifest())
     staged_meta = _read_active_staged_manifest()
@@ -245,32 +323,60 @@ def _external_base_url(request: Request) -> str:
 
 @router.get("/version")
 def get_latest_app_version(request: Request, db: Session = Depends(database.get_db)):
-    """Returns latest Hostinger-hosted release metadata for Android, Web, and Backend status checks."""
+    """Returns latest Hostinger-hosted release metadata for Android, Windows, Web, and Backend status checks."""
     manifest = _read_bundled_manifest()
     meta = _resolve_release_metadata(db)
     direct_url = (meta.get("apk_url") or "").strip()
     local_apk = _resolve_local_apk_path(meta)
     has_apk = bool(local_apk or direct_url)
-    proxy_url = f"{_external_base_url(request)}/app/download-apk" if has_apk else ""
+    base_ext = _external_base_url(request)
+    proxy_url = f"{base_ext}/app/download-apk" if has_apk else ""
+
+    apk_size_bytes: Optional[int] = int(meta["apk_size_bytes"]) if meta.get("apk_size_bytes") else None
+    apk_sha256: str = str(meta.get("apk_sha256") or "").strip().lower()
+    if local_apk:
+        apk_size_bytes, apk_sha256 = _get_file_size_and_sha256(local_apk)
+
+    local_win = _resolve_local_windows_path(meta)
+    direct_win_url = (meta.get("windows_url") or "").strip()
+    has_win = bool(local_win or direct_win_url)
+    win_url = f"{base_ext}/app/download-windows" if has_win else ""
+    win_size_bytes: Optional[int] = int(meta["windows_size_bytes"]) if meta.get("windows_size_bytes") else None
+    win_sha256: str = str(meta.get("windows_sha256") or "").strip().lower()
+    if local_win:
+        win_size_bytes, win_sha256 = _get_file_size_and_sha256(local_win)
+
     script_path = _get_vps_updater_script_path()
     vps_state = _read_vps_state_snapshot(db)
     staged = _list_staged_releases()
+    latest_ver = str(meta.get("latest_version") or "1.0.8").lstrip("vV")
+    latest_build = int(meta.get("build_number") or 1)
+    min_supported_build = int(meta.get("min_supported_build") or 1)
 
     return {
-        "latest_version": str(meta.get("latest_version") or "1.0.8").lstrip("vV"),
-        "build_number": int(meta.get("build_number") or 1),
-        "tag": str(meta.get("tag") or "v1.0.8"),
+        "latest_version": latest_ver,
+        "build_number": latest_build,
+        "min_supported_build": min_supported_build,
+        "tag": str(meta.get("tag") or f"v{latest_ver}"),
         "release_notes": str(meta.get("release_notes") or ""),
         "mandatory": bool(meta.get("mandatory", False)),
         "apk_url": proxy_url or direct_url,
         "direct_apk_url": direct_url,
+        "apk_size_bytes": apk_size_bytes,
+        "apk_sha256": apk_sha256,
+        "windows_url": win_url or direct_win_url,
+        "windows_version": str(meta.get("windows_version") or (latest_ver if has_win else "")).lstrip("vV"),
+        "windows_build_number": int(meta.get("windows_build_number") or (latest_build if has_win else 0)),
+        "windows_size_bytes": win_size_bytes,
+        "windows_sha256": win_sha256,
+        "local_windows_available": local_win is not None,
         "repo_releases_url": str(meta.get("repo_releases_url") or DEFAULT_RELEASES_URL),
         "update_source": "hostinger_local",
         "local_apk_available": local_apk is not None,
         "staged_releases": staged,
         "backend_version": str(manifest.get("latest_version") or "1.0.8").lstrip("vV"),
         "web_version": _read_deployed_web_version() or str(manifest.get("latest_version") or "1.0.8").lstrip("vV"),
-        "android_version": str(meta.get("latest_version") or "1.0.8").lstrip("vV"),
+        "android_version": latest_ver,
         "vps_updater_configured": bool(script_path and Path(script_path).exists()),
         "last_updated_at": vps_state.get("updated_at"),
         "affected_components": ["FastAPI Backend", "Flutter Web (Hostinger)", "Android APK (Hostinger)"],
@@ -334,10 +440,16 @@ def download_latest_apk(db: Session = Depends(database.get_db)):
 
     local_apk = _resolve_local_apk_path(meta)
     if local_apk:
+        size_bytes, sha_hex = _get_file_size_and_sha256(local_apk)
         return FileResponse(
             path=str(local_apk),
             media_type="application/vnd.android.package-archive",
             filename=filename,
+            headers={
+                "X-Checksum-SHA256": sha_hex,
+                "Content-Length": str(size_bytes),
+                "Cache-Control": "no-store",
+            },
         )
 
     direct_url = (meta.get("apk_url") or "").strip()
@@ -389,6 +501,56 @@ def download_latest_apk(db: Session = Depends(database.get_db)):
         media_type="application/vnd.android.package-archive",
         headers=resp_headers,
     )
+
+
+@router.get("/download-windows")
+def download_latest_windows_package(db: Session = Depends(database.get_db)):
+    """Serves a Hostinger-staged Windows desktop package directly when available."""
+    meta = _resolve_release_metadata(db)
+    local_win = _resolve_local_windows_path(meta)
+    if local_win:
+        size_bytes, sha_hex = _get_file_size_and_sha256(local_win)
+        ext = local_win.suffix.lower()
+        media_type = "application/zip" if ext == ".zip" else "application/octet-stream"
+        return FileResponse(
+            path=str(local_win),
+            media_type=media_type,
+            filename=local_win.name,
+            headers={
+                "X-Checksum-SHA256": sha_hex,
+                "Content-Length": str(size_bytes),
+                "Cache-Control": "no-store",
+            },
+        )
+    direct_win_url = (meta.get("windows_url") or "").strip()
+    if not direct_win_url:
+        raise HTTPException(
+            status_code=404,
+            detail="No Windows update package is staged on Hostinger VPS.",
+        )
+    req = urllib.request.Request(direct_win_url, headers={"User-Agent": "SSMS-Account-Manager-Updater/1.0"})
+    try:
+        upstream = urllib.request.urlopen(req, timeout=30)
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Failed to fetch Windows update: {exc}")
+    resp_headers = {"Content-Disposition": f'attachment; filename="SSMS_Account_Manager_Windows_Setup.exe"'}
+    if upstream.headers.get("Content-Length"):
+        resp_headers["Content-Length"] = upstream.headers["Content-Length"]
+
+    def _iter_win():
+        try:
+            while True:
+                chunk = upstream.read(65536)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            try:
+                upstream.close()
+            except Exception:
+                pass
+
+    return StreamingResponse(_iter_win(), media_type="application/octet-stream", headers=resp_headers)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -703,6 +865,9 @@ def get_vps_update_status(
     latest_ver = str(meta.get("latest_version") or "1.0.8").lstrip("vV")
     backend_ver = str(manifest.get("latest_version") or latest_ver).lstrip("vV")
     web_ver = _read_deployed_web_version() or backend_ver
+    apk_size_bytes, apk_sha256 = _get_file_size_and_sha256(local_apk) if local_apk else (None, "")
+    local_win = _resolve_local_windows_path(meta)
+    pending_update = _has_pending_vps_update(staged_releases, vps_state, latest_ver, backend_ver)
 
     return {
         "authorized": True,
@@ -717,8 +882,11 @@ def get_vps_update_status(
         "release_notes": str(meta.get("release_notes") or ""),
         "current_commit": local_commit,
         "local_apk_available": local_apk is not None,
+        "apk_size_bytes": apk_size_bytes,
+        "apk_sha256": apk_sha256,
+        "local_windows_available": local_win is not None,
         "staged_releases": staged_releases,
-        "update_available": bool(staged_releases) or (latest_ver != backend_ver),
+        "update_available": pending_update,
         "affected_components": ["FastAPI Backend", "Flutter Web (am.veininfotech.com)", "Dependencies"],
         "vps_updater_configured": script_ready,
         "is_deploying": _DEPLOY_LOCK.locked() or bool(vps_state.get("in_progress")),

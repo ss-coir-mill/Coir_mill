@@ -132,10 +132,31 @@ def test_download_apk_serves_hostinger_local_file_and_blocks_html(update_env, tm
 
     # 1. Serves directly from Hostinger local storage with zero external network calls
     monkeypatch.setenv("SSMS_LOCAL_APK_PATH", str(local_apk))
+    ver_data = client.get("/app/version").json()
+    assert ver_data["local_apk_available"] is True
+    assert ver_data["apk_size_bytes"] == len(fake_apk)
+    assert len(ver_data["apk_sha256"]) == 64
+
     local_dl = client.get("/app/download-apk")
     assert local_dl.status_code == 200
     assert local_dl.content == fake_apk
     assert "application/vnd.android.package-archive" in local_dl.headers["content-type"]
+    assert local_dl.headers.get("x-checksum-sha256") == ver_data["apk_sha256"]
+
+    # 1b. Windows package endpoint serves staged package or 404 when absent
+    assert client.get("/app/download-windows").status_code == 404
+    fake_win = b"MZ\x90\x00FAKE_WIN_INSTALLER"
+    local_win = tmp_path / "SSMS_Account_Manager_Windows_Setup.exe"
+    local_win.write_bytes(fake_win)
+    monkeypatch.setenv("SSMS_LOCAL_WINDOWS_PATH", str(local_win))
+    ver_win = client.get("/app/version").json()
+    assert ver_win["local_windows_available"] is True
+    assert ver_win["windows_size_bytes"] == len(fake_win)
+    assert len(ver_win["windows_sha256"]) == 64
+    win_dl = client.get("/app/download-windows")
+    assert win_dl.status_code == 200
+    assert win_dl.content == fake_win
+    assert win_dl.headers.get("x-checksum-sha256") == ver_win["windows_sha256"]
 
     # 2. If no local APK file exists, streams direct URL and blocks HTML responses
     monkeypatch.setenv("SSMS_LOCAL_APK_PATH", str(tmp_path / "missing.apk"))
