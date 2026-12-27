@@ -2239,19 +2239,19 @@ class _WagesTabState extends State<WagesTab> {
   }
 
   Widget _infoBadge(String label, String value, MaterialColor color) {
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        decoration: BoxDecoration(
-          color: color.shade50,
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Column(
-          children: [
-            Text(value, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: color.shade800)),
-            Text(label, style: TextStyle(fontSize: 10, color: color.shade600)),
-          ],
-        ),
+    return Container(
+      constraints: const BoxConstraints(minWidth: 74),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: color.shade50,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(value, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: color.shade800)),
+          Text(label, style: TextStyle(fontSize: 10, color: color.shade600)),
+        ],
       ),
     );
   }
