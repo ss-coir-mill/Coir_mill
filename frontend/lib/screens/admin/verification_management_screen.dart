@@ -5,6 +5,7 @@ import '../../services/api_service.dart';
 import '../../services/governance_service.dart';
 import '../../widgets/custom_scaffold.dart';
 import '../../widgets/request_edit_delete_dialog.dart';
+import '../../widgets/styled_tab_bar.dart';
 
 enum VerificationScreenMode {
   adminConfig,       // Verification Management (Configuration + Grants History)
@@ -627,13 +628,9 @@ class _VerificationManagementScreenState
       title: screenTitle,
       body: Column(
         children: [
-          TabBar(
+          AppStyledTabBar(
             controller: _tabController,
-            isScrollable: true,
-            labelColor: Theme.of(context).primaryColor,
-            unselectedLabelColor: Colors.grey.shade700,
-            indicatorColor: Theme.of(context).primaryColor,
-            indicatorWeight: 3,
+            isSecondary: true,
             tabs: tabs,
           ),
           if (_isLoading) const LinearProgressIndicator(),

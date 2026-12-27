@@ -1373,6 +1373,23 @@ def delete_maintenance_record(
                 AssetMaintenancePayment.maintenance_id == maintenance_id
             ).delete(synchronize_session=False)
 
+        from services.audit_recycle_service import archive_to_recycle_bin
+        particulars_snap = db.query(AssetMaintenanceParticular).filter(
+            AssetMaintenanceParticular.maintenance_id == maintenance_id
+        ).all()
+        archive_to_recycle_bin(
+            db,
+            entity_type="asset_maintenance_records",
+            entity_id=maintenance_id,
+            parent_record=record,
+            children={"particulars": particulars_snap},
+            actor=current_user,
+            company_id=company_id,
+            organisation_id=getattr(current_user, "organization_id", None),
+            action="ASSET_MAINTENANCE_DELETED",
+            summary=f"Deleted Asset Maintenance {maint_code} (Rs.{float(getattr(record, 'total_cost', 0) or 0):.2f})",
+        )
+
         # 3. Remove itemized particulars and the maintenance record itself
         db.query(AssetMaintenanceParticular).filter(
             AssetMaintenanceParticular.maintenance_id == maintenance_id

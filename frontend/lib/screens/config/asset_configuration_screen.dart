@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../../services/asset_config_service.dart';
 import '../../services/format_service.dart';
+import '../../widgets/styled_tab_bar.dart';
 import 'asset_category_create_screen.dart';
 
 /// Unified Asset Configuration Screen
@@ -589,11 +590,9 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                 length: 4,
                 child: Column(
                   children: [
-                    const TabBar(
-                      isScrollable: true,
-                      labelColor: Colors.teal,
-                      unselectedLabelColor: Colors.black54,
-                      indicatorColor: Colors.teal,
+                    const AppStyledTabBar(
+                      isSecondary: true,
+                      accentColor: Colors.teal,
                       tabs: [
                         Tab(text: 'Asset Fields'),
                         Tab(text: 'Document Rules'),
@@ -1178,8 +1177,7 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Asset Configuration'),
-          bottom: const TabBar(
-            isScrollable: true,
+          bottom: const AppStyledTabBar(
             tabs: [
               Tab(icon: Icon(Icons.category_outlined), text: 'Asset Category Configuration'),
               Tab(icon: Icon(Icons.tune), text: 'Field Lookup'),

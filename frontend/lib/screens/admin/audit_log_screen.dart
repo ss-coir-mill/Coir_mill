@@ -6,6 +6,19 @@ import '../../providers/company_provider.dart';
 import '../../services/api_service.dart';
 import '../../services/format_service.dart';
 import '../../widgets/custom_scaffold.dart';
+import '../../widgets/styled_tab_bar.dart';
+
+class _FilterChoice {
+  final String code;
+  final String label;
+  final String? subtitle;
+
+  const _FilterChoice({
+    required this.code,
+    required this.label,
+    this.subtitle,
+  });
+}
 
 class AuditLogScreen extends StatefulWidget {
   final int initialTabIndex;
@@ -43,14 +56,23 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
   final TextEditingController _logSearchCtrl = TextEditingController();
   final TextEditingController _logRecordIdCtrl = TextEditingController();
 
-  List<String> _actionOptions = ['ALL', 'CREATE', 'UPDATE', 'DELETE', 'RESTORE', 'COMPENSATING_REVERSAL', 'VERIFY'];
+  List<_FilterChoice> _actionOptions = const [
+    _FilterChoice(code: 'ALL', label: 'All Actions'),
+    _FilterChoice(code: 'CREATE', label: 'Created'),
+    _FilterChoice(code: 'UPDATE', label: 'Updated'),
+    _FilterChoice(code: 'DELETE', label: 'Deleted'),
+    _FilterChoice(code: 'COMPENSATING_REVERSAL', label: 'Compensating Reversal'),
+  ];
   List<String> _moduleOptions = ['ALL'];
-  List<String> _entityTypeOptions = ['ALL'];
+  List<_FilterChoice> _entityTypeOptions = const [
+    _FilterChoice(code: 'ALL', label: 'All Record Types'),
+  ];
   List<Map<String, dynamic>> _actorOptions = [];
   bool _isExportingCsv = false;
 
   // ── Safe Recycle Bin State ────────────────────────────────────────────────
   bool _isLoadingBin = true;
+  bool _isSyncingBin = false;
   String? _binError;
   List<Map<String, dynamic>> _binItems = [];
   int _binTotal = 0;
@@ -87,6 +109,71 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
     super.dispose();
   }
 
+  String _humanizeCode(String raw) {
+    final clean = raw.trim();
+    if (clean.isEmpty) return '';
+    return clean
+        .replaceAll('_', ' ')
+        .split(RegExp(r'\s+'))
+        .map((w) => w.isEmpty ? '' : '${w[0].toUpperCase()}${w.substring(1).toLowerCase()}')
+        .join(' ');
+  }
+
+  List<_FilterChoice> _parseChoiceList(
+    dynamic rawList, {
+    required String allLabel,
+    String subtitleKey = 'module',
+  }) {
+    final seen = <String>{'ALL'};
+    final result = <_FilterChoice>[
+      _FilterChoice(code: 'ALL', label: allLabel),
+    ];
+    if (rawList is! List) return result;
+    for (final entry in rawList) {
+      String code = '';
+      String label = '';
+      String? subtitle;
+      if (entry is Map) {
+        code = (entry['code'] ?? entry['value'] ?? '').toString().trim();
+        label = (entry['label'] ?? entry['name'] ?? '').toString().trim();
+        final sub = entry[subtitleKey]?.toString().trim();
+        if (sub != null && sub.isNotEmpty) subtitle = sub;
+      } else if (entry != null) {
+        code = entry.toString().trim();
+      }
+      if (code.isEmpty || seen.contains(code)) continue;
+      seen.add(code);
+      result.add(_FilterChoice(
+        code: code,
+        label: label.isNotEmpty ? label : _humanizeCode(code),
+        subtitle: subtitle,
+      ));
+    }
+    return result;
+  }
+
+  List<Map<String, dynamic>> _parseActorList(dynamic rawList) {
+    if (rawList is! List) return [];
+    final seenIds = <int>{};
+    final actors = <Map<String, dynamic>>[];
+    for (final item in rawList) {
+      if (item is! Map) continue;
+      final rawId = item['id'] ?? item['user_id'];
+      final int? uid = rawId is int ? rawId : int.tryParse(rawId?.toString() ?? '');
+      if (uid == null || seenIds.contains(uid)) continue;
+      seenIds.add(uid);
+      final name = (item['name'] ?? item['username'] ?? 'User #$uid').toString().trim();
+      final username = (item['username'] ?? '').toString().trim();
+      actors.add({
+        'id': uid,
+        'name': name.isNotEmpty ? name : 'User #$uid',
+        'username': username,
+      });
+    }
+    actors.sort((a, b) => a['name'].toString().toLowerCase().compareTo(b['name'].toString().toLowerCase()));
+    return actors;
+  }
+
   String _formatDateTime(dynamic raw) {
     if (raw == null) return '-';
     final s = raw.toString().trim();
@@ -97,6 +184,50 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
     } catch (_) {
       return s;
     }
+  }
+
+  String _formatFriendlyValue(String key, dynamic val) {
+    if (val == null) return '-';
+    if (val is List) {
+      if (val.isEmpty) return 'None';
+      final splitStrings = <String>[];
+      for (final item in val) {
+        if (item is Map && (item.containsKey('payment_account') || item.containsKey('amount'))) {
+          final acc = (item['payment_account'] ?? item['account_name'] ?? 'Account').toString();
+          final mode = item['payment_mode']?.toString();
+          final amt = double.tryParse(item['amount']?.toString() ?? '');
+          final amtTxt = amt != null ? 'Rs.${amt.toStringAsFixed(2)}' : (item['amount'] ?? '0').toString();
+          splitStrings.add(mode != null && mode.isNotEmpty ? '$acc ($mode): $amtTxt' : '$acc: $amtTxt');
+        }
+      }
+      if (splitStrings.isNotEmpty) return splitStrings.join(' | ');
+      return '${val.length} item(s)';
+    }
+    if (val is Map) {
+      final parts = <String>[];
+      val.forEach((k, v) {
+        if (v != null && v.toString().trim().isNotEmpty) {
+          parts.add('${_humanizeCode(k.toString())}: $v');
+        }
+      });
+      return parts.isEmpty ? '-' : parts.take(4).join(', ');
+    }
+    if (val is bool) return val ? 'Yes' : 'No';
+    final kLow = key.toLowerCase();
+    final numVal = val is num ? val.toDouble() : double.tryParse(val.toString());
+    if (numVal != null &&
+        (kLow.contains('amount') ||
+            kLow.contains('salary') ||
+            kLow.contains('total') ||
+            kLow.contains('cost') ||
+            kLow.contains('balance') ||
+            kLow.contains('deduction') ||
+            kLow.contains('paid') ||
+            kLow.contains('rate') ||
+            kLow.contains('price'))) {
+      return 'Rs.${NumberFormat('#,##0.##').format(numVal)}';
+    }
+    return val.toString();
   }
 
   Future<void> _loadAuditLogs({int? page}) async {
@@ -124,19 +255,25 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
 
       final rawItems = (resp['items'] as List?)?.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList() ?? [];
       final opts = resp['filter_options'] is Map ? Map<String, dynamic>.from(resp['filter_options'] as Map) : {};
-      final actions = ((opts['actions'] as List?) ?? []).map((e) => e.toString()).where((e) => e.isNotEmpty).toList();
-      final modules = ((opts['modules'] as List?) ?? []).map((e) => e.toString()).where((e) => e.isNotEmpty).toList();
-      final entTypes = ((opts['entity_types'] as List?) ?? []).map((e) => e.toString()).where((e) => e.isNotEmpty).toList();
-      final actors = ((opts['actors'] as List?) ?? []).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+      final actions = _parseChoiceList(opts['actions'], allLabel: 'All Actions');
+      final entTypes = _parseChoiceList(opts['entity_types'], allLabel: 'All Record Types');
+      final rawMods = ((opts['modules'] as List?) ?? []).map((e) => e.toString().trim()).where((e) => e.isNotEmpty && e != 'ALL').toSet().toList()..sort();
+      final actors = _parseActorList(opts['actors']);
 
       if (!mounted) return;
       setState(() {
         _logs = rawItems;
         _logsTotal = (resp['total'] as num?)?.toInt() ?? rawItems.length;
-        if (actions.isNotEmpty) _actionOptions = ['ALL', ...actions.where((a) => a != 'ALL')];
-        if (modules.isNotEmpty) _moduleOptions = ['ALL', ...modules.where((m) => m != 'ALL')];
-        if (entTypes.isNotEmpty) _entityTypeOptions = ['ALL', ...entTypes.where((t) => t != 'ALL')];
+        if (actions.length > 1) _actionOptions = actions;
+        if (rawMods.isNotEmpty) _moduleOptions = ['ALL', ...rawMods];
+        if (entTypes.length > 1) _entityTypeOptions = entTypes;
         if (actors.isNotEmpty) _actorOptions = actors;
+        if (!_actionOptions.any((c) => c.code == _selectedAction)) _selectedAction = 'ALL';
+        if (!_entityTypeOptions.any((c) => c.code == _selectedEntityType)) _selectedEntityType = 'ALL';
+        if (!_moduleOptions.contains(_selectedModule)) _selectedModule = 'ALL';
+        if (_selectedActorId != null && !_actorOptions.any((a) => a['id'] == _selectedActorId)) {
+          _selectedActorId = null;
+        }
         _isLoadingLogs = false;
       });
     } catch (e) {
@@ -179,6 +316,41 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
         _binError = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
         _isLoadingBin = false;
       });
+    }
+  }
+
+  Future<void> _scanHistoricalDeletions() async {
+    if (_isSyncingBin) return;
+    setState(() => _isSyncingBin = true);
+    try {
+      final cp = Provider.of<CompanyProvider>(context, listen: false);
+      final res = await _api.syncHistoricalRecycleBin(
+        companyId: cp.isSuperAdmin ? null : cp.currentCompanyId,
+      );
+      if (!mounted) return;
+      final soft = (res['soft_deleted_assets_indexed'] as num?)?.toInt() ?? 0;
+      final rest = (res['historical_restorable_indexed'] as num?)?.toInt() ?? 0;
+      final snap = (res['historical_snapshot_only_indexed'] as num?)?.toInt() ?? 0;
+      final totalNew = soft + rest + snap;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            totalNew > 0
+                ? 'Indexed $totalNew previously deleted record(s) into Safe Recycle Bin.'
+                : 'Recycle Bin is already up to date with all historical deletions.',
+          ),
+          backgroundColor: totalNew > 0 ? Colors.teal : Colors.blueGrey,
+        ),
+      );
+      await _loadRecycleBin(page: 0);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Scan failed: $e'), backgroundColor: Colors.red),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSyncingBin = false);
     }
   }
 
@@ -262,7 +434,7 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
       builder: (ctx) => AlertDialog(
         title: const Text('Create Compensating Reversal?'),
         content: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 440),
+          constraints: const BoxConstraints(maxWidth: 460),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -271,6 +443,21 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
                 'A compensating reversal entry will be created for "$label" while preserving original accounting & stock history.',
                 style: const TextStyle(fontSize: 13),
               ),
+              if (log['reversibility_reason'] != null && log['reversibility_reason'].toString().trim().isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.orange.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.orange.shade200),
+                  ),
+                  child: Text(
+                    log['reversibility_reason'].toString(),
+                    style: TextStyle(fontSize: 12, color: Colors.orange.shade900),
+                  ),
+                ),
+              ],
               const SizedBox(height: 12),
               TextField(
                 controller: reasonCtrl,
@@ -304,6 +491,7 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
           {
             'entity_type': entityType,
             'entity_id': rawEid,
+            if (log['id'] != null) 'audit_log_id': log['id'],
             'reason': reasonCtrl.text.trim().isEmpty ? 'Authorized reversal' : reasonCtrl.text.trim(),
           }
         ],
@@ -327,13 +515,67 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
     }
   }
 
+  List<MapEntry<String, String>> _extractKeyBusinessHighlights(
+    Map<String, dynamic>? beforeMap,
+    Map<String, dynamic>? afterMap,
+  ) {
+    final combined = <String, dynamic>{
+      ...?beforeMap,
+      ...?afterMap,
+    };
+    const priorityOrder = [
+      'amount',
+      'grand_total',
+      'total_amount',
+      'total_cost',
+      'net_salary',
+      'gross_salary',
+      'paid_amount',
+      'balance_amount',
+      'balance',
+      'advance_deduction',
+      'permission_deduction',
+      'quantity',
+      'adjustment_primary',
+      'adjustment_secondary',
+      'payment_account',
+      'payment_mode',
+      'payment_splits',
+      'party_name',
+      'employee_name',
+      'invoice_no',
+      'date',
+      'txn_date',
+      'payment_date',
+      'from_date',
+      'to_date',
+      'status',
+      'reason',
+      'remarks',
+    ];
+    final items = <MapEntry<String, String>>[];
+    for (final k in priorityOrder) {
+      final v = combined[k];
+      if (v == null || v.toString().trim().isEmpty) continue;
+      final formatted = _formatFriendlyValue(k, v);
+      if (formatted != '-' && formatted.isNotEmpty) {
+        items.add(MapEntry(_humanizeCode(k), formatted));
+      }
+    }
+    return items.take(8).toList();
+  }
+
   void _showActivityDetailDialog(Map<String, dynamic> log) {
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    final canReverse = cp.isSuperAdmin ||
+        cp.hasPermission('system.recycle_bin', 'reverse') ||
+        cp.hasPermission('system.recycle_bin', 'restore');
     final actorName = (log['actor_name'] ?? log['username'] ?? 'System').toString();
     final actorUsername = (log['username'] ?? '').toString();
-    final actionLabel = (log['action_label'] ?? log['action'] ?? 'Updated').toString();
+    final actionLabel = (log['action_label'] ?? _humanizeCode((log['action'] ?? 'Updated').toString())).toString();
     final actionCode = (log['action'] ?? '').toString();
     final module = (log['module'] ?? 'General').toString();
-    final entityName = (log['entity_name'] ?? log['entity_type'] ?? 'Record').toString();
+    final entityName = (log['entity_name'] ?? _humanizeCode((log['entity_type'] ?? 'Record').toString())).toString();
     final entityLabel = (log['entity_label'] ?? entityName).toString();
     final entityId = (log['entity_id'] ?? '').toString();
     final companyName = (log['company_name'] ?? '').toString();
@@ -341,6 +583,10 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
     final changes = (log['changes'] as List?)?.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList() ?? [];
     final beforeMap = log['before_data'] is Map ? Map<String, dynamic>.from(log['before_data'] as Map) : null;
     final afterMap = log['after_data'] is Map ? Map<String, dynamic>.from(log['after_data'] as Map) : null;
+    final isReversible = log['is_reversible'] == true;
+    final revReason = (log['reversibility_reason'] ?? '').toString().trim();
+    final recycleItemId = log['recycle_bin_item_id'];
+    final highlights = _extractKeyBusinessHighlights(beforeMap, afterMap);
 
     showDialog(
       context: context,
@@ -348,7 +594,7 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Row(
           children: [
-            _buildUserAvatar(log['actor_profile_pic']?.toString(), actorName, radius: 20),
+            _buildUserAvatar(log['actor_profile_pic']?.toString(), actorName, radius: 22),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
@@ -358,11 +604,12 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
                   Text(
                     '$actionLabel • $entityName',
                     style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
                   Text(
-                    'By $actorName${actorUsername.isNotEmpty && actorUsername != actorName ? ' (@$actorUsername)' : ''}',
-                    style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                    'Performed by $actorName${actorUsername.isNotEmpty && actorUsername != actorName ? ' (@$actorUsername)' : ''}',
+                    style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
                     overflow: TextOverflow.ellipsis,
                   ),
                 ],
@@ -370,123 +617,252 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
             ),
           ],
         ),
-        content: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: 600,
-            maxHeight: MediaQuery.sizeOf(ctx).height * 0.72,
-          ),
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: _actionColor(actionCode).withValues(alpha: 0.08),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: _actionColor(actionCode).withValues(alpha: 0.25)),
+        content: SizedBox(
+          width: 620,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.74),
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // 1. Plain-English Activity Summary
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: _actionColor(actionCode).withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: _actionColor(actionCode).withValues(alpha: 0.28)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          summary,
+                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Date & Time: ${_formatDateTime(log['created_at'])}',
+                          style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                        ),
+                      ],
+                    ),
                   ),
-                  child: Text(
-                    summary,
-                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+                  const SizedBox(height: 12),
+
+                  // 2. Record Identification Grid
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Theme.of(ctx).colorScheme.surfaceContainerHighest.withValues(alpha: 0.25),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.grey.shade300),
+                    ),
+                    child: Wrap(
+                      spacing: 18,
+                      runSpacing: 8,
+                      children: [
+                        _detailChipItem('Module', module, Icons.category_outlined),
+                        _detailChipItem('Record Type', entityName, Icons.description_outlined),
+                        _detailChipItem('Record Name', entityLabel, Icons.label_outline),
+                        if (entityId.isNotEmpty) _detailChipItem('Record ID', '#$entityId', Icons.tag),
+                        if (companyName.isNotEmpty) _detailChipItem('Company', companyName, Icons.business_outlined),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 14,
-                  runSpacing: 6,
-                  children: [
-                    Text('Module: $module', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500)),
-                    Text('Record: $entityLabel', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500)),
-                    if (entityId.isNotEmpty)
-                      Text('Record ID: #$entityId', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500)),
-                    if (companyName.isNotEmpty)
-                      Text('Company: $companyName', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500)),
-                    Text('When: ${_formatDateTime(log['created_at'])}', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500)),
+
+                  // 3. Key Amounts, Quantities & Business Highlights
+                  if (highlights.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    const Text('Business Details & Figures', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5)),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: highlights
+                          .map((kv) => Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                decoration: BoxDecoration(
+                                  color: Colors.teal.shade50,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: Colors.teal.shade200),
+                                ),
+                                child: Text(
+                                  '${kv.key}: ${kv.value}',
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.teal.shade900),
+                                ),
+                              ))
+                          .toList(),
+                    ),
                   ],
-                ),
-                const SizedBox(height: 14),
-                if (changes.isNotEmpty) ...[
-                  const Text('What Changed:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5)),
-                  const SizedBox(height: 8),
-                  ...changes.map((c) {
-                    final field = (c['field'] ?? c['field_key'] ?? '').toString();
-                    final beforeVal = c['before']?.toString();
-                    final afterVal = c['after']?.toString();
-                    return Container(
-                      margin: const EdgeInsets.only(bottom: 8),
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: Colors.grey.shade50,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: Colors.grey.shade200),
+
+                  const SizedBox(height: 14),
+                  // 4. Organized Before / After Comparisons
+                  if (changes.isNotEmpty) ...[
+                    const Text('Previous vs Updated Values', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5)),
+                    const SizedBox(height: 8),
+                    ...changes.map((c) {
+                      final field = (c['field'] ?? _humanizeCode((c['field_key'] ?? '').toString())).toString();
+                      final beforeVal = c['before']?.toString();
+                      final afterVal = c['after']?.toString();
+                      return Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.grey.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.grey.shade200),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(field, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5)),
+                            const SizedBox(height: 6),
+                            LayoutBuilder(
+                              builder: (_, cons) {
+                                final narrow = cons.maxWidth < 380;
+                                final prevBox = (beforeVal != null && beforeVal.isNotEmpty)
+                                    ? Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                                        decoration: BoxDecoration(
+                                          color: Colors.red.shade50,
+                                          borderRadius: BorderRadius.circular(6),
+                                        ),
+                                        child: Text(
+                                          'Previous: $beforeVal',
+                                          style: TextStyle(fontSize: 12, color: Colors.red.shade900),
+                                        ),
+                                      )
+                                    : null;
+                                final nextBox = (afterVal != null && afterVal.isNotEmpty)
+                                    ? Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                                        decoration: BoxDecoration(
+                                          color: Colors.green.shade50,
+                                          borderRadius: BorderRadius.circular(6),
+                                        ),
+                                        child: Text(
+                                          'Updated: $afterVal',
+                                          style: TextStyle(fontSize: 12, color: Colors.green.shade900),
+                                        ),
+                                      )
+                                    : null;
+                                if (narrow) {
+                                  return Column(
+                                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                                    children: [
+                                      if (prevBox != null) prevBox,
+                                      if (prevBox != null && nextBox != null) const SizedBox(height: 4),
+                                      if (nextBox != null) nextBox,
+                                    ],
+                                  );
+                                }
+                                return Row(
+                                  children: [
+                                    if (prevBox != null) Expanded(child: prevBox),
+                                    if (prevBox != null && nextBox != null)
+                                      const Padding(
+                                        padding: EdgeInsets.symmetric(horizontal: 6),
+                                        child: Icon(Icons.arrow_forward, size: 15, color: Colors.grey),
+                                      ),
+                                    if (nextBox != null) Expanded(child: nextBox),
+                                  ],
+                                );
+                              },
+                            ),
+                          ],
+                        ),
+                      );
+                    }),
+                  ] else ...[
+                    if (beforeMap != null && beforeMap.isNotEmpty) ...[
+                      const Text('Previous Record Details', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                      const SizedBox(height: 6),
+                      _buildKeyValueWrap(beforeMap),
+                      const SizedBox(height: 10),
+                    ],
+                    if (afterMap != null && afterMap.isNotEmpty) ...[
+                      const Text('Recorded Details', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                      const SizedBox(height: 6),
+                      _buildKeyValueWrap(afterMap),
+                    ],
+                  ],
+
+                  // 5. Reversal / Recovery Status Card
+                  const SizedBox(height: 14),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: isReversible ? Colors.deepOrange.shade50 : Colors.blueGrey.shade50,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: isReversible ? Colors.deepOrange.shade200 : Colors.blueGrey.shade200,
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(field, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5)),
-                          const SizedBox(height: 4),
-                          Row(
-                            children: [
-                              if (beforeVal != null && beforeVal.isNotEmpty)
-                                Expanded(
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                    decoration: BoxDecoration(
-                                      color: Colors.red.shade50,
-                                      borderRadius: BorderRadius.circular(6),
-                                    ),
-                                    child: Text(
-                                      'Before: $beforeVal',
-                                      style: TextStyle(fontSize: 12, color: Colors.red.shade900),
-                                    ),
-                                  ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              isReversible ? Icons.undo : Icons.info_outline,
+                              size: 18,
+                              color: isReversible ? Colors.deepOrange.shade800 : Colors.blueGrey.shade800,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                isReversible ? 'Compensating Reversal Available' : 'Reversal & Recovery Status',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13,
+                                  color: isReversible ? Colors.deepOrange.shade900 : Colors.blueGrey.shade900,
                                 ),
-                              if (beforeVal != null && beforeVal.isNotEmpty && afterVal != null && afterVal.isNotEmpty)
-                                const Padding(
-                                  padding: EdgeInsets.symmetric(horizontal: 6),
-                                  child: Icon(Icons.arrow_forward, size: 15, color: Colors.grey),
-                                ),
-                              if (afterVal != null && afterVal.isNotEmpty)
-                                Expanded(
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                    decoration: BoxDecoration(
-                                      color: Colors.green.shade50,
-                                      borderRadius: BorderRadius.circular(6),
-                                    ),
-                                    child: Text(
-                                      'After: $afterVal',
-                                      style: TextStyle(fontSize: 12, color: Colors.green.shade900),
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    );
-                  }),
-                ] else ...[
-                  if (beforeMap != null && beforeMap.isNotEmpty) ...[
-                    const Text('Previous Values:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                    const SizedBox(height: 4),
-                    _buildKeyValueWrap(beforeMap),
-                    const SizedBox(height: 10),
-                  ],
-                  if (afterMap != null && afterMap.isNotEmpty) ...[
-                    const Text('Recorded Values:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                    const SizedBox(height: 4),
-                    _buildKeyValueWrap(afterMap),
-                  ],
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          revReason.isNotEmpty
+                              ? revReason
+                              : (isReversible
+                                  ? 'Eligible to post a compensating reversal while keeping full accounting & audit history intact.'
+                                  : 'Compensating reversal is not applicable to this action.'),
+                          style: TextStyle(fontSize: 12.5, color: Colors.grey.shade800),
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
-              ],
+              ),
             ),
           ),
         ),
         actions: [
+          if (recycleItemId != null)
+            OutlinedButton.icon(
+              icon: const Icon(Icons.restore_from_trash, size: 17),
+              label: const Text('View in Recycle Bin'),
+              onPressed: () {
+                Navigator.pop(ctx);
+                _tabController.animateTo(1);
+              },
+            ),
+          if (isReversible && canReverse)
+            FilledButton.icon(
+              style: FilledButton.styleFrom(backgroundColor: Colors.deepOrange),
+              icon: const Icon(Icons.undo, size: 17),
+              label: const Text('Compensating Reversal'),
+              onPressed: () {
+                Navigator.pop(ctx);
+                _confirmReverseActivity(log);
+              },
+            ),
           TextButton(
             onPressed: () => Navigator.pop(ctx),
             child: const Text('Close'),
@@ -496,9 +872,93 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
     );
   }
 
+  Widget _detailChipItem(String label, String value, IconData icon) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 15, color: Colors.teal.shade700),
+        const SizedBox(width: 5),
+        Text('$label: ', style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+        Text(value, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+      ],
+    );
+  }
+
+  void _showRecycleBinSnapshotDialog(Map<String, dynamic> item) {
+    final actorName = (item['deleted_by_name'] ?? item['deleted_by_username'] ?? 'System').toString();
+    final entityName = (item['entity_name'] ?? _humanizeCode((item['entity_type'] ?? 'Record').toString())).toString();
+    final entityLabel = (item['entity_label'] ?? entityName).toString();
+    final status = (item['status'] ?? 'BINNED').toString();
+    final summary = (item['summary'] ?? entityLabel).toString();
+    final nonReason = (item['non_restorable_reason'] ?? '').toString().trim();
+    final preview = item['snapshot_preview'] is Map ? Map<String, dynamic>.from(item['snapshot_preview'] as Map) : null;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            _buildUserAvatar(item['deleted_by_profile_pic']?.toString(), actorName, radius: 20),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(entityLabel, style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.bold), overflow: TextOverflow.ellipsis),
+                  Text('$entityName • $status • Deleted by $actorName', style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+                ],
+              ),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 560,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(summary, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500)),
+                const SizedBox(height: 6),
+                Text('Deleted On: ${_formatDateTime(item['deleted_at'])}', style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+                if (nonReason.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.amber.shade50,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.amber.shade300),
+                    ),
+                    child: Text(nonReason, style: TextStyle(fontSize: 12, color: Colors.amber.shade900)),
+                  ),
+                ],
+                if (preview != null && preview.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  const Text('Saved Record Fields', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  const SizedBox(height: 6),
+                  _buildKeyValueWrap(preview),
+                ],
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+        ],
+      ),
+    );
+  }
+
   Widget _buildKeyValueWrap(Map<String, dynamic> map) {
     final entries = map.entries
-        .where((e) => e.value != null && e.value.toString().trim().isNotEmpty)
+        .where((e) =>
+            e.value != null &&
+            e.value.toString().trim().isNotEmpty &&
+            e.key != 'hashed_password' &&
+            e.key != 'password_hash')
         .take(18)
         .toList();
     if (entries.isEmpty) {
@@ -508,20 +968,17 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
       spacing: 8,
       runSpacing: 6,
       children: entries.map((e) {
-        final keyLabel = e.key
-            .replaceAll('_', ' ')
-            .split(' ')
-            .map((w) => w.isEmpty ? '' : '${w[0].toUpperCase()}${w.substring(1)}')
-            .join(' ');
+        final keyLabel = _humanizeCode(e.key);
+        final valLabel = _formatFriendlyValue(e.key, e.value);
         return Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
           decoration: BoxDecoration(
             color: Colors.blueGrey.shade50,
             borderRadius: BorderRadius.circular(6),
             border: Border.all(color: Colors.blueGrey.shade200),
           ),
           child: Text(
-            '$keyLabel: ${e.value}',
+            '$keyLabel: $valLabel',
             style: const TextStyle(fontSize: 11.5),
           ),
         );
@@ -664,6 +1121,162 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
     }
   }
 
+  Future<void> _showSearchableChoiceDialog({
+    required String title,
+    required List<_FilterChoice> options,
+    required String currentCode,
+    required ValueChanged<String> onSelected,
+  }) async {
+    String query = '';
+    final chosen = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final qLow = query.trim().toLowerCase();
+          final filtered = qLow.isEmpty
+              ? options
+              : options.where((o) {
+                  return o.label.toLowerCase().contains(qLow) ||
+                      o.code.toLowerCase().contains(qLow) ||
+                      (o.subtitle?.toLowerCase().contains(qLow) ?? false);
+                }).toList();
+          return AlertDialog(
+            title: Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            content: SizedBox(
+              width: 440,
+              height: 420,
+              child: Column(
+                children: [
+                  TextField(
+                    autofocus: true,
+                    decoration: InputDecoration(
+                      hintText: 'Search options...',
+                      prefixIcon: const Icon(Icons.search, size: 19),
+                      isDense: true,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    onChanged: (v) => setDlgState(() => query = v),
+                  ),
+                  const SizedBox(height: 10),
+                  Expanded(
+                    child: filtered.isEmpty
+                        ? const Center(child: Text('No matching option', style: TextStyle(color: Colors.grey)))
+                        : ListView.separated(
+                            itemCount: filtered.length,
+                            separatorBuilder: (_, _) => const Divider(height: 1),
+                            itemBuilder: (_, idx) {
+                              final o = filtered[idx];
+                              final selected = o.code == currentCode;
+                              return ListTile(
+                                dense: true,
+                                selected: selected,
+                                selectedTileColor: Colors.teal.shade50,
+                                title: Text(
+                                  o.label,
+                                  style: TextStyle(
+                                    fontWeight: selected ? FontWeight.bold : FontWeight.w500,
+                                    fontSize: 13.5,
+                                  ),
+                                ),
+                                subtitle: o.subtitle != null
+                                    ? Text(o.subtitle!, style: const TextStyle(fontSize: 11.5))
+                                    : null,
+                                trailing: selected ? Icon(Icons.check_circle, color: Colors.teal.shade700, size: 18) : null,
+                                onTap: () => Navigator.pop(ctx, o.code),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            ],
+          );
+        },
+      ),
+    );
+    if (chosen != null && mounted) onSelected(chosen);
+  }
+
+  Widget _buildChoiceFilterControl({
+    required Key fieldKey,
+    required String label,
+    required List<_FilterChoice> options,
+    required String selectedCode,
+    required ValueChanged<String> onSelected,
+  }) {
+    final safeCode = options.any((o) => o.code == selectedCode) ? selectedCode : 'ALL';
+    final selectedChoice = options.firstWhere(
+      (o) => o.code == safeCode,
+      orElse: () => options.first,
+    );
+
+    if (options.length > 8) {
+      return InkWell(
+        key: fieldKey,
+        borderRadius: BorderRadius.circular(8),
+        onTap: () => _showSearchableChoiceDialog(
+          title: 'Select $label',
+          options: options,
+          currentCode: safeCode,
+          onSelected: onSelected,
+        ),
+        child: InputDecorator(
+          decoration: InputDecoration(
+            labelText: label,
+            isDense: true,
+            border: const OutlineInputBorder(),
+            suffixIcon: const Icon(Icons.arrow_drop_down),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          ),
+          child: Text(
+            selectedChoice.label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 13),
+          ),
+        ),
+      );
+    }
+
+    return DropdownButtonFormField<String>(
+      key: fieldKey,
+      value: safeCode,
+      isExpanded: true,
+      decoration: InputDecoration(
+        labelText: label,
+        isDense: true,
+        border: const OutlineInputBorder(),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      ),
+      selectedItemBuilder: (_) => options
+          .map((o) => Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  o.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 13),
+                ),
+              ))
+          .toList(),
+      items: options
+          .map((o) => DropdownMenuItem<String>(
+                value: o.code,
+                child: Text(
+                  o.subtitle != null && o.code != 'ALL' ? '${o.label} (${o.subtitle})' : o.label,
+                  style: const TextStyle(fontSize: 13),
+                ),
+              ))
+          .toList(),
+      onChanged: (v) {
+        if (v != null) onSelected(v);
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final cp = Provider.of<CompanyProvider>(context);
@@ -680,51 +1293,46 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
             tooltip: 'Export Activity History CSV',
             onPressed: _isExportingCsv ? null : _handleExportCsv,
           ),
+        if (_tabController.index == 1)
+          IconButton(
+            icon: _isSyncingBin
+                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                : const Icon(Icons.manage_search),
+            tooltip: 'Scan Historical Deletions',
+            onPressed: _isSyncingBin ? null : _scanHistoricalDeletions,
+          ),
         IconButton(
           icon: const Icon(Icons.refresh),
           tooltip: 'Refresh',
           onPressed: _tabController.index == 0 ? () => _loadAuditLogs() : () => _loadRecycleBin(),
         ),
       ],
-      bottom: PreferredSize(
-        preferredSize: const Size.fromHeight(44),
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: TabBar(
-            controller: _tabController,
-            isScrollable: true,
-            tabAlignment: TabAlignment.start,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            labelColor: Colors.white,
-            unselectedLabelColor: Colors.white70,
-            indicatorColor: Colors.amberAccent,
-            indicatorWeight: 3,
-            tabs: [
-              const Tab(
-                height: 42,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.history_edu, size: 17),
-                    SizedBox(width: 6),
-                    Text('Activity History'),
-                  ],
-                ),
-              ),
-              Tab(
-                height: 42,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.restore_from_trash_outlined, size: 17),
-                    const SizedBox(width: 6),
-                    Text('Safe Recycle Bin${_binTotal > 0 ? ' ($_binTotal)' : ''}'),
-                  ],
-                ),
-              ),
-            ],
+      bottom: AppStyledTabBar(
+        controller: _tabController,
+        tabs: [
+          const Tab(
+            height: 42,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.history_edu, size: 17),
+                SizedBox(width: 6),
+                Text('Activity History'),
+              ],
+            ),
           ),
-        ),
+          Tab(
+            height: 42,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.restore_from_trash_outlined, size: 17),
+                const SizedBox(width: 6),
+                Text('Safe Recycle Bin${_binTotal > 0 ? ' ($_binTotal)' : ''}'),
+              ],
+            ),
+          ),
+        ],
       ),
       body: TabBarView(
         controller: _tabController,
@@ -740,20 +1348,21 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
     final canReverse = cp.isSuperAdmin ||
         cp.hasPermission('system.recycle_bin', 'reverse') ||
         cp.hasPermission('system.recycle_bin', 'restore');
-    final hasActiveFilters = _selectedAction != 'ALL' ||
-        _selectedModule != 'ALL' ||
-        _selectedEntityType != 'ALL' ||
-        _selectedActorId != null ||
-        _logFromDate != null ||
-        _logToDate != null ||
-        _logRecordIdCtrl.text.trim().isNotEmpty ||
-        _logSearchCtrl.text.trim().isNotEmpty;
+    int activeFilterCount = 0;
+    if (_selectedAction != 'ALL') activeFilterCount++;
+    if (_selectedModule != 'ALL') activeFilterCount++;
+    if (_selectedEntityType != 'ALL') activeFilterCount++;
+    if (_selectedActorId != null) activeFilterCount++;
+    if (_logFromDate != null || _logToDate != null) activeFilterCount++;
+    if (_logRecordIdCtrl.text.trim().isNotEmpty) activeFilterCount++;
+    final hasAnyQuery = activeFilterCount > 0 || _logSearchCtrl.text.trim().isNotEmpty;
 
     final totalPages = (_logsTotal / _pageSize).ceil().clamp(1, 9999);
+    final safeModule = _moduleOptions.contains(_selectedModule) ? _selectedModule : 'ALL';
+    final safeActorId = _actorOptions.any((a) => a['id'] == _selectedActorId) ? _selectedActorId : null;
 
     return Column(
       children: [
-        // Compact Search & Collapsible Filters Bar
         Container(
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
           decoration: BoxDecoration(
@@ -792,16 +1401,22 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
                     key: const Key('audit_toggle_filters_btn'),
                     style: OutlinedButton.styleFrom(
                       visualDensity: VisualDensity.compact,
-                      backgroundColor: _showLogFilters || hasActiveFilters ? Colors.teal.shade50 : null,
+                      backgroundColor: _showLogFilters || activeFilterCount > 0 ? Colors.teal.shade50 : null,
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                     ),
                     icon: Icon(_showLogFilters ? Icons.filter_list_off : Icons.filter_list, size: 17),
-                    label: Text(_showLogFilters ? 'Hide' : 'Filters', style: const TextStyle(fontSize: 12)),
+                    label: Text(
+                      activeFilterCount > 0
+                          ? '${_showLogFilters ? 'Hide' : 'Filters'} ($activeFilterCount)'
+                          : (_showLogFilters ? 'Hide' : 'Filters'),
+                      style: const TextStyle(fontSize: 12),
+                    ),
                     onPressed: () => setState(() => _showLogFilters = !_showLogFilters),
                   ),
-                  if (hasActiveFilters) ...[
+                  if (hasAnyQuery) ...[
                     const SizedBox(width: 4),
                     IconButton(
+                      key: const Key('audit_reset_filters_btn'),
                       icon: const Icon(Icons.clear_all, color: Colors.red),
                       tooltip: 'Reset Filters',
                       onPressed: () {
@@ -822,127 +1437,166 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
                 ],
               ),
               if (_showLogFilters) ...[
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    SizedBox(
-                      width: 175,
-                      child: DropdownButtonFormField<String>(
-                        value: _moduleOptions.contains(_selectedModule) ? _selectedModule : 'ALL',
-                        isExpanded: true,
-                        decoration: const InputDecoration(labelText: 'Module', isDense: true, border: OutlineInputBorder()),
-                        items: _moduleOptions
-                            .map((m) => DropdownMenuItem(value: m, child: Text(m == 'ALL' ? 'All Modules' : m, overflow: TextOverflow.ellipsis)))
-                            .toList(),
-                        onChanged: (v) {
-                          if (v != null) {
-                            setState(() => _selectedModule = v);
-                            _loadAuditLogs(page: 0);
-                          }
-                        },
-                      ),
-                    ),
-                    SizedBox(
-                      width: 165,
-                      child: DropdownButtonFormField<String>(
-                        value: _actionOptions.contains(_selectedAction) ? _selectedAction : 'ALL',
-                        isExpanded: true,
-                        decoration: const InputDecoration(labelText: 'Action', isDense: true, border: OutlineInputBorder()),
-                        items: _actionOptions
-                            .map((a) => DropdownMenuItem(
-                                  value: a,
-                                  child: Text(a == 'ALL' ? 'All Actions' : a.replaceAll('_', ' '), overflow: TextOverflow.ellipsis),
-                                ))
-                            .toList(),
-                        onChanged: (v) {
-                          if (v != null) {
-                            setState(() => _selectedAction = v);
-                            _loadAuditLogs(page: 0);
-                          }
-                        },
-                      ),
-                    ),
-                    SizedBox(
-                      width: 175,
-                      child: DropdownButtonFormField<String>(
-                        value: _entityTypeOptions.contains(_selectedEntityType) ? _selectedEntityType : 'ALL',
-                        isExpanded: true,
-                        decoration: const InputDecoration(labelText: 'Record Type', isDense: true, border: OutlineInputBorder()),
-                        items: _entityTypeOptions
-                            .map((e) => DropdownMenuItem(
-                                  value: e,
-                                  child: Text(e == 'ALL' ? 'All Types' : e.replaceAll('_', ' '), overflow: TextOverflow.ellipsis),
-                                ))
-                            .toList(),
-                        onChanged: (v) {
-                          if (v != null) {
-                            setState(() => _selectedEntityType = v);
-                            _loadAuditLogs(page: 0);
-                          }
-                        },
-                      ),
-                    ),
-                    if (_actorOptions.isNotEmpty)
-                      SizedBox(
-                        width: 175,
-                        child: DropdownButtonFormField<int?>(
-                          value: _actorOptions.any((a) => a['user_id'] == _selectedActorId) ? _selectedActorId : null,
-                          isExpanded: true,
-                          decoration: const InputDecoration(labelText: 'User', isDense: true, border: OutlineInputBorder()),
-                          items: [
-                            const DropdownMenuItem<int?>(value: null, child: Text('All Users')),
-                            ..._actorOptions.map((a) => DropdownMenuItem<int?>(
-                                  value: a['user_id'] as int?,
-                                  child: Text((a['name'] ?? a['username'] ?? 'User').toString(), overflow: TextOverflow.ellipsis),
-                                )),
-                          ],
-                          onChanged: (v) {
-                            setState(() => _selectedActorId = v);
-                            _loadAuditLogs(page: 0);
-                          },
+                const SizedBox(height: 10),
+                LayoutBuilder(
+                  builder: (_, constraints) {
+                    final maxW = constraints.maxWidth;
+                    final fieldW = maxW >= 900
+                        ? ((maxW - 30) / 4).clamp(200.0, 290.0)
+                        : (maxW >= 540 ? ((maxW - 10) / 2).clamp(210.0, 320.0) : maxW);
+
+                    return Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [
+                        SizedBox(
+                          width: fieldW,
+                          child: DropdownButtonFormField<String>(
+                            key: const Key('audit_module_filter'),
+                            value: safeModule,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Module',
+                              isDense: true,
+                              border: OutlineInputBorder(),
+                              contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            ),
+                            items: _moduleOptions
+                                .map((m) => DropdownMenuItem(
+                                      value: m,
+                                      child: Text(m == 'ALL' ? 'All Modules' : m, overflow: TextOverflow.ellipsis),
+                                    ))
+                                .toList(),
+                            onChanged: (v) {
+                              if (v != null) {
+                                setState(() => _selectedModule = v);
+                                _loadAuditLogs(page: 0);
+                              }
+                            },
+                          ),
                         ),
-                      ),
-                    SizedBox(
-                      width: 120,
-                      child: TextField(
-                        controller: _logRecordIdCtrl,
-                        decoration: const InputDecoration(labelText: 'Record ID', isDense: true, border: OutlineInputBorder()),
-                        onSubmitted: (_) => _loadAuditLogs(page: 0),
-                      ),
-                    ),
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.date_range, size: 16),
-                      label: Text(
-                        _logFromDate != null || _logToDate != null
-                            ? '${_logFromDate != null ? FormatService.formatDate(_logFromDate!) : 'Start'} - ${_logToDate != null ? FormatService.formatDate(_logToDate!) : 'End'}'
-                            : 'Date Range',
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                      onPressed: () async {
-                        final range = await showDateRangePicker(
-                          context: context,
-                          firstDate: DateTime(2020),
-                          lastDate: DateTime(2035),
-                        );
-                        if (range != null && mounted) {
-                          setState(() {
-                            _logFromDate = range.start;
-                            _logToDate = range.end;
-                          });
-                          _loadAuditLogs(page: 0);
-                        }
-                      },
-                    ),
-                  ],
+                        SizedBox(
+                          width: fieldW,
+                          child: _buildChoiceFilterControl(
+                            fieldKey: const Key('audit_action_filter'),
+                            label: 'Action',
+                            options: _actionOptions,
+                            selectedCode: _selectedAction,
+                            onSelected: (code) {
+                              setState(() => _selectedAction = code);
+                              _loadAuditLogs(page: 0);
+                            },
+                          ),
+                        ),
+                        SizedBox(
+                          width: fieldW,
+                          child: _buildChoiceFilterControl(
+                            fieldKey: const Key('audit_entity_filter'),
+                            label: 'Record Type',
+                            options: _entityTypeOptions,
+                            selectedCode: _selectedEntityType,
+                            onSelected: (code) {
+                              setState(() => _selectedEntityType = code);
+                              _loadAuditLogs(page: 0);
+                            },
+                          ),
+                        ),
+                        if (_actorOptions.isNotEmpty)
+                          SizedBox(
+                            width: fieldW,
+                            child: DropdownButtonFormField<int?>(
+                              key: const Key('audit_user_filter'),
+                              value: safeActorId,
+                              isExpanded: true,
+                              decoration: const InputDecoration(
+                                labelText: 'User',
+                                isDense: true,
+                                border: OutlineInputBorder(),
+                                contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                              ),
+                              items: [
+                                const DropdownMenuItem<int?>(value: null, child: Text('All Users')),
+                                ..._actorOptions.map((a) => DropdownMenuItem<int?>(
+                                      value: a['id'] as int,
+                                      child: Text(
+                                        (a['name'] ?? a['username'] ?? 'User').toString(),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    )),
+                              ],
+                              onChanged: (v) {
+                                setState(() => _selectedActorId = v);
+                                _loadAuditLogs(page: 0);
+                              },
+                            ),
+                          ),
+                        SizedBox(
+                          width: maxW >= 540 ? 150.0 : fieldW,
+                          child: TextField(
+                            controller: _logRecordIdCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Record ID',
+                              isDense: true,
+                              border: OutlineInputBorder(),
+                              contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            ),
+                            onSubmitted: (_) => _loadAuditLogs(page: 0),
+                          ),
+                        ),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            OutlinedButton.icon(
+                              icon: const Icon(Icons.date_range, size: 16),
+                              label: Text(
+                                _logFromDate != null || _logToDate != null
+                                    ? '${_logFromDate != null ? FormatService.formatDate(_logFromDate!) : 'Start'} - ${_logToDate != null ? FormatService.formatDate(_logToDate!) : 'End'}'
+                                    : 'Date Range',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                              onPressed: () async {
+                                final range = await showDateRangePicker(
+                                  context: context,
+                                  firstDate: DateTime(2020),
+                                  lastDate: DateTime(2035),
+                                  initialDateRange: (_logFromDate != null && _logToDate != null)
+                                      ? DateTimeRange(start: _logFromDate!, end: _logToDate!)
+                                      : null,
+                                );
+                                if (range != null && mounted) {
+                                  setState(() {
+                                    _logFromDate = range.start;
+                                    _logToDate = range.end;
+                                  });
+                                  _loadAuditLogs(page: 0);
+                                }
+                              },
+                            ),
+                            if (_logFromDate != null || _logToDate != null)
+                              IconButton(
+                                icon: const Icon(Icons.close, size: 17, color: Colors.red),
+                                tooltip: 'Clear Date Range',
+                                onPressed: () {
+                                  setState(() {
+                                    _logFromDate = null;
+                                    _logToDate = null;
+                                  });
+                                  _loadAuditLogs(page: 0);
+                                },
+                              ),
+                          ],
+                        ),
+                      ],
+                    );
+                  },
                 ),
               ],
             ],
           ),
         ),
 
-        // Body
         Expanded(
           child: _isLoadingLogs
               ? const Center(child: CircularProgressIndicator())
@@ -988,6 +1642,7 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
                               final companyName = (log['company_name'] ?? '').toString();
                               final changes = (log['changes'] as List?)?.whereType<Map>().toList() ?? [];
                               final isReversible = log['is_reversible'] == true;
+                              final revReason = (log['reversibility_reason'] ?? '').toString().trim();
 
                               return Card(
                                 margin: const EdgeInsets.only(bottom: 8),
@@ -1079,7 +1734,7 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
                                                   spacing: 6,
                                                   runSpacing: 4,
                                                   children: changes.take(3).map((c) {
-                                                    final f = (c['field'] ?? c['field_key'] ?? '').toString();
+                                                    final f = (c['field'] ?? _humanizeCode((c['field_key'] ?? '').toString())).toString();
                                                     final b = c['before']?.toString();
                                                     final a = c['after']?.toString();
                                                     final text = (b != null && b.isNotEmpty && a != null && a.isNotEmpty)
@@ -1097,22 +1752,33 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
                                                   }).toList(),
                                                 ),
                                               ],
-                                              if (isReversible && canReverse) ...[
-                                                const SizedBox(height: 6),
-                                                Align(
-                                                  alignment: Alignment.centerRight,
-                                                  child: OutlinedButton.icon(
-                                                    style: OutlinedButton.styleFrom(
-                                                      visualDensity: VisualDensity.compact,
-                                                      foregroundColor: Colors.deepOrange,
-                                                      side: BorderSide(color: Colors.deepOrange.shade300),
+                                              const SizedBox(height: 6),
+                                              Row(
+                                                children: [
+                                                  if (!isReversible && revReason.isNotEmpty)
+                                                    Expanded(
+                                                      child: Text(
+                                                        revReason,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow.ellipsis,
+                                                        style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                                                      ),
+                                                    )
+                                                  else
+                                                    const Spacer(),
+                                                  if (isReversible && canReverse)
+                                                    OutlinedButton.icon(
+                                                      style: OutlinedButton.styleFrom(
+                                                        visualDensity: VisualDensity.compact,
+                                                        foregroundColor: Colors.deepOrange,
+                                                        side: BorderSide(color: Colors.deepOrange.shade300),
+                                                      ),
+                                                      icon: const Icon(Icons.undo, size: 15),
+                                                      label: const Text('Compensating Reversal', style: TextStyle(fontSize: 11.5)),
+                                                      onPressed: () => _confirmReverseActivity(log),
                                                     ),
-                                                    icon: const Icon(Icons.undo, size: 15),
-                                                    label: const Text('Compensating Reversal', style: TextStyle(fontSize: 11.5)),
-                                                    onPressed: () => _confirmReverseActivity(log),
-                                                  ),
-                                                ),
-                                              ],
+                                                ],
+                                              ),
                                             ],
                                           ),
                                         ),
@@ -1126,7 +1792,6 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
                         ),
         ),
 
-        // Pagination footer
         if (_logsTotal > _pageSize)
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -1158,11 +1823,20 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
     );
   }
 
+  bool _isItemRestorable(Map<String, dynamic> item) {
+    final status = (item['status'] ?? 'BINNED').toString();
+    if (status != 'BINNED') return false;
+    if (item['can_restore'] is bool) return item['can_restore'] as bool;
+    final strat = (item['restore_strategy'] ?? '').toString();
+    return strat == 'restore_record' || strat == 'reactivate';
+  }
+
   Widget _buildRecycleBinTab(CompanyProvider cp) {
     final canRestore = cp.isSuperAdmin || cp.hasPermission('system.recycle_bin', 'restore');
     final canPurge = cp.isSuperAdmin;
+    final safeBinModule = _moduleOptions.contains(_binModule) ? _binModule : 'ALL';
     final restorablePageIds = _binItems
-        .where((b) => b['status'] == 'BINNED' && b['restore_strategy'] == 'restore_record' && b['id'] is int)
+        .where((b) => _isItemRestorable(b) && b['id'] is int)
         .map((b) => b['id'] as int)
         .take(50)
         .toList();
@@ -1218,17 +1892,23 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
               if (_showBinFilters) ...[
                 const SizedBox(height: 8),
                 Wrap(
-                  spacing: 8,
+                  spacing: 10,
                   runSpacing: 8,
                   children: [
                     SizedBox(
-                      width: 165,
+                      width: 220,
                       child: DropdownButtonFormField<String>(
+                        key: const Key('recycle_bin_status_filter'),
                         value: _binStatus,
                         isExpanded: true,
-                        decoration: const InputDecoration(labelText: 'Bin Status', isDense: true, border: OutlineInputBorder()),
+                        decoration: const InputDecoration(
+                          labelText: 'Bin Status',
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        ),
                         items: const [
-                          DropdownMenuItem(value: 'BINNED', child: Text('Deleted (Restorable)')),
+                          DropdownMenuItem(value: 'BINNED', child: Text('Deleted & Archived')),
                           DropdownMenuItem(value: 'RESTORED', child: Text('Restored')),
                           DropdownMenuItem(value: 'REVERSED', child: Text('Compensating Reversals')),
                           DropdownMenuItem(value: 'ALL', child: Text('All Statuses')),
@@ -1245,11 +1925,17 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
                       ),
                     ),
                     SizedBox(
-                      width: 175,
+                      width: 220,
                       child: DropdownButtonFormField<String>(
-                        value: _moduleOptions.contains(_binModule) ? _binModule : 'ALL',
+                        key: const Key('recycle_bin_module_filter'),
+                        value: safeBinModule,
                         isExpanded: true,
-                        decoration: const InputDecoration(labelText: 'Module', isDense: true, border: OutlineInputBorder()),
+                        decoration: const InputDecoration(
+                          labelText: 'Module',
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        ),
                         items: _moduleOptions
                             .map((m) => DropdownMenuItem(value: m, child: Text(m == 'ALL' ? 'All Modules' : m, overflow: TextOverflow.ellipsis)))
                             .toList(),
@@ -1268,7 +1954,6 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
           ),
         ),
 
-        // Multi-Select Bulk Action Bar (capped at explicit selected IDs; never restore-all)
         if (_binItems.isNotEmpty)
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -1298,7 +1983,7 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
                     ),
                     Text(
                       _selectedBinIds.isEmpty
-                          ? 'Select items for bulk restore (max 50)'
+                          ? 'Select restorable items for bulk restore (max 50)'
                           : '${_selectedBinIds.length} selected',
                       style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
                     ),
@@ -1358,10 +2043,33 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
                       ),
                     )
                   : _binItems.isEmpty
-                      ? const Center(
+                      ? Center(
                           child: Padding(
-                            padding: EdgeInsets.all(24),
-                            child: Text('Recycle Bin is empty for the current filter.', style: TextStyle(color: Colors.grey)),
+                            padding: const EdgeInsets.all(24),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.delete_sweep_outlined, size: 48, color: Colors.grey.shade400),
+                                const SizedBox(height: 10),
+                                const Text(
+                                  'No deleted or archived records found for this filter.',
+                                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Colors.black54),
+                                  textAlign: TextAlign.center,
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Deleted invoices, transactions, assets, employees, job work entries, and historical deletions appear here when eligible.',
+                                  style: TextStyle(fontSize: 12.5, color: Colors.grey.shade600),
+                                  textAlign: TextAlign.center,
+                                ),
+                                const SizedBox(height: 14),
+                                OutlinedButton.icon(
+                                  icon: const Icon(Icons.manage_search, size: 17),
+                                  label: Text(_isSyncingBin ? 'Scanning...' : 'Scan Historical Deletions'),
+                                  onPressed: _isSyncingBin ? null : _scanHistoricalDeletions,
+                                ),
+                              ],
+                            ),
                           ),
                         )
                       : RefreshIndicator(
@@ -1373,7 +2081,9 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
                               final item = _binItems[idx];
                               final id = item['id'] as int?;
                               final status = (item['status'] ?? 'BINNED').toString();
-                              final isRestorable = status == 'BINNED' && item['restore_strategy'] == 'restore_record';
+                              final strat = (item['restore_strategy'] ?? '').toString();
+                              final isRestorable = _isItemRestorable(item);
+                              final nonReason = (item['non_restorable_reason'] ?? '').toString().trim();
                               final isChecked = id != null && _selectedBinIds.contains(id);
                               final actorName = (item['deleted_by_name'] ?? item['deleted_by_username'] ?? 'System').toString();
                               final entityName = (item['entity_name'] ?? item['entity_type'] ?? 'Record').toString();
@@ -1385,105 +2095,119 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
                                   ? Map<String, dynamic>.from(item['snapshot_preview'] as Map)
                                   : null;
 
+                              final statusBadgeText = strat == 'unsupported_partial_snapshot'
+                                  ? 'SNAPSHOT ONLY'
+                                  : (strat == 'reactivate' && status == 'BINNED' ? 'DECOMMISSIONED' : status);
+                              final statusColor = strat == 'unsupported_partial_snapshot'
+                                  ? Colors.blueGrey.shade800
+                                  : (status == 'BINNED'
+                                      ? Colors.orange.shade900
+                                      : (status == 'RESTORED' ? Colors.green.shade900 : Colors.blue.shade900));
+                              final statusBg = strat == 'unsupported_partial_snapshot'
+                                  ? Colors.blueGrey.shade50
+                                  : (status == 'BINNED'
+                                      ? Colors.orange.shade50
+                                      : (status == 'RESTORED' ? Colors.green.shade50 : Colors.blue.shade50));
+
                               return Card(
                                 margin: const EdgeInsets.only(bottom: 8),
                                 elevation: 1,
                                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                                child: Padding(
-                                  padding: const EdgeInsets.all(12),
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          if (id != null && (isRestorable || canPurge))
-                                            Checkbox(
-                                              value: isChecked,
-                                              onChanged: (v) {
-                                                setState(() {
-                                                  if (v == true) {
-                                                    if (_selectedBinIds.length < 50) _selectedBinIds.add(id);
-                                                  } else {
-                                                    _selectedBinIds.remove(id);
-                                                  }
-                                                });
-                                              },
-                                            ),
-                                          _buildUserAvatar(item['deleted_by_profile_pic']?.toString(), actorName),
-                                          const SizedBox(width: 10),
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment: CrossAxisAlignment.start,
-                                              children: [
-                                                Wrap(
-                                                  spacing: 6,
-                                                  runSpacing: 4,
-                                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                                  children: [
-                                                    Text(entityLabel, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                                                    Container(
-                                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                                      decoration: BoxDecoration(
-                                                        color: status == 'BINNED'
-                                                            ? Colors.orange.shade50
-                                                            : (status == 'RESTORED' ? Colors.green.shade50 : Colors.blue.shade50),
-                                                        borderRadius: BorderRadius.circular(6),
-                                                      ),
-                                                      child: Text(
-                                                        status,
-                                                        style: TextStyle(
-                                                          fontSize: 10,
-                                                          fontWeight: FontWeight.bold,
-                                                          color: status == 'BINNED'
-                                                              ? Colors.orange.shade900
-                                                              : (status == 'RESTORED' ? Colors.green.shade900 : Colors.blue.shade900),
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(12),
+                                  onTap: () => _showRecycleBinSnapshotDialog(item),
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(12),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            if (id != null && (isRestorable || canPurge))
+                                              Checkbox(
+                                                value: isChecked,
+                                                onChanged: (v) {
+                                                  setState(() {
+                                                    if (v == true) {
+                                                      if (_selectedBinIds.length < 50) _selectedBinIds.add(id);
+                                                    } else {
+                                                      _selectedBinIds.remove(id);
+                                                    }
+                                                  });
+                                                },
+                                              ),
+                                            _buildUserAvatar(item['deleted_by_profile_pic']?.toString(), actorName),
+                                            const SizedBox(width: 10),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Wrap(
+                                                    spacing: 6,
+                                                    runSpacing: 4,
+                                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                                    children: [
+                                                      Text(entityLabel, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                                                      Container(
+                                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                        decoration: BoxDecoration(color: statusBg, borderRadius: BorderRadius.circular(6)),
+                                                        child: Text(
+                                                          statusBadgeText,
+                                                          style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: statusColor),
                                                         ),
                                                       ),
-                                                    ),
-                                                    Chip(
-                                                      visualDensity: VisualDensity.compact,
-                                                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                                      label: Text('$module • $entityName', style: const TextStyle(fontSize: 10.5)),
-                                                    ),
-                                                  ],
-                                                ),
-                                                const SizedBox(height: 4),
-                                                Text(summary, style: const TextStyle(fontSize: 12.5)),
-                                                const SizedBox(height: 4),
-                                                Text(
-                                                  'By $actorName on ${_formatDateTime(item['deleted_at'])}',
-                                                  style: TextStyle(fontSize: 11.5, color: Colors.grey.shade600),
-                                                ),
-                                                if (reversalRef != null && reversalRef.isNotEmpty) ...[
+                                                      Chip(
+                                                        visualDensity: VisualDensity.compact,
+                                                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                                        label: Text('$module • $entityName', style: const TextStyle(fontSize: 10.5)),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                  const SizedBox(height: 4),
+                                                  Text(summary, style: const TextStyle(fontSize: 12.5)),
                                                   const SizedBox(height: 4),
                                                   Text(
-                                                    'Compensating Entry: $reversalRef (Accounting History Preserved)',
-                                                    style: TextStyle(fontSize: 11.5, color: Colors.deepOrange.shade800, fontWeight: FontWeight.w600),
+                                                    'By $actorName on ${_formatDateTime(item['deleted_at'])}',
+                                                    style: TextStyle(fontSize: 11.5, color: Colors.grey.shade600),
                                                   ),
+                                                  if (reversalRef != null && reversalRef.isNotEmpty) ...[
+                                                    const SizedBox(height: 4),
+                                                    Text(
+                                                      'Compensating Entry: $reversalRef (Accounting History Preserved)',
+                                                      style: TextStyle(fontSize: 11.5, color: Colors.deepOrange.shade800, fontWeight: FontWeight.w600),
+                                                    ),
+                                                  ],
+                                                  if (!isRestorable && nonReason.isNotEmpty) ...[
+                                                    const SizedBox(height: 6),
+                                                    Text(
+                                                      nonReason,
+                                                      style: TextStyle(fontSize: 11.5, color: Colors.blueGrey.shade700, fontStyle: FontStyle.italic),
+                                                    ),
+                                                  ],
                                                 ],
-                                              ],
-                                            ),
-                                          ),
-                                          if (isRestorable && canRestore)
-                                            ElevatedButton.icon(
-                                              key: Key('recycle_restore_btn_$id'),
-                                              style: ElevatedButton.styleFrom(
-                                                backgroundColor: Colors.teal.shade700,
-                                                foregroundColor: Colors.white,
-                                                visualDensity: VisualDensity.compact,
                                               ),
-                                              icon: const Icon(Icons.restore, size: 16),
-                                              label: const Text('Restore', style: TextStyle(fontSize: 12)),
-                                              onPressed: _isProcessingBinAction ? null : () => _restoreSingleBinItem(item),
                                             ),
+                                            if (isRestorable && canRestore)
+                                              ElevatedButton.icon(
+                                                key: Key('recycle_restore_btn_$id'),
+                                                style: ElevatedButton.styleFrom(
+                                                  backgroundColor: Colors.teal.shade700,
+                                                  foregroundColor: Colors.white,
+                                                  visualDensity: VisualDensity.compact,
+                                                ),
+                                                icon: const Icon(Icons.restore, size: 16),
+                                                label: Text(strat == 'reactivate' ? 'Reactivate' : 'Restore', style: const TextStyle(fontSize: 12)),
+                                                onPressed: _isProcessingBinAction ? null : () => _restoreSingleBinItem(item),
+                                              ),
+                                          ],
+                                        ),
+                                        if (preview != null && preview.isNotEmpty) ...[
+                                          const SizedBox(height: 8),
+                                          _buildKeyValueWrap(preview),
                                         ],
-                                      ),
-                                      if (preview != null && preview.isNotEmpty) ...[
-                                        const SizedBox(height: 8),
-                                        _buildKeyValueWrap(preview),
                                       ],
-                                    ],
+                                    ),
                                   ),
                                 ),
                               );

@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../services/spare_parts_catalog.dart';
 import '../widgets/custom_scaffold.dart';
+import '../widgets/styled_tab_bar.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // SPARE PARTS MANAGEMENT SCREEN
@@ -66,28 +67,19 @@ class _SparePartsManagementScreenState extends State<SparePartsManagementScreen>
 
     final content = Column(
       children: [
-        Material(
-          color: Theme.of(context).cardColor,
-          elevation: 2,
-          child: TabBar(
-            controller: _tabController,
-            isScrollable: true,
-            tabAlignment: TabAlignment.start,
-            labelColor: Theme.of(context).colorScheme.primary,
-            unselectedLabelColor: Colors.grey,
-            indicatorColor: Theme.of(context).colorScheme.primary,
-            indicatorWeight: 3,
-            tabs: const [
-              Tab(
-                icon: Icon(Icons.local_shipping),
-                text: 'Vehicle Spare Parts',
-              ),
-              Tab(
-                icon: Icon(Icons.precision_manufacturing),
-                text: 'Machine Spare Parts',
-              ),
-            ],
-          ),
+        AppStyledTabBar(
+          controller: _tabController,
+          isSecondary: true,
+          tabs: const [
+            Tab(
+              icon: Icon(Icons.local_shipping),
+              text: 'Vehicle Spare Parts',
+            ),
+            Tab(
+              icon: Icon(Icons.precision_manufacturing),
+              text: 'Machine Spare Parts',
+            ),
+          ],
         ),
         Expanded(
           child: TabBarView(

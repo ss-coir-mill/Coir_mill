@@ -9,6 +9,7 @@ import '../services/sync_service.dart';
 import '../widgets/appearance_format_settings_sections.dart';
 import '../widgets/custom_scaffold.dart';
 import '../widgets/remark_display.dart';
+import '../widgets/styled_tab_bar.dart';
 import 'package:image_picker/image_picker.dart';
 import '../providers/company_provider.dart';
 import '../services/database_helper.dart';
@@ -610,7 +611,7 @@ class GeneralTransactionsLookupScreen extends StatelessWidget {
       child: Scaffold(
         appBar: AppBar(
           title: const Text('General Transactions'),
-          bottom: TabBar(isScrollable: true, tabs: tabs),
+          bottom: AppStyledTabBar(tabs: tabs),
         ),
         body: TabBarView(children: views),
       ),

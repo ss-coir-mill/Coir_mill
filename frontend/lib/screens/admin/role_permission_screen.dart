@@ -5,6 +5,7 @@ import '../../providers/company_provider.dart';
 import '../../services/api_service.dart';
 import '../../services/governance_service.dart';
 import '../../widgets/custom_scaffold.dart';
+import '../../widgets/styled_tab_bar.dart';
 
 class RolePermissionScreen extends StatefulWidget {
   final int? initialRoleId;
@@ -1097,51 +1098,32 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
     return CustomScaffold(
       title: 'Access Control Center',
-      bottom: PreferredSize(
-        preferredSize: const Size.fromHeight(46),
-        child: Container(
-          alignment: Alignment.centerLeft,
-          decoration: BoxDecoration(
-            border: Border(
-              top: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
+      bottom: AppStyledTabBar(
+        controller: _tabController,
+        tabs: const [
+          Tab(
+            height: 44,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.security_outlined, size: 18),
+                SizedBox(width: 8),
+                Text('Role Permissions', style: TextStyle(fontWeight: FontWeight.w600)),
+              ],
             ),
           ),
-          child: TabBar(
-            controller: _tabController,
-            isScrollable: true,
-            tabAlignment: TabAlignment.start,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            labelColor: Colors.white,
-            unselectedLabelColor: Colors.white70,
-            indicatorColor: Colors.amberAccent,
-            indicatorWeight: 3,
-            labelPadding: const EdgeInsets.symmetric(horizontal: 14),
-            tabs: const [
-              Tab(
-                height: 44,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.security_outlined, size: 18),
-                    SizedBox(width: 8),
-                    Text('Role Permissions', style: TextStyle(fontWeight: FontWeight.w600)),
-                  ],
-                ),
-              ),
-              Tab(
-                height: 44,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.manage_accounts_outlined, size: 18),
-                    SizedBox(width: 8),
-                    Text('User Effective Capabilities', style: TextStyle(fontWeight: FontWeight.w600)),
-                  ],
-                ),
-              ),
-            ],
+          Tab(
+            height: 44,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.manage_accounts_outlined, size: 18),
+                SizedBox(width: 8),
+                Text('User Effective Capabilities', style: TextStyle(fontWeight: FontWeight.w600)),
+              ],
+            ),
           ),
-        ),
+        ],
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())

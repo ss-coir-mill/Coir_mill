@@ -413,6 +413,7 @@ class AuditLogOut(BaseModel):
     after_data: Optional[Dict[str, Any]] = None
     metadata: Optional[Dict[str, Any]] = None
     is_reversible: bool = False
+    reversibility_reason: Optional[str] = None
     recycle_bin_item_id: Optional[int] = None
     details: Optional[str] = None
     created_at: Optional[Union[datetime, str]] = None
@@ -447,6 +448,8 @@ class RecycleBinItemOut(BaseModel):
     restored_at: Optional[Union[datetime, str]] = None
     reversal_ref: Optional[str] = None
     audit_log_id: Optional[int] = None
+    can_restore: bool = True
+    non_restorable_reason: Optional[str] = None
 
     class Config:
         from_attributes = True

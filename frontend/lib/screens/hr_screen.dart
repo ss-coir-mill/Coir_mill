@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../providers/company_provider.dart';
 import '../services/api_service.dart';
 import '../widgets/custom_scaffold.dart';
+import '../widgets/styled_tab_bar.dart';
 import 'attendance_view_screen.dart';
 import 'employees_screen.dart';
 import 'config_screen.dart';
@@ -39,8 +40,7 @@ class HrEmployeesScreen extends StatelessWidget {
       initialIndex: (initialTabIndex >= 0 && initialTabIndex < 4) ? initialTabIndex : 0,
       child: CustomScaffold(
         title: 'HR & Payroll',
-        bottom: const TabBar(
-          isScrollable: true,
+        bottom: const AppStyledTabBar(
           tabs: [
             Tab(text: 'Employees', icon: Icon(Icons.people)),
             Tab(text: 'Attendance', icon: Icon(Icons.calendar_month)),

@@ -4145,6 +4145,22 @@ class ApiService {
     throw Exception(_extractApiError(res, 'Failed to reverse record(s)', uri: uri));
   }
 
+  Future<Map<String, dynamic>> syncHistoricalRecycleBin({int? companyId}) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany(companyId: companyId);
+    final qp = companyId != null ? '?company_id=$companyId' : '';
+    final uri = Uri.parse('$_baseUrl/audit-logs/recycle-bin/sync-historical$qp');
+    var res = await http.post(uri, headers: headers).timeout(const Duration(seconds: 30));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany(companyId: companyId);
+      res = await http.post(uri, headers: headers).timeout(const Duration(seconds: 30));
+    }
+    if (res.statusCode == 200) {
+      return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+    }
+    throw Exception(_extractApiError(res, 'Failed to scan historical deletions', uri: uri));
+  }
+
   Future<Map<String, dynamic>> purgeRecycleBinItems(List<int> ids) async {
     await initBaseUrl();
     var headers = await _getAuthHeadersWithCompany();

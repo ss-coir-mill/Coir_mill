@@ -7,6 +7,7 @@ import '../services/format_service.dart';
 import '../services/pdf_invoice_service.dart';
 import '../widgets/custom_scaffold.dart';
 import '../widgets/asset_dialogs.dart';
+import '../widgets/styled_tab_bar.dart';
 
 @Deprecated('Use AssetDetailScreen instead as part of Universal Asset Management architecture')
 class AssetMachineDetailScreen extends StatefulWidget {
@@ -270,32 +271,26 @@ class _AssetMachineDetailScreenState extends State<AssetMachineDetailScreen>
           ),
 
           // Tab Bar
-          Container(
-            color: Colors.teal.shade700,
-            child: TabBar(
-              controller: _tabController,
-              isScrollable: true,
-              indicatorColor: Colors.white,
-              labelColor: Colors.white,
-              unselectedLabelColor: Colors.teal.shade200,
-              tabs: const [
-                Tab(icon: Icon(Icons.info_outline, size: 18), text: 'Overview'),
-                Tab(icon: Icon(Icons.attach_money, size: 18), text: 'Expenses'),
-                Tab(
-                  icon: Icon(Icons.build_rounded, size: 18),
-                  text: 'Maintenance',
-                ),
-                Tab(
-                  icon: Icon(Icons.handyman_rounded, size: 18),
-                  text: 'Spare Parts',
-                ),
-                Tab(
-                  icon: Icon(Icons.folder_shared, size: 18),
-                  text: 'Documents',
-                ),
-                Tab(icon: Icon(Icons.history, size: 18), text: 'History'),
-              ],
-            ),
+          AppStyledTabBar(
+            controller: _tabController,
+            backgroundColor: Colors.teal.shade700,
+            tabs: const [
+              Tab(icon: Icon(Icons.info_outline, size: 18), text: 'Overview'),
+              Tab(icon: Icon(Icons.attach_money, size: 18), text: 'Expenses'),
+              Tab(
+                icon: Icon(Icons.build_rounded, size: 18),
+                text: 'Maintenance',
+              ),
+              Tab(
+                icon: Icon(Icons.handyman_rounded, size: 18),
+                text: 'Spare Parts',
+              ),
+              Tab(
+                icon: Icon(Icons.folder_shared, size: 18),
+                text: 'Documents',
+              ),
+              Tab(icon: Icon(Icons.history, size: 18), text: 'History'),
+            ],
           ),
 
           // Tab Bar View

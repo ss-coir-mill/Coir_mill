@@ -4,6 +4,7 @@ import '../services/api_service.dart';
 import '../services/format_service.dart';
 import '../services/sync_service.dart';
 import '../widgets/custom_scaffold.dart';
+import '../widgets/styled_tab_bar.dart';
 import 'vehicle_management_screen.dart';
 import 'factory_management_screen.dart';
 import 'asset_vehicle_detail_screen.dart';
@@ -151,28 +152,19 @@ class _AssetManagementScreenState extends State<AssetManagementScreen>
       title: "Asset Management",
       body: Column(
         children: [
-          Material(
-            color: Theme.of(context).cardColor,
-            elevation: 2,
-            child: TabBar(
-              controller: _tabController,
-              isScrollable: false,
-              indicatorSize: TabBarIndicatorSize.tab,
-              labelColor: Theme.of(context).colorScheme.primary,
-              unselectedLabelColor: Colors.grey,
-              indicatorColor: Theme.of(context).colorScheme.primary,
-              indicatorWeight: 3,
-              tabs: const [
-                Tab(
-                  icon: Icon(Icons.analytics_outlined),
-                  text: "Overview",
-                ),
-                Tab(
-                  icon: Icon(Icons.precision_manufacturing),
-                  text: "Assets",
-                ),
-              ],
-            ),
+          AppStyledTabBar(
+            controller: _tabController,
+            isSecondary: true,
+            tabs: const [
+              Tab(
+                icon: Icon(Icons.analytics_outlined),
+                text: "Overview",
+              ),
+              Tab(
+                icon: Icon(Icons.precision_manufacturing),
+                text: "Assets",
+              ),
+            ],
           ),
           Expanded(
             child: TabBarView(

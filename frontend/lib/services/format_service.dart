@@ -1246,6 +1246,17 @@ class FormatService extends ChangeNotifier {
           color: isDark ? Colors.white : onPrim,
         ),
       ),
+      tabBarTheme: TabBarThemeData(
+        tabAlignment: TabAlignment.start,
+        dividerColor: Colors.transparent,
+        indicatorSize: TabBarIndicatorSize.tab,
+        labelColor: effectivePrimary,
+        unselectedLabelColor: mutedTextColor,
+        labelPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+        indicator: UnderlineTabIndicator(
+          borderSide: BorderSide(color: effectivePrimary, width: 3),
+        ),
+      ),
       drawerTheme: DrawerThemeData(
         backgroundColor: surfaceBg,
         surfaceTintColor: Colors.transparent,

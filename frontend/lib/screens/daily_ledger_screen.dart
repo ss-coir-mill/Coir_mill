@@ -20,6 +20,7 @@ import '../widgets/contextual_lookup_dropdown.dart';
 import '../widgets/payment_splits_editor.dart';
 import '../widgets/request_edit_delete_dialog.dart';
 import '../widgets/remark_display.dart';
+import '../widgets/styled_tab_bar.dart';
 import '../utils/employee_type_helper.dart';
 import 'financial_period_ledger_screen.dart';
 
@@ -638,7 +639,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
               onPressed: _loadData,
             ),
           ],
-          bottom: const TabBar(
+          bottom: const AppStyledTabBar(
             tabs: [
               Tab(icon: Icon(Icons.account_balance_wallet), text: 'Ledger Transactions'),
               Tab(icon: Icon(Icons.analytics), text: 'Financial Reports'),

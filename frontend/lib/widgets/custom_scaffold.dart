@@ -417,7 +417,30 @@ class _CustomScaffoldState extends State<CustomScaffold> {
           // ── Logged-in user info button (top right of app bar) ───────────────
           const _UserInfoButton(),
         ],
-        bottom: widget.bottom,
+        bottom: widget.bottom == null
+            ? null
+            : PreferredSize(
+                preferredSize: widget.bottom!.preferredSize,
+                child: Material(
+                  color: Color.alphaBlend(
+                    Colors.black.withValues(
+                      alpha: Theme.of(context).brightness == Brightness.dark ? 0.34 : 0.18,
+                    ),
+                    Theme.of(context).appBarTheme.backgroundColor ?? Theme.of(context).primaryColor,
+                  ),
+                  child: Container(
+                    width: double.infinity,
+                    decoration: BoxDecoration(
+                      border: Border(
+                        top: BorderSide(color: Colors.white.withValues(alpha: 0.16), width: 0.8),
+                        bottom: BorderSide(color: Colors.white.withValues(alpha: 0.16), width: 0.8),
+                      ),
+                    ),
+                    alignment: Alignment.centerLeft,
+                    child: widget.bottom!,
+                  ),
+                ),
+              ),
       ),
       drawer: Drawer(
         width: FormatService.instance.sidebarWidth.clamp(180.0, MediaQuery.of(context).size.width * 0.85),

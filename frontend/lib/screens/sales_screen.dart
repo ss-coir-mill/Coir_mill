@@ -15,6 +15,7 @@ import '../services/format_service.dart';
 import '../services/sync_service.dart';
 import '../services/transaction_service.dart';
 import '../widgets/invoice_payment_dialog.dart';
+import '../widgets/styled_tab_bar.dart';
 
 class SalesTab extends StatelessWidget {
   const SalesTab({super.key});
@@ -25,42 +26,32 @@ class SalesTab extends StatelessWidget {
       length: 2,
       child: Column(
         children: [
-          Container(
-            width: double.infinity,
-            color: Theme.of(context).primaryColor,
-            child: const TabBar(
-              isScrollable: true,
-              tabAlignment: TabAlignment.start,
-              padding: EdgeInsets.symmetric(horizontal: 8),
-              labelColor: Colors.white,
-              unselectedLabelColor: Colors.white70,
-              indicatorColor: Colors.amberAccent,
-              indicatorWeight: 3,
-              tabs: [
-                Tab(
-                  height: 40,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.point_of_sale, size: 17),
-                      SizedBox(width: 6),
-                      Text('Sales Order'),
-                    ],
-                  ),
+          const AppStyledTabBar(
+            isSecondary: true,
+            tabs: [
+              Tab(
+                height: 40,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.point_of_sale, size: 17),
+                    SizedBox(width: 6),
+                    Text('Sales Order'),
+                  ],
                 ),
-                Tab(
-                  height: 40,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.receipt, size: 17),
-                      SizedBox(width: 6),
-                      Text('Sales Invoices'),
-                    ],
-                  ),
+              ),
+              Tab(
+                height: 40,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.receipt, size: 17),
+                    SizedBox(width: 6),
+                    Text('Sales Invoices'),
+                  ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
           const Expanded(
             child: TabBarView(

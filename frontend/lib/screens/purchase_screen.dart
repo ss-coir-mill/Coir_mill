@@ -9,6 +9,7 @@ import '../widgets/bulk_payment_dialog.dart';
 import '../widgets/invoice_payment_dialog.dart';
 import '../widgets/party_balance_summary_card.dart';
 import '../widgets/remark_display.dart';
+import '../widgets/styled_tab_bar.dart';
 import 'purchase_invoice_screen.dart';
 import 'financial_period_ledger_screen.dart';
 
@@ -28,42 +29,32 @@ class PurchaseTab extends StatelessWidget {
       length: 2,
       child: Column(
         children: [
-          Container(
-            width: double.infinity,
-            color: Theme.of(context).primaryColor,
-            child: const TabBar(
-              isScrollable: true,
-              tabAlignment: TabAlignment.start,
-              padding: EdgeInsets.symmetric(horizontal: 8),
-              labelColor: Colors.white,
-              unselectedLabelColor: Colors.white70,
-              indicatorColor: Colors.amberAccent,
-              indicatorWeight: 3,
-              tabs: [
-                Tab(
-                  height: 40,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.shopping_cart, size: 17),
-                      SizedBox(width: 6),
-                      Text('Purchases'),
-                    ],
-                  ),
+          const AppStyledTabBar(
+            isSecondary: true,
+            tabs: [
+              Tab(
+                height: 40,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.shopping_cart, size: 17),
+                    SizedBox(width: 6),
+                    Text('Purchases'),
+                  ],
                 ),
-                Tab(
-                  height: 40,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.receipt, size: 17),
-                      SizedBox(width: 6),
-                      Text('Purchases Invoices'),
-                    ],
-                  ),
+              ),
+              Tab(
+                height: 40,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.receipt, size: 17),
+                    SizedBox(width: 6),
+                    Text('Purchases Invoices'),
+                  ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
           const Expanded(
             child: TabBarView(

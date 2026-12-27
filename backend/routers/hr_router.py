@@ -2247,8 +2247,32 @@ def _delete_payroll_rows(
     payrolls: list,
     current_user: models.User,
 ) -> list[int]:
-    """Safely verifies lock status, reopens attendance, unlinks source wage records, removes ledger links, and deletes payroll rows."""
+    """Safely verifies lock status, archives snapshots to Recycle Bin, reopens attendance, unlinks source wage records, removes ledger links, and deletes payroll rows."""
+    from services.audit_recycle_service import archive_to_recycle_bin
     from services.ledger_cascade_service import delete_hr_payroll_and_sync_ledger
+
+    for p in (payrolls or []):
+        if getattr(p, "id", None) is None:
+            continue
+        child_wages = (
+            db.query(models.WageRecord)
+            .filter(models.WageRecord.company_id == company_id, models.WageRecord.payroll_id == p.id)
+            .all()
+        )
+        emp = db.query(models.Employee).filter(models.Employee.id == getattr(p, "employee_id", None)).first()
+        emp_lbl = emp.name if emp else f"Emp #{getattr(p, 'employee_id', '')}"
+        archive_to_recycle_bin(
+            db,
+            entity_type="payrolls",
+            entity_id=p.id,
+            parent_record=p,
+            children={"wage_records": child_wages},
+            actor=current_user,
+            company_id=company_id,
+            organisation_id=getattr(current_user, "organization_id", None),
+            action="PAYROLL_DELETED",
+            summary=f"Deleted Payroll #{p.id} for {emp_lbl} ({getattr(p, 'from_date', '')} to {getattr(p, 'to_date', '')})",
+        )
     return delete_hr_payroll_and_sync_ledger(db, company_id, payrolls, current_user)
 
 
@@ -3391,6 +3415,18 @@ def delete_holiday(
         raise HTTPException(status_code=403, detail="Company-level users can only delete holidays belonging to their company.")
 
     before_del = {"holiday_date": holiday.holiday_date, "name": holiday.name, "scope": holiday.scope}
+    from services.audit_recycle_service import archive_to_recycle_bin
+    archive_to_recycle_bin(
+        db,
+        entity_type="holidays",
+        entity_id=holiday_id,
+        parent_record=holiday,
+        actor=current_user,
+        company_id=company.id,
+        organisation_id=org_id,
+        action="HOLIDAY_DELETED",
+        summary=f"Deleted Holiday '{holiday.name}' ({holiday.holiday_date})",
+    )
     reg_db.delete(holiday)
     reg_db.commit()
     GovernanceAuditHook.record_audit(
@@ -3477,6 +3513,20 @@ def delete_job_work_entry(
             status_code=status.HTTP_409_CONFLICT,
             detail="Cannot delete this Job Work entry because one or more split wages are already marked paid.",
         )
+
+    from services.audit_recycle_service import archive_to_recycle_bin
+    archive_to_recycle_bin(
+        db,
+        entity_type="job_work_entries",
+        entity_id=entry_id,
+        parent_record=entry,
+        children={"wage_records": matched_wages},
+        actor=current_user,
+        company_id=company.id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        action="JOB_WORK_DELETED",
+        summary=f"Deleted Job Work '{entry.job_type}' ({entry_date_str}) Rs.{float(entry.total_amount or 0):.2f}",
+    )
 
     for w in matched_wages:
         db.delete(w)
@@ -3846,6 +3896,28 @@ def delete_employee_advance(
     )
 
     validate_and_unlink_advance_from_payroll(db, current_user, adv)
+
+    from services.audit_recycle_service import archive_to_recycle_bin
+    adv_txns = db.query(models.Transaction).filter(
+        models.Transaction.company_id == company.id,
+        models.Transaction.source_module == "HR_PAYROLL",
+        models.Transaction.source_record_id == wage_id,
+        models.Transaction.source_transaction_type == "EMPLOYEE_ADVANCE",
+    ).all()
+    emp_obj = db.query(models.Employee).filter(models.Employee.id == adv.employee_id).first()
+    emp_lbl = emp_obj.name if emp_obj else f"Emp #{adv.employee_id}"
+    archive_to_recycle_bin(
+        db,
+        entity_type="wage_records",
+        entity_id=wage_id,
+        parent_record=adv,
+        children={"transactions": adv_txns},
+        actor=current_user,
+        company_id=company.id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        action="EMPLOYEE_ADVANCE_DELETED",
+        summary=f"Deleted Employee Advance #{wage_id} for {emp_lbl} Rs.{float(adv.amount or 0):.2f}",
+    )
 
     deleted_txn_ids = delete_linked_ledger_transactions(
         db,

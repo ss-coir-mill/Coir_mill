@@ -7,6 +7,7 @@ import '../services/format_service.dart';
 import '../services/pdf_invoice_service.dart';
 import '../widgets/custom_scaffold.dart';
 import '../widgets/asset_dialogs.dart';
+import '../widgets/styled_tab_bar.dart';
 import '../widgets/vehicle_maintenance_dialog.dart';
 import '../widgets/vehicle_document_dialog.dart';
 
@@ -317,26 +318,20 @@ class _AssetVehicleDetailScreenState extends State<AssetVehicleDetailScreen>
           ),
 
           // Tab Bar
-          Container(
-            color: Colors.teal.shade700,
-            child: TabBar(
-              controller: _tabController,
-              isScrollable: true,
-              indicatorColor: Colors.white,
-              labelColor: Colors.white,
-              unselectedLabelColor: Colors.teal.shade200,
-              tabs: const [
-                Tab(icon: Icon(Icons.info_outline, size: 18), text: 'Overview'),
-                Tab(
-                  icon: Icon(Icons.build_rounded, size: 18),
-                  text: 'Maintenance',
-                ),
-                Tab(
-                  icon: Icon(Icons.folder_shared, size: 18),
-                  text: 'Documents',
-                ),
-              ],
-            ),
+          AppStyledTabBar(
+            controller: _tabController,
+            backgroundColor: Colors.teal.shade700,
+            tabs: const [
+              Tab(icon: Icon(Icons.info_outline, size: 18), text: 'Overview'),
+              Tab(
+                icon: Icon(Icons.build_rounded, size: 18),
+                text: 'Maintenance',
+              ),
+              Tab(
+                icon: Icon(Icons.folder_shared, size: 18),
+                text: 'Documents',
+              ),
+            ],
           ),
 
           // Tab Bar View

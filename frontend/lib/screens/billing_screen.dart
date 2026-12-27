@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../widgets/custom_scaffold.dart';
+import '../widgets/styled_tab_bar.dart';
 import '../providers/company_provider.dart';
 import 'access_denied_screen.dart';
 import 'purchase_screen.dart';
@@ -112,22 +113,7 @@ class BillingScreen extends StatelessWidget {
       initialIndex: initialIndex,
       child: CustomScaffold(
         title: 'Billing & Operations',
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(44),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: TabBar(
-              isScrollable: true,
-              tabAlignment: TabAlignment.start,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              labelColor: Colors.white,
-              unselectedLabelColor: Colors.white70,
-              indicatorColor: Colors.amberAccent,
-              indicatorWeight: 3,
-              tabs: tabs,
-            ),
-          ),
-        ),
+        bottom: AppStyledTabBar(tabs: tabs),
         body: TabBarView(
           children: views,
         ),

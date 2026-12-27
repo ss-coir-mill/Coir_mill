@@ -17,6 +17,7 @@ import '../services/governance_service.dart';
 import '../widgets/payment_splits_editor.dart';
 import '../widgets/request_edit_delete_dialog.dart';
 import '../widgets/remark_display.dart';
+import '../widgets/styled_tab_bar.dart';
 import 'financial_period_ledger_screen.dart';
 
 String getWageRateUnit(String wageType) {
@@ -3773,8 +3774,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                 ),
             ],
           ],
-          bottom: const TabBar(
-            isScrollable: true,
+          bottom: const AppStyledTabBar(
             tabs: [
               Tab(text: 'Account Ledger'),
               Tab(text: 'Payroll History'),

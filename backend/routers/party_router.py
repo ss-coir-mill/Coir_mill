@@ -260,6 +260,18 @@ def delete_other_party(
             detail="Cannot delete Other Party because it has a non-zero Financial Period opening balance.",
         )
 
+    from services.audit_recycle_service import archive_to_recycle_bin
+    archive_to_recycle_bin(
+        db,
+        entity_type="other_parties",
+        entity_id=party_id,
+        parent_record=row,
+        actor=current_user,
+        company_id=company.id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        action="DELETE",
+        summary=f"Deleted Other Party '{row.name}'",
+    )
     db.delete(row)
     GovernanceAuditHook.record_audit(
         db=db,

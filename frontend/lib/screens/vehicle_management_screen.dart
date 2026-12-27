@@ -6,6 +6,7 @@ import '../services/format_service.dart';
 import '../services/sync_service.dart';
 import '../services/pdf_invoice_service.dart';
 import '../widgets/custom_scaffold.dart';
+import '../widgets/styled_tab_bar.dart';
 import '../widgets/asset_dialogs.dart';
 import '../widgets/vehicle_maintenance_dialog.dart';
 import '../widgets/vehicle_document_dialog.dart';
@@ -332,26 +333,17 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
         ? const Center(child: CircularProgressIndicator())
         : Column(
             children: [
-              Material(
-                color: Theme.of(context).cardColor,
-                elevation: 2,
-                child: TabBar(
-                  controller: _tabController,
-                  isScrollable: true,
-                  tabAlignment: TabAlignment.start,
-                  labelColor: Theme.of(context).colorScheme.primary,
-                  unselectedLabelColor: Colors.grey,
-                  indicatorColor: Theme.of(context).colorScheme.primary,
-                  indicatorWeight: 3,
-                  tabs: const [
-                    Tab(
-                      icon: Icon(Icons.directions_car),
-                      text: "Vehicle List",
-                    ),
-                    Tab(icon: Icon(Icons.build), text: "Vehicle Maintenance"),
-                    Tab(icon: Icon(Icons.analytics), text: "Vehicle Reports"),
-                  ],
-                ),
+              AppStyledTabBar(
+                controller: _tabController,
+                isSecondary: true,
+                tabs: const [
+                  Tab(
+                    icon: Icon(Icons.directions_car),
+                    text: "Vehicle List",
+                  ),
+                  Tab(icon: Icon(Icons.build), text: "Vehicle Maintenance"),
+                  Tab(icon: Icon(Icons.analytics), text: "Vehicle Reports"),
+                ],
               ),
               Expanded(
                 child: TabBarView(

@@ -308,3 +308,291 @@ def test_daily_ledger_and_sales_invoices_perf_endpoints(audit_client: TestClient
     assert dl_resp.status_code == 200, dl_resp.text
     dl = dl_resp.json()
     assert "transactions" in dl
+
+
+def test_extended_compensating_reversals_advance_payroll_invoice_and_double_guard(audit_client: TestClient):
+    headers = _auth_headers("audit_super_95")
+    db = _SessionLocal()
+    try:
+        emp = models.Employee(
+            id=95011,
+            company_id=950001,
+            name="Muthu Operator",
+            wage_type="Monthly",
+            wage_rate=12000.0,
+            is_active=True,
+        )
+        db.add(emp)
+        db.flush()
+
+        # 1. Employee Advance + original Debit transaction + audit log
+        adv = models.WageRecord(
+            id=95011,
+            company_id=950001,
+            employee_id=95011,
+            description="Advance",
+            amount=1000.0,
+            is_paid=False,
+            payroll_id=0,
+            remarks="Festival advance",
+        )
+        db.add(adv)
+        db.flush()
+        adv_tx = models.Transaction(
+            id=95011,
+            company_id=950001,
+            txn_date="2026-12-20",
+            txn_type="Debit",
+            module="HR",
+            category="Advance",
+            amount=1000.0,
+            payment_account="Cash Drawer 95",
+            related_record_id=95011,
+            source_module="HR_PAYROLL",
+            source_section="EMPLOYEE_ACCOUNT_LEDGER",
+            source_record_id=95011,
+            source_transaction_type="EMPLOYEE_ADVANCE",
+            description="Employee Advance - Muthu Operator",
+        )
+        db.add(adv_tx)
+        db.add(models.AuditLog(
+            organisation_id=9501,
+            company_id=950001,
+            user_id=9501,
+            username="audit_super_95",
+            action="EMPLOYEE_ADVANCE_CREATED",
+            entity_type="wage_records",
+            entity_id="95011",
+            details=json.dumps({"after": {"amount": 1000.0, "employee_id": 95011}}),
+        ))
+
+        # 2. Payroll Payment + original Debit transaction + audit log
+        pay_row = models.Payroll(
+            id=95012,
+            company_id=950001,
+            employee_id=95011,
+            from_date="2026-12-01",
+            to_date="2026-12-15",
+            create_date="2026-12-16",
+            wage_type="Monthly",
+            gross_salary=5000.0,
+            net_salary=5000.0,
+            paid_amount=5000.0,
+            balance=0.0,
+            status="Paid",
+            payment_account="Cash Drawer 95",
+            payment_date="2026-12-16",
+        )
+        db.add(pay_row)
+        db.flush()
+        db.add(models.Transaction(
+            id=95012,
+            company_id=950001,
+            txn_date="2026-12-16",
+            txn_type="Debit",
+            module="HR",
+            category="Salary",
+            amount=5000.0,
+            payment_account="Cash Drawer 95",
+            related_record_id=95012,
+            source_module="HR_PAYROLL",
+            source_section="PAYROLL",
+            source_record_id=95012,
+            source_transaction_type="PAYROLL_PAYMENT",
+            description="Salary Payment - Muthu Operator",
+        ))
+        db.add(models.AuditLog(
+            organisation_id=9501,
+            company_id=950001,
+            user_id=9501,
+            username="audit_super_95",
+            action="PAYROLL_PAYMENT_RECORDED",
+            entity_type="payrolls",
+            entity_id="95012",
+            details=json.dumps({"after": {"paid_amount": 5000.0, "status": "Paid"}}),
+        ))
+
+        # 3. GST Invoice + InvoicePayment + AuditLog(PAYMENT)
+        ginv = models.GstInvoice(
+            id=95013,
+            company_id=950001,
+            invoice_no="INV-95013",
+            date="2026-12-18",
+            customer_id=1,
+            customer_snapshot="Test Client 95",
+            subtotal=2000.0,
+            grand_total=2000.0,
+            paid_amount=2000.0,
+            discount=0.0,
+            balance_amount=0.0,
+            status="Paid",
+            payment_account="Cash Drawer 95",
+        )
+        db.add(ginv)
+        db.flush()
+        ip = models.InvoicePayment(
+            id=95013,
+            company_id=950001,
+            invoice_type="gst_invoice",
+            invoice_id=95013,
+            party_type="client",
+            party_id=1,
+            party_name="Test Client 95",
+            invoice_no="INV-95013",
+            payment_date="2026-12-19",
+            amount=2000.0,
+            discount_amount=0.0,
+            payment_account="Cash Drawer 95",
+        )
+        db.add(ip)
+        db.flush()
+        inv_audit = models.AuditLog(
+            organisation_id=9501,
+            company_id=950001,
+            user_id=9501,
+            username="audit_super_95",
+            action="PAYMENT",
+            entity_type="gst_invoices",
+            entity_id="95013",
+            details=json.dumps({"after": {"paid_amount": 2000.0, "status": "Paid", "payment_id": 95013}}),
+        )
+        db.add(inv_audit)
+        db.commit()
+        inv_audit_id = inv_audit.id
+    finally:
+        db.close()
+
+    # Check paginated audit logs show is_reversible=True and helpful reversibility_reason
+    pg = audit_client.get("/audit-logs/paginated?company_id=950001&limit=50&offset=0", headers=headers)
+    assert pg.status_code == 200
+    items = pg.json()["items"]
+    adv_item = next(x for x in items if x["entity_type"] == "wage_records" and x["entity_id"] == "95011")
+    pay_item = next(x for x in items if x["entity_type"] == "payrolls" and x["entity_id"] == "95012")
+    inv_item = next(x for x in items if x["entity_type"] == "gst_invoices" and x["entity_id"] == "95013")
+    assert adv_item["is_reversible"] is True
+    assert pay_item["is_reversible"] is True
+    assert inv_item["is_reversible"] is True
+    assert adv_item["reversibility_reason"]
+
+    # Reverse all three
+    r1 = audit_client.post(
+        "/audit-logs/reverse?company_id=950001",
+        json={"items": [
+            {"entity_type": "wage_records", "entity_id": 95011, "reason": "Wrong advance entry"},
+            {"entity_type": "payrolls", "entity_id": 95012, "reason": "Wrong bank account"},
+            {"entity_type": "gst_invoices", "entity_id": 95013, "audit_log_id": inv_audit_id, "reason": "Cheque bounced"},
+        ]},
+        headers=headers,
+    )
+    assert r1.status_code == 200, r1.text
+    assert r1.json()["reversed_count"] == 3
+
+    # Verify DB effects + double-reversal block
+    db = _SessionLocal()
+    try:
+        p_after = db.query(models.Payroll).filter(models.Payroll.id == 95012).first()
+        assert p_after.status == "Unpaid"
+        assert float(p_after.paid_amount) == 0.0
+        assert float(p_after.balance) == 5000.0
+        inv_after = db.query(models.GstInvoice).filter(models.GstInvoice.id == 95013).first()
+        assert inv_after.status == "Unpaid"
+        assert float(inv_after.balance_amount) == 2000.0
+        ded_wr = db.query(models.WageRecord).filter(
+            models.WageRecord.employee_id == 95011,
+            models.WageRecord.description == "Advance Deduction",
+        ).first()
+        assert ded_wr is not None and float(ded_wr.amount) == 1000.0
+    finally:
+        db.close()
+
+    # Re-fetch audit logs: previously reversible items are now non-reversible with explanation
+    pg2 = audit_client.get("/audit-logs/paginated?company_id=950001&limit=50&offset=0", headers=headers)
+    items2 = pg2.json()["items"]
+    adv_item2 = next(x for x in items2 if x["entity_type"] == "wage_records" and x["entity_id"] == "95011" and x["action"] == "EMPLOYEE_ADVANCE_CREATED")
+    assert adv_item2["is_reversible"] is False
+    assert "already" in adv_item2["reversibility_reason"].lower()
+
+    dup = audit_client.post(
+        "/audit-logs/reverse?company_id=950001",
+        json={"items": [{"entity_type": "wage_records", "entity_id": 95011, "reason": "Dup"}]},
+        headers=headers,
+    )
+    assert dup.status_code == 400
+
+
+def test_recycle_bin_historical_sync_partial_snapshot_and_other_party_delete(audit_client: TestClient):
+    headers = _auth_headers("audit_super_95")
+    from models_assets import AssetType, UniversalAsset
+
+    db = _SessionLocal()
+    try:
+        atype = db.query(AssetType).filter(AssetType.company_id == 950001).first()
+        if not atype:
+            atype = AssetType(company_id=950001, name="Machinery95", code="MCH95")
+            db.add(atype)
+            db.flush()
+        if not db.query(UniversalAsset).filter(UniversalAsset.id == 95020).first():
+            db.add(UniversalAsset(
+                id=95020,
+                company_id=950001,
+                organization_id=9501,
+                asset_type_id=atype.id,
+                asset_code="AST-95020",
+                name="Decommissioned Motor 95",
+                status="Decommissioned",
+                is_active=False,
+            ))
+        # Partial pre-Recycle-Bin deletion audit log (like PAYROLL_DELETED summary only)
+        db.add(models.AuditLog(
+            organisation_id=9501,
+            company_id=950001,
+            user_id=9501,
+            username="audit_super_95",
+            action="PAYROLL_DELETED",
+            entity_type="payrolls",
+            entity_id="95999",
+            details=json.dumps({"before": {"employee_id": 95011, "from_date": "2026-11-01", "to_date": "2026-11-15", "net_salary": 4500.0}}),
+        ))
+        db.commit()
+    finally:
+        db.close()
+
+    sync_resp = audit_client.post("/audit-logs/recycle-bin/sync-historical?company_id=950001", headers=headers)
+    assert sync_resp.status_code == 200, sync_resp.text
+    stats = sync_resp.json()
+    assert stats["soft_deleted_assets_indexed"] >= 1
+    assert stats["historical_snapshot_only_indexed"] >= 1
+
+    # Also test live Other Party deletion archives cleanly & restores
+    op_create = audit_client.post("/parties/other?company_id=950001", json={"name": "Recycle Bin Party 95", "phone": "9998887776"}, headers=headers)
+    assert op_create.status_code == 200, op_create.text
+    op_id = op_create.json()["id"]
+    op_del = audit_client.delete(f"/parties/other/{op_id}?company_id=950001", headers=headers)
+    assert op_del.status_code == 200, op_del.text
+
+    rb = audit_client.get("/audit-logs/recycle-bin?company_id=950001&status=BINNED&limit=100", headers=headers)
+    assert rb.status_code == 200, rb.text
+    r_items = rb.json()["items"]
+
+    asset_item = next((x for x in r_items if x["entity_type"] == "universal_assets" and str(x["entity_id"]) == "95020"), None)
+    assert asset_item is not None
+    assert asset_item["can_restore"] is True
+    assert asset_item["restore_strategy"] == "reactivate"
+
+    partial_item = next((x for x in r_items if x["entity_type"] == "payrolls" and str(x["entity_id"]) == "95999"), None)
+    assert partial_item is not None
+    assert partial_item["can_restore"] is False
+    assert partial_item["restore_strategy"] == "unsupported_partial_snapshot"
+    assert partial_item["non_restorable_reason"]
+
+    # Partial snapshot restore must return clear 400 error
+    bad_rest = audit_client.post(f"/audit-logs/recycle-bin/{partial_item['id']}/restore?company_id=950001", headers=headers)
+    assert bad_rest.status_code == 400
+
+    # Other party restore succeeds
+    op_bin = next(x for x in r_items if x["entity_type"] == "other_parties" and str(x["entity_id"]) == str(op_id))
+    assert op_bin["can_restore"] is True
+    good_rest = audit_client.post(f"/audit-logs/recycle-bin/{op_bin['id']}/restore?company_id=950001", headers=headers)
+    assert good_rest.status_code == 200, good_rest.text
+    rb_op = audit_client.get("/parties/other?company_id=950001", headers=headers)
+    assert any(p["name"] == "Recycle Bin Party 95" for p in rb_op.json())

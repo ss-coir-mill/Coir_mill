@@ -10,6 +10,7 @@ import 'employees_screen.dart';
 import 'financial_period_ledger_screen.dart';
 import 'purchase_screen.dart';
 import 'sales_screen.dart';
+import '../widgets/styled_tab_bar.dart';
 
 class PartyManagementScreen extends StatelessWidget {
   final int initialTabIndex;
@@ -78,10 +79,7 @@ class PartyManagementScreen extends StatelessWidget {
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Party Management'),
-          bottom: TabBar(
-            isScrollable: true,
-            tabs: tabs,
-          ),
+          bottom: AppStyledTabBar(tabs: tabs),
         ),
         body: TabBarView(children: views),
       ),

@@ -52,6 +52,8 @@ ENTITY_METADATA: Dict[str, Tuple[str, str]] = {
     "holidays": ("Holiday", "HR & Payroll"),
     "job_work": ("Job Work", "HR & Payroll"),
     "job_work_entries": ("Job Work Entry", "HR & Payroll"),
+    "job_type": ("Job Work Type", "HR & Payroll"),
+    "job_types": ("Job Work Type", "HR & Payroll"),
     "vendor": ("Vendor", "Billing & Operations"),
     "vendors": ("Vendor", "Billing & Operations"),
     "client": ("Client", "Billing & Operations"),
@@ -89,8 +91,20 @@ ENTITY_METADATA: Dict[str, Tuple[str, str]] = {
     "asset_maintenance": ("Asset Maintenance", "Asset Management"),
     "asset_maintenance_record": ("Asset Maintenance", "Asset Management"),
     "asset_maintenance_records": ("Asset Maintenance", "Asset Management"),
+    "asset_maintenance_particular": ("Maintenance Particular", "Asset Management"),
+    "asset_maintenance_particulars": ("Maintenance Particular", "Asset Management"),
     "asset_maintenance_payment": ("Maintenance Payment", "Asset Management"),
     "asset_maintenance_payments": ("Maintenance Payment", "Asset Management"),
+    "role": ("Role & Permissions", "Administration"),
+    "roles": ("Role & Permissions", "Administration"),
+    "user": ("User Account", "Administration"),
+    "users": ("User Account", "Administration"),
+    "company": ("Company", "Administration"),
+    "companies": ("Company", "Administration"),
+    "organisation": ("Organisation", "Administration"),
+    "organization": ("Organisation", "Administration"),
+    "app_configuration": ("Format & System Settings", "Administration"),
+    "payroll_settlement": ("Payroll Settlement", "HR & Payroll"),
     "asset_type": ("Asset Category", "Asset Configuration"),
     "asset_types": ("Asset Category", "Asset Configuration"),
     "vehicle": ("Vehicle", "Asset Management"),
@@ -252,6 +266,21 @@ def extract_entity_label(entity_type: Optional[str], data: Optional[Dict[str, An
     return ent_name
 
 
+def _format_human_splits_or_list(val: Any) -> Optional[str]:
+    if isinstance(val, list) and val and all(isinstance(x, dict) for x in val):
+        if any("payment_account" in x or "amount" in x for x in val):
+            parts = []
+            for x in val:
+                acc = x.get("payment_account") or x.get("account_name") or "Account"
+                mode = x.get("payment_mode") or x.get("mode")
+                amt = x.get("amount")
+                amt_str = f"Rs.{float(amt):,.2f}" if isinstance(amt, (int, float)) else str(amt or "0")
+                label = f"{acc} ({mode}): {amt_str}" if mode else f"{acc}: {amt_str}"
+                parts.append(label)
+            return "; ".join(parts)
+    return None
+
+
 def extract_diff_changes(
     before_data: Optional[Dict[str, Any]],
     after_data: Optional[Dict[str, Any]],
@@ -271,12 +300,14 @@ def extract_diff_changes(
                     continue
             elif bv == av:
                 continue
+            b_human = _format_human_splits_or_list(bv)
+            a_human = _format_human_splits_or_list(av)
             changes.append(
                 {
                     "field_key": k,
                     "field": _field_label(k),
-                    "before": _format_value(bv),
-                    "after": _format_value(av),
+                    "before": b_human if b_human is not None else _format_value(bv),
+                    "after": a_human if a_human is not None else _format_value(av),
                 }
             )
     elif a and not b:
@@ -285,12 +316,13 @@ def extract_diff_changes(
                 continue
             if any(t in k.lower() for t in SENSITIVE_KEY_TERMS):
                 continue
+            a_human = _format_human_splits_or_list(a[k])
             changes.append(
                 {
                     "field_key": k,
                     "field": _field_label(k),
                     "before": None,
-                    "after": _format_value(a[k]),
+                    "after": a_human if a_human is not None else _format_value(a[k]),
                 }
             )
     elif b and not a:
@@ -299,11 +331,12 @@ def extract_diff_changes(
                 continue
             if any(t in k.lower() for t in SENSITIVE_KEY_TERMS):
                 continue
+            b_human = _format_human_splits_or_list(b[k])
             changes.append(
                 {
                     "field_key": k,
                     "field": _field_label(k),
-                    "before": _format_value(b[k]),
+                    "before": b_human if b_human is not None else _format_value(b[k]),
                     "after": None,
                 }
             )
@@ -513,6 +546,481 @@ def archive_to_recycle_bin(
     return item
 
 
+def _extract_before_after_from_details(details_raw: Any) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    if not details_raw:
+        return None, None
+    parsed = details_raw
+    if isinstance(details_raw, str):
+        try:
+            parsed = json.loads(details_raw)
+        except Exception:
+            return None, None
+    if not isinstance(parsed, dict):
+        return None, None
+    before = parsed.get("before") if isinstance(parsed.get("before"), dict) else None
+    after = parsed.get("after") if isinstance(parsed.get("after"), dict) else None
+    if before is None and after is None:
+        # Legacy single-dict audit details
+        after = parsed
+    return before, after
+
+
+def build_live_status_lookup(db: Session, logs: Iterable[models.AuditLog]) -> Dict[str, Any]:
+    tx_ids: set[int] = set()
+    stock_ids: set[int] = set()
+    wage_ids: set[int] = set()
+    payroll_ids: set[int] = set()
+    gst_inv_ids: set[int] = set()
+    purch_inv_ids: set[int] = set()
+    pay_ids: set[int] = set()
+
+    for log in logs:
+        et = (getattr(log, "entity_type", None) or "").strip().lower()
+        try:
+            eid = int(str(getattr(log, "entity_id", "")).strip())
+        except Exception:
+            eid = None
+        if eid is None:
+            continue
+        if et in ("transaction", "transactions"):
+            tx_ids.add(eid)
+        elif et in ("stock_adjustment", "stock_adjustments"):
+            stock_ids.add(eid)
+        elif et in ("wage_record", "wage_records"):
+            wage_ids.add(eid)
+        elif et in ("payroll", "payrolls"):
+            payroll_ids.add(eid)
+        elif et in ("gst_invoice", "gst_invoices"):
+            gst_inv_ids.add(eid)
+            _b, after = _extract_before_after_from_details(getattr(log, "details", None))
+            if isinstance(after, dict) and after.get("payment_id") is not None:
+                try:
+                    pay_ids.add(int(after["payment_id"]))
+                except Exception:
+                    pass
+        elif et in ("purchase_invoice", "purchase_invoices"):
+            purch_inv_ids.add(eid)
+            _b, after = _extract_before_after_from_details(getattr(log, "details", None))
+            if isinstance(after, dict) and after.get("payment_id") is not None:
+                try:
+                    pay_ids.add(int(after["payment_id"]))
+                except Exception:
+                    pass
+
+    lookup: Dict[str, Any] = {
+        "tx_exists": set(),
+        "tx_is_reversal": set(),
+        "tx_reversed": set(),
+        "stock_exists": set(),
+        "stock_reversed": set(),
+        "wage_map": {},
+        "wage_reversed": set(),
+        "payroll_map": {},
+        "payroll_reversed": set(),
+        "gst_inv_map": {},
+        "purch_inv_map": {},
+        "inv_pay_map": {},
+        "inv_pay_reversed_ids": set(),
+    }
+
+    if tx_ids:
+        for tid, stt in db.query(models.Transaction.id, models.Transaction.source_transaction_type).filter(
+            models.Transaction.id.in_(tx_ids)
+        ).all():
+            lookup["tx_exists"].add(int(tid))
+            if stt == "COMPENSATING_REVERSAL":
+                lookup["tx_is_reversal"].add(int(tid))
+        for (src_id,) in db.query(models.Transaction.source_record_id).filter(
+            models.Transaction.source_record_id.in_(tx_ids),
+            models.Transaction.source_transaction_type == "COMPENSATING_REVERSAL",
+        ).all():
+            if src_id is not None:
+                lookup["tx_reversed"].add(int(src_id))
+
+    if stock_ids:
+        for sid, is_rev in db.query(models.StockAdjustment.id, models.StockAdjustment.is_reversed).filter(
+            models.StockAdjustment.id.in_(stock_ids)
+        ).all():
+            lookup["stock_exists"].add(int(sid))
+            if is_rev:
+                lookup["stock_reversed"].add(int(sid))
+
+    if wage_ids:
+        for wid, desc, is_paid, pid in db.query(
+            models.WageRecord.id,
+            models.WageRecord.description,
+            models.WageRecord.is_paid,
+            models.WageRecord.payroll_id,
+        ).filter(models.WageRecord.id.in_(wage_ids)).all():
+            lookup["wage_map"][int(wid)] = (desc or "", bool(is_paid), pid)
+        for (src_id,) in db.query(models.Transaction.source_record_id).filter(
+            models.Transaction.source_record_id.in_(wage_ids),
+            models.Transaction.source_transaction_type == "EMPLOYEE_ADVANCE_REVERSAL",
+        ).all():
+            if src_id is not None:
+                lookup["wage_reversed"].add(int(src_id))
+        for wid in wage_ids:
+            rev_hit = db.query(models.WageRecord.id).filter(
+                models.WageRecord.description == "Advance Deduction",
+                models.WageRecord.remarks.like(f"%REV-ADV-{wid}%"),
+            ).first()
+            if rev_hit:
+                lookup["wage_reversed"].add(int(wid))
+
+    if payroll_ids:
+        for pid, paid_amt, st in db.query(
+            models.Payroll.id, models.Payroll.paid_amount, models.Payroll.status
+        ).filter(models.Payroll.id.in_(payroll_ids)).all():
+            lookup["payroll_map"][int(pid)] = (float(paid_amt or 0.0), st or "Unpaid")
+        for (src_id,) in db.query(models.Transaction.source_record_id).filter(
+            models.Transaction.source_record_id.in_(payroll_ids),
+            models.Transaction.source_transaction_type == "PAYROLL_PAYMENT_REVERSAL",
+        ).all():
+            if src_id is not None:
+                lookup["payroll_reversed"].add(int(src_id))
+
+    if gst_inv_ids:
+        for gid, paid_amt, st in db.query(
+            models.GstInvoice.id, models.GstInvoice.paid_amount, models.GstInvoice.status
+        ).filter(models.GstInvoice.id.in_(gst_inv_ids)).all():
+            lookup["gst_inv_map"][int(gid)] = (float(paid_amt or 0.0), st or "Unpaid")
+
+    if purch_inv_ids:
+        for pid, paid_amt, st in db.query(
+            models.PurchaseInvoice.id, models.PurchaseInvoice.paid_amount, models.PurchaseInvoice.status
+        ).filter(models.PurchaseInvoice.id.in_(purch_inv_ids)).all():
+            lookup["purch_inv_map"][int(pid)] = (float(paid_amt or 0.0), st or "Unpaid")
+
+    if pay_ids:
+        for pid, amt, disc, itype, iid in db.query(
+            models.InvoicePayment.id,
+            models.InvoicePayment.amount,
+            models.InvoicePayment.discount_amount,
+            models.InvoicePayment.invoice_type,
+            models.InvoicePayment.invoice_id,
+        ).filter(models.InvoicePayment.id.in_(pay_ids)).all():
+            lookup["inv_pay_map"][int(pid)] = (float(amt or 0.0), float(disc or 0.0), itype, int(iid))
+        rev_refs = [f"REV-INVPAY-{pid}" for pid in pay_ids]
+        for (ref_no,) in db.query(models.InvoicePayment.reference_no).filter(
+            models.InvoicePayment.reference_no.in_(rev_refs)
+        ).all():
+            if ref_no and ref_no.startswith("REV-INVPAY-"):
+                try:
+                    lookup["inv_pay_reversed_ids"].add(int(ref_no.replace("REV-INVPAY-", "").strip()))
+                except Exception:
+                    pass
+
+    return lookup
+
+
+def evaluate_audit_reversibility(
+    entity_type: Optional[str],
+    action: Optional[str],
+    entity_id: Any,
+    after_data: Optional[Dict[str, Any]] = None,
+    live_lookup: Optional[Dict[str, Any]] = None,
+) -> Tuple[bool, str]:
+    etype = (entity_type or "").strip().lower()
+    act = (action or "").strip().upper()
+    try:
+        int_id: Optional[int] = int(str(entity_id).strip()) if entity_id is not None and str(entity_id).strip() != "" else None
+    except Exception:
+        int_id = None
+
+    if act == "COMPENSATING_REVERSAL":
+        return False, "Audit record of an already completed compensating reversal."
+    if act == "RESTORE_FROM_RECYCLE_BIN":
+        return False, "Audit record of a completed Safe Recycle Bin restore."
+
+    if etype in ("transaction", "transactions"):
+        if "DEL" in act:
+            return False, "Deleted transactions cannot use compensating reversal; inspect or restore from Safe Recycle Bin."
+        if live_lookup is not None:
+            if int_id in live_lookup["tx_is_reversal"]:
+                return False, "This ledger entry is itself a compensating reversal and cannot be reversed again."
+            if int_id in live_lookup["tx_reversed"]:
+                return False, "A compensating reversal has already been posted for this transaction."
+            if int_id is not None and int_id not in live_lookup["tx_exists"]:
+                return False, "This transaction no longer exists in Daily Ledger (it was deleted); check Safe Recycle Bin."
+        return True, "Posts an opposing Debit/Credit entry in Daily Ledger and recalculates account balance without deleting history."
+
+    if etype in ("stock_adjustment", "stock_adjustments"):
+        if "DEL" in act or act == "DELETE":
+            return False, "Deleted stock adjustments cannot use compensating reversal."
+        if act == "STOCK_ADJUSTMENT_REVERSED":
+            return False, "This stock adjustment has already been reversed."
+        if live_lookup is not None:
+            if int_id in live_lookup["stock_reversed"]:
+                return False, "This stock adjustment has already been reversed."
+            if int_id is not None and int_id not in live_lookup["stock_exists"]:
+                return False, "The stock adjustment record no longer exists."
+        return True, "Creates an opposing stock adjustment entry and recalculates product stock without erasing audit history."
+
+    if etype in ("wage_record", "wage_records"):
+        if "DEL" in act:
+            return False, "Deleted advance records cannot be reversed; check Safe Recycle Bin to inspect or restore."
+        if act in ("EMPLOYEE_ADVANCE_CREATED", "EMPLOYEE_ADVANCE_UPDATED", "CREATE"):
+            if live_lookup is not None and int_id is not None:
+                row = live_lookup["wage_map"].get(int_id)
+                if not row:
+                    return False, "This employee advance no longer exists (deleted); check Safe Recycle Bin."
+                desc, is_paid, pid = row
+                if "deduction" in desc.lower() or "advance" not in desc.lower():
+                    return False, "Only active Employee Advance issuances support compensating advance reversal."
+                if int_id in live_lookup["wage_reversed"]:
+                    return False, "This employee advance has already been reversed."
+                if is_paid or (pid or 0) > 0:
+                    return False, f"Advance already linked to Payroll #{pid}; reverse or adjust the payroll settlement instead."
+            return True, "Posts an offsetting Advance Deduction & Credit ledger entry, restoring the employee advance balance and payment account."
+        return False, "Only Employee Advance issuance records support compensating reversal."
+
+    if etype in ("payroll", "payrolls"):
+        if act == "PAYROLL_PAYMENT_RECORDED":
+            if live_lookup is not None and int_id is not None:
+                row = live_lookup["payroll_map"].get(int_id)
+                if not row:
+                    return False, "This payroll record no longer exists (deleted); check Safe Recycle Bin."
+                paid_amt, _st = row
+                if int_id in live_lookup["payroll_reversed"] or paid_amt <= 0:
+                    return False, "Payroll payment has already been reversed or currently has zero paid amount."
+            return True, "Credits back the paid salary to payment account(s), posts a Payment Reversal entry, and reopens payroll balance as Unpaid."
+        if "DEL" in act:
+            return False, "Deleted payrolls are inspected or restored in Safe Recycle Bin; calculations can be regenerated in HR & Payroll."
+        return False, "Calculated unpaid payrolls can be edited or deleted directly under HR & Payroll -> Payroll."
+
+    if etype in ("gst_invoice", "gst_invoices", "purchase_invoice", "purchase_invoices"):
+        if act == "PAYMENT":
+            pay_id: Optional[int] = None
+            if isinstance(after_data, dict) and after_data.get("payment_id") is not None:
+                try:
+                    pay_id = int(after_data["payment_id"])
+                except Exception:
+                    pay_id = None
+            if live_lookup is not None and int_id is not None:
+                inv_map = live_lookup["purch_inv_map"] if "purchase" in etype else live_lookup["gst_inv_map"]
+                inv_row = inv_map.get(int_id)
+                if not inv_row:
+                    return False, "This invoice no longer exists (deleted); check Safe Recycle Bin."
+                if pay_id is not None:
+                    if pay_id in live_lookup["inv_pay_reversed_ids"]:
+                        return False, f"Invoice payment #{pay_id} has already been reversed."
+                    if pay_id not in live_lookup["inv_pay_map"]:
+                        return False, f"Invoice payment #{pay_id} is no longer present."
+                elif float(inv_row[0] or 0) <= 0:
+                    return False, "Invoice currently has zero paid amount to reverse."
+            return True, "Posts an offsetting reversal payment & opposing Daily Ledger entry and restores the invoice due balance."
+        if "DEL" in act:
+            return False, "Deleted invoices are reviewed or restored from Safe Recycle Bin rather than compensating reversal."
+        return False, "Edit the invoice directly or reverse individual invoice payment events instead of the full invoice."
+
+    if "DEL" in act:
+        return False, "Deleted records are recovered through Safe Recycle Bin rather than compensating reversal."
+    if etype in ("period_opening_balances", "period_opening_balance", "financial_periods", "financial_period"):
+        return False, "Opening balances and financial periods are edited directly under Setting & Config -> Finance -> Financial Periods & Balances."
+    if etype in ("attendances", "attendance"):
+        return False, "Attendance and permission records can be corrected directly on the Attendance screen before payroll is finalised."
+    if etype in ("role", "roles", "user", "users", "company", "companies", "organisation", "organization", "app_configuration"):
+        return False, "Settings, company, and permission changes must be updated directly under Settings & Configuration."
+    if etype in ("employee", "employees", "vendor", "vendors", "client", "clients", "other_party", "other_parties", "job_types", "job_type"):
+        return False, "Master profile and compensation edits are changed directly in Party Management, Job Work Types, or HR & Employees."
+    return False, "Compensating reversal applies to financial ledger entries, employee advances, payments, and stock adjustments only."
+
+
+def evaluate_recycle_item_restorable(item: models.RecycleBinItem) -> Tuple[bool, Optional[str]]:
+    if item.status != "BINNED":
+        return False, f"This record was already {item.status.lower()}."
+    if item.restore_strategy == "unsupported_partial_snapshot":
+        return (
+            False,
+            "Recorded before Safe Recycle Bin was enabled — only summary fields exist in historical audit logs, so auto-restore is blocked to prevent incomplete data.",
+        )
+    if item.restore_strategy == "compensating_reversal":
+        return False, "Financial and stock reversals preserve history through compensating entries rather than Recycle Bin restore."
+    try:
+        payload = json.loads(item.snapshot_json or "{}")
+    except Exception:
+        return False, "Saved snapshot is malformed JSON and cannot be restored automatically."
+    parent = payload.get("parent") if isinstance(payload, dict) else None
+    if not isinstance(parent, dict) or not parent:
+        return False, "Full parent record fields were not captured in this snapshot."
+    return True, None
+
+
+def sync_existing_deleted_to_recycle_bin(
+    db: Session,
+    *,
+    company_id: Optional[int] = None,
+    organisation_id: Optional[int] = None,
+) -> Dict[str, int]:
+    """
+    Idempotently indexes real existing soft-decommissioned UniversalAssets and genuine
+    historical deletions from audit_logs whose target record no longer exists.
+    Never fabricates data; marks incomplete pre-Recycle-Bin summary snapshots honestly.
+    """
+    added_soft = 0
+    added_restorable = 0
+    added_snapshot_only = 0
+
+    existing_bin_rows = db.query(
+        models.RecycleBinItem.entity_type,
+        models.RecycleBinItem.entity_id,
+        models.RecycleBinItem.audit_log_id,
+    ).all()
+    existing_pairs = {(str(et or "").lower(), str(eid or "")) for et, eid, _aid in existing_bin_rows}
+    existing_audit_ids = {int(aid) for _et, _eid, aid in existing_bin_rows if aid is not None}
+
+    # 1. Soft-decommissioned UniversalAssets (is_active == False)
+    asset_q = db.query(UniversalAsset).filter(UniversalAsset.is_active == False)  # noqa: E712
+    if company_id is not None:
+        asset_q = asset_q.filter(UniversalAsset.company_id == company_id)
+    if organisation_id is not None:
+        asset_q = asset_q.filter(UniversalAsset.organization_id == organisation_id)
+    for asset in asset_q.all():
+        if ("universal_assets", str(asset.id)) in existing_pairs or ("universal_asset", str(asset.id)) in existing_pairs:
+            continue
+        p_dict = model_to_snapshot_dict(asset)
+        item = models.RecycleBinItem(
+            organisation_id=asset.organization_id or organisation_id,
+            company_id=asset.company_id,
+            module="Asset Management",
+            entity_type="universal_assets",
+            entity_id=str(asset.id),
+            entity_label=f"{asset.name} ({asset.asset_code})" if asset.asset_code else asset.name,
+            action="DECOMMISSION",
+            record_kind="soft_deleted",
+            restore_strategy="reactivate",
+            status="BINNED",
+            summary=f"Decommissioned asset '{asset.name}' ({asset.asset_code or asset.id}) — reactivating restores it to Active Assets.",
+            snapshot_json=json.dumps(sanitize_payload({"parent": p_dict, "children": {}}), default=str),
+            deleted_by_username="system",
+            deleted_at=asset.updated_at or asset.created_at or datetime.datetime.now(datetime.timezone.utc),
+        )
+        db.add(item)
+        existing_pairs.add(("universal_assets", str(asset.id)))
+        added_soft += 1
+
+    # 2. Genuine historical AuditLog deletions whose record is missing from its live table
+    model_specs: Dict[str, Tuple[str, Any, set[str]]] = {
+        "transaction": ("transactions", models.Transaction, {"txn_date", "txn_type", "amount"}),
+        "transactions": ("transactions", models.Transaction, {"txn_date", "txn_type", "amount"}),
+        "wage_record": ("wage_records", models.WageRecord, {"employee_id", "amount", "description"}),
+        "wage_records": ("wage_records", models.WageRecord, {"employee_id", "amount", "description"}),
+        "employee": ("employees", models.Employee, {"name"}),
+        "employees": ("employees", models.Employee, {"name"}),
+        "role": ("roles", models.Role, {"name", "scope"}),
+        "roles": ("roles", models.Role, {"name", "scope"}),
+        "holiday": ("holidays", models.Holiday, {"holiday_date", "name"}),
+        "holidays": ("holidays", models.Holiday, {"holiday_date", "name"}),
+        "job_work_entries": ("job_work_entries", models.JobWorkEntrie, {"job_type", "total_amount", "date"}),
+        "job_work": ("job_work_entries", models.JobWorkEntrie, {"job_type", "total_amount", "date"}),
+        "payroll": ("payrolls", models.Payroll, {"wage_type", "gross_salary", "net_salary"}),
+        "payrolls": ("payrolls", models.Payroll, {"wage_type", "gross_salary", "net_salary"}),
+        "purchase_invoice": ("purchase_invoices", models.PurchaseInvoice, {"invoice_no", "invoice_date", "grand_total", "subtotal"}),
+        "purchase_invoices": ("purchase_invoices", models.PurchaseInvoice, {"invoice_no", "invoice_date", "grand_total", "subtotal"}),
+        "gst_invoice": ("gst_invoices", models.GstInvoice, {"invoice_no", "date", "grand_total", "subtotal"}),
+        "gst_invoices": ("gst_invoices", models.GstInvoice, {"invoice_no", "date", "grand_total", "subtotal"}),
+        "raw_material_purchase": ("raw_material_purchases", models.RawMaterialPurchase, {"product_id", "purchase_date", "cost"}),
+        "raw_material_purchases": ("raw_material_purchases", models.RawMaterialPurchase, {"product_id", "purchase_date", "cost"}),
+        "asset_maintenance_record": ("asset_maintenance_records", AssetMaintenanceRecord, {"asset_id", "maintenance_code", "maintenance_date", "total_cost"}),
+        "asset_maintenance_records": ("asset_maintenance_records", AssetMaintenanceRecord, {"asset_id", "maintenance_code", "maintenance_date", "total_cost"}),
+        "universal_asset": ("universal_assets", UniversalAsset, {"asset_code", "name", "asset_type_id"}),
+        "universal_assets": ("universal_assets", UniversalAsset, {"asset_code", "name", "asset_type_id"}),
+        "universal_asset_document": ("universal_asset_documents", UniversalAssetDocument, {"asset_id", "document_type", "file_name"}),
+        "universal_asset_documents": ("universal_asset_documents", UniversalAssetDocument, {"asset_id", "document_type", "file_name"}),
+        "vendor": ("vendors", models.Vendor, {"name"}),
+        "vendors": ("vendors", models.Vendor, {"name"}),
+        "client": ("clients", models.Client, {"name"}),
+        "clients": ("clients", models.Client, {"name"}),
+        "other_party": ("other_parties", models.OtherParty, {"name"}),
+        "other_parties": ("other_parties", models.OtherParty, {"name"}),
+    }
+
+    del_q = db.query(models.AuditLog).filter(
+        (models.AuditLog.action == "DELETE") | (models.AuditLog.action.like("%_DELETED"))
+    )
+    if company_id is not None:
+        del_q = del_q.filter(models.AuditLog.company_id == company_id)
+    if organisation_id is not None:
+        del_q = del_q.filter(models.AuditLog.organisation_id == organisation_id)
+
+    for log in del_q.order_by(models.AuditLog.created_at.desc(), models.AuditLog.id.desc()).all():
+        if log.id in existing_audit_ids:
+            continue
+        raw_et = (log.entity_type or "").strip().lower()
+        spec = model_specs.get(raw_et)
+        if not spec:
+            continue
+        canon_et, model_cls, req_keys = spec
+        try:
+            eid_int = int(str(log.entity_id or "").strip())
+        except Exception:
+            continue
+        if (canon_et, str(eid_int)) in existing_pairs or (raw_et, str(eid_int)) in existing_pairs:
+            continue
+        # Verify record is truly deleted (not live in DB)
+        try:
+            live = db.query(model_cls).filter(model_cls.id == eid_int).first()
+            if live is not None:
+                continue
+        except Exception:
+            continue
+
+        before_data, after_data = _extract_before_after_from_details(log.details)
+        snap_src = before_data or after_data or {}
+        if not isinstance(snap_src, dict):
+            snap_src = {}
+        has_full = bool(snap_src) and req_keys.issubset(set(snap_src.keys()))
+        if "id" not in snap_src:
+            snap_src = {"id": eid_int, **snap_src}
+
+        ent_name, mod_name = humanize_entity_and_module(canon_et)
+        lbl = log.entity_label or extract_entity_label(canon_et, eid_int, snap_src)
+        if has_full:
+            strategy = "restore_record"
+            rkind = "hard_deleted_archived"
+            summary = log.summary or f"Deleted {ent_name} '{lbl}'"
+            added_restorable += 1
+        else:
+            strategy = "unsupported_partial_snapshot"
+            rkind = "historical_summary_snapshot"
+            summary = (
+                f"{log.summary or f'Deleted {ent_name} {lbl}'} "
+                f"(Historical audit log captured summary fields only)"
+            ).strip()
+            added_snapshot_only += 1
+
+        db.add(
+            models.RecycleBinItem(
+                organisation_id=log.organisation_id,
+                company_id=log.company_id,
+                module=log.module or mod_name,
+                entity_type=canon_et,
+                entity_id=str(eid_int),
+                entity_label=lbl,
+                action=log.action or "DELETE",
+                record_kind=rkind,
+                restore_strategy=strategy,
+                status="BINNED",
+                summary=summary[:495],
+                snapshot_json=json.dumps(sanitize_payload({"parent": snap_src, "children": {}}), default=str),
+                deleted_by_user_id=log.user_id,
+                deleted_by_username=log.username or "system",
+                deleted_by_profile_pic=log.actor_profile_pic,
+                deleted_at=log.created_at or datetime.datetime.now(datetime.timezone.utc),
+                audit_log_id=log.id,
+            )
+        )
+        existing_pairs.add((canon_et, str(eid_int)))
+        existing_audit_ids.add(log.id)
+
+    db.flush()
+    return {
+        "soft_deleted_assets_indexed": added_soft,
+        "historical_restorable_indexed": added_restorable,
+        "historical_snapshot_only_indexed": added_snapshot_only,
+    }
+
+
 def _next_day_str(val: Any) -> str:
     if isinstance(val, datetime.datetime):
         return val.strftime("%Y-%m-%d")
@@ -568,6 +1076,11 @@ def _restore_single_item(
 ) -> Dict[str, Any]:
     if item.status != "BINNED":
         raise HTTPException(status_code=400, detail=f"Item #{item.id} is already '{item.status}'.")
+    if item.restore_strategy == "unsupported_partial_snapshot":
+        raise HTTPException(
+            status_code=400,
+            detail="This historical audit snapshot only recorded summary fields before Safe Recycle Bin was enabled, so automatic restore is blocked.",
+        )
 
     snapshot = json.loads(item.snapshot_json or "{}")
     parent = dict(snapshot.get("parent") or {})
@@ -800,6 +1313,72 @@ def _restore_single_item(
             db.add(_recreate_model_instance(models.RolePermission, rp_copy, exclude_pk=True))
         restored_id = obj.id
 
+    elif etype in ("job_work", "job_work_entries"):
+        from services.financial_period_service import ensure_period_open_for_date
+        ensure_period_open_for_date(db, comp_id, _next_day_str(parent.get("date")), action_label="restore job work entry")
+        orig_id = parent.get("id")
+        exists_by_id = db.query(models.JobWorkEntrie).filter(models.JobWorkEntrie.id == orig_id).first() if orig_id else None
+        obj = _recreate_model_instance(models.JobWorkEntrie, parent, exclude_pk=bool(exists_by_id))
+        db.add(obj)
+        db.flush()
+        for wr in children.get("wage_records", []):
+            wr_copy = dict(wr)
+            orig_w_id = wr_copy.get("id")
+            w_exists = db.query(models.WageRecord).filter(models.WageRecord.id == orig_w_id).first() if orig_w_id else None
+            db.add(_recreate_model_instance(models.WageRecord, wr_copy, exclude_pk=bool(w_exists)))
+        restored_id = obj.id
+
+    elif etype in ("holiday", "holidays"):
+        target_reg = reg_db or db
+        orig_id = parent.get("id")
+        exists_by_id = target_reg.query(models.Holiday).filter(models.Holiday.id == orig_id).first() if orig_id else None
+        parent["is_active"] = True
+        obj = _recreate_model_instance(models.Holiday, parent, exclude_pk=bool(exists_by_id))
+        target_reg.add(obj)
+        target_reg.flush()
+        restored_id = obj.id
+
+    elif etype in ("wage_record", "wage_records"):
+        from services.financial_period_service import ensure_period_open_for_date
+        from services.common_account_service import recalculate_account_balance_common_aware
+        ensure_period_open_for_date(db, comp_id, _next_day_str(parent.get("date")), action_label="restore employee advance")
+        orig_id = parent.get("id")
+        exists_by_id = db.query(models.WageRecord).filter(models.WageRecord.id == orig_id).first() if orig_id else None
+        obj = _recreate_model_instance(models.WageRecord, parent, exclude_pk=bool(exists_by_id))
+        db.add(obj)
+        db.flush()
+        affected_accs: set[str] = set()
+        for tx_data in children.get("transactions", []):
+            t_copy = dict(tx_data)
+            t_copy["related_record_id"] = obj.id
+            t_copy["source_record_id"] = obj.id
+            orig_t_id = t_copy.get("id")
+            t_exists = db.query(models.Transaction).filter(models.Transaction.id == orig_t_id).first() if orig_t_id else None
+            t_obj = _recreate_model_instance(models.Transaction, t_copy, exclude_pk=bool(t_exists))
+            db.add(t_obj)
+            if getattr(t_obj, "payment_account", None):
+                affected_accs.add(t_obj.payment_account)
+        db.flush()
+        for acc_nm in affected_accs:
+            recalculate_account_balance_common_aware(db, comp_id, account_name=acc_nm, reg_db=reg_db)
+        restored_id = obj.id
+
+    elif etype in ("asset_maintenance", "asset_maintenance_record", "asset_maintenance_records"):
+        orig_id = parent.get("id")
+        exists_by_id = db.query(AssetMaintenanceRecord).filter(AssetMaintenanceRecord.id == orig_id).first() if orig_id else None
+        obj = _recreate_model_instance(AssetMaintenanceRecord, parent, exclude_pk=bool(exists_by_id))
+        db.add(obj)
+        db.flush()
+        for part in children.get("particulars", []):
+            p_copy = dict(part)
+            p_copy["maintenance_id"] = obj.id
+            db.add(_recreate_model_instance(AssetMaintenanceParticular, p_copy, exclude_pk=True))
+        for pay in children.get("payments", []):
+            pay_copy = dict(pay)
+            pay_copy["maintenance_id"] = obj.id
+            db.add(_recreate_model_instance(AssetMaintenancePayment, pay_copy, exclude_pk=True))
+        restored_id = obj.id
+
     else:
         raise HTTPException(
             status_code=400,
@@ -902,13 +1481,450 @@ def perform_compensating_reversal(
         etype = (req.get("entity_type") or "").strip().lower()
         eid = req.get("entity_id")
         reason = (req.get("reason") or "Authorized reversal").strip()
+        audit_log_id = req.get("audit_log_id")
         if eid is None:
             raise HTTPException(status_code=400, detail="entity_id is required for reversal.")
+
+        if etype in ("wage_record", "wage_records"):
+            adv = db.query(models.WageRecord).filter(models.WageRecord.id == int(eid)).first()
+            if not adv:
+                raise HTTPException(status_code=404, detail=f"Employee advance #{eid} not found.")
+            if allowed_set is not None and adv.company_id is not None and adv.company_id not in allowed_set:
+                raise HTTPException(status_code=403, detail="Unauthorized for this company.")
+            desc_low = (adv.description or "").strip().lower()
+            if "deduction" in desc_low or "advance" not in desc_low or float(adv.amount or 0) <= 0:
+                raise HTTPException(status_code=400, detail="Only active positive Employee Advance entries support compensating reversal.")
+            if adv.is_paid or (adv.payroll_id or 0) > 0:
+                raise HTTPException(status_code=400, detail=f"Advance #{adv.id} is already recovered in Payroll #{adv.payroll_id}; reverse or adjust payroll first.")
+            already_wr = db.query(models.WageRecord).filter(
+                models.WageRecord.company_id == adv.company_id,
+                models.WageRecord.description == "Advance Deduction",
+                models.WageRecord.remarks.like(f"%REV-ADV-{adv.id}%"),
+            ).first()
+            already_tx = db.query(models.Transaction).filter(
+                models.Transaction.company_id == adv.company_id,
+                models.Transaction.source_record_id == adv.id,
+                models.Transaction.source_transaction_type == "EMPLOYEE_ADVANCE_REVERSAL",
+            ).first()
+            if already_wr or already_tx:
+                raise HTTPException(status_code=400, detail=f"Employee advance #{adv.id} has already been reversed.")
+
+            adv_date_str = _next_day_str(adv.date)
+            ensure_period_open_for_date(db, adv.company_id, adv_date_str, action_label="reverse employee advance")
+
+            emp = db.query(models.Employee).filter(models.Employee.id == adv.employee_id).first()
+            emp_name = emp.name if emp else f"Emp #{adv.employee_id}"
+            contra_wr = models.WageRecord(
+                company_id=adv.company_id,
+                employee_id=adv.employee_id,
+                date=now.replace(tzinfo=None),
+                description="Advance Deduction",
+                amount=round(float(adv.amount or 0.0), 2),
+                is_paid=False,
+                payroll_id=None,
+                remarks=f"Compensating Reversal [REV-ADV-{adv.id}] for {emp_name}: {reason}",
+            )
+            db.add(contra_wr)
+            db.flush()
+
+            orig_txns = db.query(models.Transaction).filter(
+                models.Transaction.company_id == adv.company_id,
+                models.Transaction.source_module == "HR_PAYROLL",
+                models.Transaction.source_record_id == adv.id,
+                models.Transaction.source_transaction_type == "EMPLOYEE_ADVANCE",
+            ).all()
+            if not orig_txns:
+                orig_txns = db.query(models.Transaction).filter(
+                    models.Transaction.company_id == adv.company_id,
+                    models.Transaction.module == "HR",
+                    models.Transaction.category == "Advance",
+                    models.Transaction.related_record_id == adv.id,
+                ).all()
+
+            rev_txn_ids: List[int] = []
+            affected_acc: set[str] = set()
+            for otx in orig_txns:
+                otx_low = (otx.txn_type or "").strip().lower()
+                rev_tx_type = "Credit" if otx_low == "debit" else "Debit"
+                rev_tx = models.Transaction(
+                    company_id=adv.company_id,
+                    offline_id=f"rev-adv-{adv.id}-{otx.id}-{uuid.uuid4().hex[:6]}",
+                    txn_date=today_iso,
+                    txn_type=rev_tx_type,
+                    module="HR",
+                    category="Advance",
+                    subcategory=otx.subcategory,
+                    detail=f"Reversal of Advance #{adv.id} - {emp_name}",
+                    amount=round(float(otx.amount or 0.0), 2),
+                    payment_account=otx.payment_account,
+                    related_record_id=adv.id,
+                    reference=f"REV-ADV-{adv.id}",
+                    description=f"Employee Advance Reversal - {emp_name} (Adv #{adv.id})",
+                    remarks=f"Reason: {reason} | Original Adv #{adv.id} ({adv_date_str})",
+                    source_module="HR_PAYROLL",
+                    source_section="EMPLOYEE_ACCOUNT_LEDGER",
+                    source_record_id=adv.id,
+                    source_transaction_type="EMPLOYEE_ADVANCE_REVERSAL",
+                    party_type="employee",
+                    party_id=adv.employee_id,
+                    party_name=emp_name,
+                    created_at=now.strftime("%Y-%m-%d %H:%M:%S"),
+                    updated_at=now.strftime("%Y-%m-%d %H:%M:%S"),
+                )
+                db.add(rev_tx)
+                db.flush()
+                rev_txn_ids.append(rev_tx.id)
+                if otx.payment_account:
+                    affected_acc.add(otx.payment_account)
+
+            for acc_nm in affected_acc:
+                recalculate_account_balance_common_aware(db, adv.company_id, account_name=acc_nm, reg_db=reg_db)
+
+            ref_label = f"REV-ADV-{contra_wr.id}"
+            bin_row = archive_to_recycle_bin(
+                db,
+                entity_type="wage_records",
+                entity_id=adv.id,
+                parent_record=adv,
+                actor=actor,
+                company_id=adv.company_id,
+                organisation_id=getattr(actor, "organization_id", None),
+                action="COMPENSATING_REVERSAL",
+                record_kind="financial_reversal",
+                restore_strategy="compensating_reversal",
+                summary=f"Reversed Employee Advance #{adv.id} ({emp_name}, Rs.{float(adv.amount or 0):.2f}) via {ref_label}",
+            )
+            bin_row.status = "REVERSED"
+            bin_row.restored_by_user_id = getattr(actor, "id", None)
+            bin_row.restored_by_username = getattr(actor, "username", None)
+            bin_row.restored_at = now
+            bin_row.reversal_ref = ref_label
+            db.add(
+                models.AuditLog(
+                    organisation_id=getattr(actor, "organization_id", None),
+                    company_id=adv.company_id,
+                    user_id=getattr(actor, "id", None),
+                    username=getattr(actor, "username", None) or "system",
+                    actor_profile_pic=getattr(actor, "profile_pic", None),
+                    action="COMPENSATING_REVERSAL",
+                    entity_type="wage_records",
+                    entity_id=str(adv.id),
+                    module="HR & Payroll",
+                    entity_label=f"Advance #{adv.id} ({emp_name})",
+                    summary=f"Reversed Employee Advance #{adv.id} ({emp_name}, Rs.{float(adv.amount or 0):.2f}): {reason}",
+                    details=json.dumps({"reversal_ref": ref_label, "reversal_txn_ids": rev_txn_ids, "reason": reason}),
+                )
+            )
+            results.append({"entity_type": "wage_records", "entity_id": adv.id, "reversal_ref": ref_label})
+            continue
+
+        if etype in ("payroll", "payrolls"):
+            p = db.query(models.Payroll).filter(models.Payroll.id == int(eid)).first()
+            if not p:
+                raise HTTPException(status_code=404, detail=f"Payroll #{eid} not found.")
+            if allowed_set is not None and p.company_id is not None and p.company_id not in allowed_set:
+                raise HTTPException(status_code=403, detail="Unauthorized for this company.")
+            paid_amt = round(float(p.paid_amount or 0.0), 2)
+            if paid_amt <= 0:
+                raise HTTPException(status_code=400, detail=f"Payroll #{p.id} has no paid amount to reverse.")
+            already_rev = db.query(models.Transaction).filter(
+                models.Transaction.company_id == p.company_id,
+                models.Transaction.source_module == "HR_PAYROLL",
+                models.Transaction.source_record_id == p.id,
+                models.Transaction.source_transaction_type == "PAYROLL_PAYMENT_REVERSAL",
+            ).first()
+            if already_rev:
+                raise HTTPException(status_code=400, detail=f"Payroll payment for #{p.id} has already been reversed.")
+
+            pay_date_str = _next_day_str(p.payment_date or p.to_date)
+            ensure_period_open_for_date(db, p.company_id, pay_date_str, action_label="reverse payroll payment")
+
+            emp = db.query(models.Employee).filter(models.Employee.id == p.employee_id).first()
+            emp_name = emp.name if emp else f"Emp #{p.employee_id}"
+
+            orig_txns = db.query(models.Transaction).filter(
+                models.Transaction.company_id == p.company_id,
+                models.Transaction.source_module == "HR_PAYROLL",
+                models.Transaction.source_record_id == p.id,
+                models.Transaction.source_transaction_type == "PAYROLL_PAYMENT",
+                models.Transaction.amount > 0,
+            ).all()
+
+            rev_legs: List[Tuple[str, float, Optional[str]]] = []
+            for otx in orig_txns:
+                if otx.payment_account and float(otx.amount or 0) > 0:
+                    rev_legs.append((otx.payment_account, float(otx.amount or 0), otx.subcategory))
+            if not rev_legs and p.payment_account:
+                rev_legs.append((p.payment_account, paid_amt, None))
+
+            rev_txn_ids = []
+            affected_acc: set[str] = set()
+            for acc_nm, leg_amt, subcat in rev_legs:
+                rev_tx = models.Transaction(
+                    company_id=p.company_id,
+                    offline_id=f"rev-pay-{p.id}-{uuid.uuid4().hex[:6]}",
+                    txn_date=today_iso,
+                    txn_type="Credit",
+                    module="HR",
+                    category="Salary",
+                    subcategory=subcat,
+                    detail=f"Payroll Payment Reversal - {emp_name} ({p.from_date} to {p.to_date})",
+                    amount=round(leg_amt, 2),
+                    payment_account=acc_nm,
+                    related_record_id=p.id,
+                    reference=f"REV-PAYROLL-{p.id}",
+                    description=f"Payroll Payment Reversal - {emp_name} ({p.from_date} to {p.to_date})",
+                    remarks=f"Reason: {reason} | Original Payroll #{p.id} ({pay_date_str})",
+                    source_module="HR_PAYROLL",
+                    source_section="PAYROLL",
+                    source_record_id=p.id,
+                    source_transaction_type="PAYROLL_PAYMENT_REVERSAL",
+                    party_type="employee",
+                    party_id=p.employee_id,
+                    party_name=emp_name,
+                    created_at=now.strftime("%Y-%m-%d %H:%M:%S"),
+                    updated_at=now.strftime("%Y-%m-%d %H:%M:%S"),
+                )
+                db.add(rev_tx)
+                db.flush()
+                rev_txn_ids.append(rev_tx.id)
+                affected_acc.add(acc_nm)
+
+            db.add(models.WageRecord(
+                company_id=p.company_id,
+                employee_id=p.employee_id,
+                date=now.replace(tzinfo=None),
+                description="Payment Reversal",
+                amount=-paid_amt,
+                is_paid=False,
+                payroll_id=p.id,
+                remarks=f"REV-PAYROLL-{p.id}: {reason}",
+            ))
+            p.paid_amount = 0.0
+            p.balance = round(float(p.net_salary or 0.0), 2)
+            p.status = "Unpaid"
+            p.remarks = f"{p.remarks} | Payment reversed: {reason}".strip(" |") if p.remarks else f"Payment reversed: {reason}"
+            db.flush()
+
+            for acc_nm in affected_acc:
+                recalculate_account_balance_common_aware(db, p.company_id, account_name=acc_nm, reg_db=reg_db)
+
+            ref_label = f"REV-PAYROLL-{p.id}"
+            bin_row = archive_to_recycle_bin(
+                db,
+                entity_type="payrolls",
+                entity_id=p.id,
+                parent_record=p,
+                actor=actor,
+                company_id=p.company_id,
+                organisation_id=getattr(actor, "organization_id", None),
+                action="COMPENSATING_REVERSAL",
+                record_kind="financial_reversal",
+                restore_strategy="compensating_reversal",
+                summary=f"Reversed payroll payment Rs.{paid_amt:.2f} for {emp_name} ({p.from_date} to {p.to_date}); reopened Unpaid balance",
+            )
+            bin_row.status = "REVERSED"
+            bin_row.restored_by_user_id = getattr(actor, "id", None)
+            bin_row.restored_by_username = getattr(actor, "username", None)
+            bin_row.restored_at = now
+            bin_row.reversal_ref = ref_label
+            db.add(
+                models.AuditLog(
+                    organisation_id=getattr(actor, "organization_id", None),
+                    company_id=p.company_id,
+                    user_id=getattr(actor, "id", None),
+                    username=getattr(actor, "username", None) or "system",
+                    actor_profile_pic=getattr(actor, "profile_pic", None),
+                    action="COMPENSATING_REVERSAL",
+                    entity_type="payrolls",
+                    entity_id=str(p.id),
+                    module="HR & Payroll",
+                    entity_label=f"Payroll #{p.id} ({emp_name})",
+                    summary=f"Reversed Payroll #{p.id} payment (Rs.{paid_amt:.2f}) for {emp_name}: {reason}",
+                    details=json.dumps({"reversal_ref": ref_label, "reversal_txn_ids": rev_txn_ids, "reason": reason}),
+                )
+            )
+            results.append({"entity_type": "payrolls", "entity_id": p.id, "reversal_ref": ref_label})
+            continue
+
+        if etype in ("gst_invoice", "gst_invoices", "purchase_invoice", "purchase_invoices"):
+            from services.invoice_payment_service import (
+                compute_gst_invoice_financials,
+                compute_purchase_invoice_financials,
+                _sync_purchase_order_from_invoices,
+                _sync_sale_order_from_gst_invoices,
+            )
+
+            is_purchase = etype in ("purchase_invoice", "purchase_invoices")
+            inv_model = models.PurchaseInvoice if is_purchase else models.GstInvoice
+            inv_type_str = "purchase_invoice" if is_purchase else "gst_invoice"
+            canon_et = "purchase_invoices" if is_purchase else "gst_invoices"
+
+            inv = db.query(inv_model).filter(inv_model.id == int(eid)).first()
+            if not inv:
+                raise HTTPException(status_code=404, detail=f"Invoice #{eid} not found.")
+            if allowed_set is not None and inv.company_id is not None and inv.company_id not in allowed_set:
+                raise HTTPException(status_code=403, detail="Unauthorized for this company.")
+
+            target_pay_id: Optional[int] = None
+            if audit_log_id is not None:
+                alog = db.query(models.AuditLog).filter(models.AuditLog.id == int(audit_log_id)).first()
+                if alog:
+                    _b, after = _extract_before_after_from_details(alog.details)
+                    if isinstance(after, dict) and after.get("payment_id") is not None:
+                        target_pay_id = int(after["payment_id"])
+
+            inv_pay = None
+            if target_pay_id is not None:
+                inv_pay = db.query(models.InvoicePayment).filter(models.InvoicePayment.id == target_pay_id).first()
+            if inv_pay is None:
+                inv_pay = (
+                    db.query(models.InvoicePayment)
+                    .filter(
+                        models.InvoicePayment.invoice_type == inv_type_str,
+                        models.InvoicePayment.invoice_id == inv.id,
+                        models.InvoicePayment.amount > 0,
+                    )
+                    .order_by(models.InvoicePayment.id.desc())
+                    .first()
+                )
+            if not inv_pay or (float(inv_pay.amount or 0) <= 0 and float(inv_pay.discount_amount or 0) <= 0):
+                raise HTTPException(status_code=400, detail=f"No active invoice payment found to reverse on Invoice #{inv.id}.")
+
+            already_rev = db.query(models.InvoicePayment).filter(
+                models.InvoicePayment.reference_no == f"REV-INVPAY-{inv_pay.id}"
+            ).first()
+            if already_rev:
+                raise HTTPException(status_code=400, detail=f"Invoice payment #{inv_pay.id} has already been reversed.")
+
+            pay_date_str = _next_day_str(inv_pay.payment_date)
+            ensure_period_open_for_date(db, inv.company_id, pay_date_str, action_label="reverse invoice payment")
+
+            rev_amt = round(float(inv_pay.amount or 0.0), 2)
+            rev_disc = round(float(inv_pay.discount_amount or 0.0), 2)
+            ref_label = f"REV-INVPAY-{inv_pay.id}"
+
+            contra_pay = models.InvoicePayment(
+                company_id=inv.company_id,
+                invoice_type=inv_type_str,
+                invoice_id=inv.id,
+                source_order_id=inv_pay.source_order_id,
+                party_type=inv_pay.party_type,
+                party_id=inv_pay.party_id,
+                party_name=inv_pay.party_name,
+                invoice_no=inv_pay.invoice_no,
+                payment_date=today_iso,
+                amount=-rev_amt,
+                discount_amount=-rev_disc,
+                payment_account_id=inv_pay.payment_account_id,
+                payment_account=inv_pay.payment_account,
+                payment_mode=inv_pay.payment_mode,
+                reference_no=ref_label,
+                remarks=f"Compensating Reversal of Payment #{inv_pay.id}: {reason}",
+                created_by=getattr(actor, "id", None),
+                created_at=now.isoformat(),
+            )
+            db.add(contra_pay)
+            db.flush()
+
+            inv.paid_amount = max(0.0, round(float(inv.paid_amount or 0.0) - rev_amt, 2))
+            inv.discount = max(0.0, round(float(inv.discount or 0.0) - rev_disc, 2))
+            new_fin = compute_purchase_invoice_financials(inv) if is_purchase else compute_gst_invoice_financials(inv)
+            inv.balance_amount = new_fin["outstanding_balance"]
+            inv.status = new_fin["status"]
+            db.flush()
+
+            if rev_amt > 0 and inv_pay.payment_account:
+                contra_txn = models.Transaction(
+                    company_id=inv.company_id,
+                    offline_id=f"rev-invpay-{inv_pay.id}-{uuid.uuid4().hex[:6]}",
+                    txn_date=today_iso,
+                    txn_type="Credit" if is_purchase else "Debit",
+                    module="Purchase" if is_purchase else "Sales",
+                    category="Raw Material" if is_purchase else "Invoice Payment",
+                    subcategory=inv_pay.payment_mode or "Payment Reversal",
+                    payment_account=inv_pay.payment_account,
+                    amount=rev_amt,
+                    related_record_id=inv.id,
+                    reference=ref_label,
+                    description=f"Payment Reversal for {inv.invoice_no or f'Invoice #{inv.id}'} - {inv_pay.party_name or ''}".strip(),
+                    detail=f"Account: {inv_pay.payment_account} | Reverses Payment #{inv_pay.id} | {reason}",
+                    remarks=f"Reason: {reason} | Original Payment #{inv_pay.id} ({pay_date_str})",
+                    source_module="PURCHASE_INVOICE" if is_purchase else "GST_INVOICE",
+                    source_section="PURCHASE_INVOICE" if is_purchase else "GST_INVOICE",
+                    source_record_id=inv.id,
+                    source_transaction_type="INVOICE_PAYMENT_REVERSAL",
+                    party_type="vendor" if is_purchase else "client",
+                    party_id=inv_pay.party_id,
+                    party_name=inv_pay.party_name,
+                    created_at=now.strftime("%Y-%m-%d %H:%M:%S"),
+                    updated_at=now.strftime("%Y-%m-%d %H:%M:%S"),
+                )
+                db.add(contra_txn)
+                db.flush()
+                contra_pay.ledger_transaction_id = contra_txn.id
+                recalculate_account_balance_common_aware(db, inv.company_id, account_name=inv_pay.payment_account, reg_db=reg_db)
+
+            if is_purchase:
+                _sync_purchase_order_from_invoices(db, getattr(inv, "purchase_id", None), inv.company_id)
+            else:
+                _sync_sale_order_from_gst_invoices(db, getattr(inv, "sale_id", None), inv.company_id)
+
+            bin_row = archive_to_recycle_bin(
+                db,
+                entity_type=canon_et,
+                entity_id=inv.id,
+                parent_record=inv,
+                actor=actor,
+                company_id=inv.company_id,
+                organisation_id=getattr(actor, "organization_id", None),
+                action="COMPENSATING_REVERSAL",
+                record_kind="financial_reversal",
+                restore_strategy="compensating_reversal",
+                summary=f"Reversed payment #{inv_pay.id} (Rs.{rev_amt:.2f}) on {inv.invoice_no or inv.id}; reopened due Rs.{inv.balance_amount:.2f}",
+            )
+            bin_row.status = "REVERSED"
+            bin_row.restored_by_user_id = getattr(actor, "id", None)
+            bin_row.restored_by_username = getattr(actor, "username", None)
+            bin_row.restored_at = now
+            bin_row.reversal_ref = ref_label
+            db.add(
+                models.AuditLog(
+                    organisation_id=getattr(actor, "organization_id", None),
+                    company_id=inv.company_id,
+                    user_id=getattr(actor, "id", None),
+                    username=getattr(actor, "username", None) or "system",
+                    actor_profile_pic=getattr(actor, "profile_pic", None),
+                    action="COMPENSATING_REVERSAL",
+                    entity_type=canon_et,
+                    entity_id=str(inv.id),
+                    module="Billing & Operations",
+                    entity_label=inv.invoice_no or f"Invoice #{inv.id}",
+                    summary=f"Reversed payment #{inv_pay.id} (Rs.{rev_amt:.2f}) on {inv.invoice_no or inv.id}: {reason}",
+                    details=json.dumps({"reversal_ref": ref_label, "payment_id": inv_pay.id, "contra_payment_id": contra_pay.id, "reason": reason}),
+                )
+            )
+            results.append({"entity_type": canon_et, "entity_id": inv.id, "reversal_ref": ref_label})
+            continue
+
+        if etype in ("stock_adjustment", "stock_adjustments"):
+            chk_adj = db.query(models.StockAdjustment).filter(models.StockAdjustment.id == int(eid)).first()
+            if chk_adj and chk_adj.is_reversed:
+                raise HTTPException(status_code=400, detail=f"Stock adjustment #{chk_adj.id} has already been reversed.")
 
         if etype in ("transaction", "transactions"):
             tx = db.query(models.Transaction).filter(models.Transaction.id == int(eid)).first()
             if not tx:
                 raise HTTPException(status_code=404, detail=f"Transaction #{eid} not found.")
+            if tx.source_transaction_type == "COMPENSATING_REVERSAL":
+                raise HTTPException(status_code=400, detail=f"Transaction #{tx.id} is already a compensating reversal.")
+            already_tx_rev = db.query(models.Transaction).filter(
+                models.Transaction.company_id == tx.company_id,
+                models.Transaction.source_record_id == tx.id,
+                models.Transaction.source_transaction_type == "COMPENSATING_REVERSAL",
+            ).first()
+            if already_tx_rev:
+                raise HTTPException(status_code=400, detail=f"Transaction #{tx.id} has already been reversed by TXN #{already_tx_rev.id}.")
             if allowed_set is not None and tx.company_id is not None and tx.company_id not in allowed_set:
                 raise HTTPException(status_code=403, detail="Unauthorized for this company.")
             ensure_period_open_for_date(db, tx.company_id, tx.txn_date, action_label="reverse ledger transaction")

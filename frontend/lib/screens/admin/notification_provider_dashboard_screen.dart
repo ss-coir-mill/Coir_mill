@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../providers/company_provider.dart';
 import '../../services/notification_service.dart';
+import '../../widgets/styled_tab_bar.dart';
 
 class NotificationProviderDashboardScreen extends StatefulWidget {
   const NotificationProviderDashboardScreen({super.key});
@@ -763,7 +764,7 @@ class _NotificationProviderDashboardScreenState
             onPressed: _loadAllData,
           ),
         ],
-        bottom: TabBar(
+        bottom: AppStyledTabBar(
           controller: _tabController,
           tabs: const [
             Tab(icon: Icon(Icons.hub), text: 'Providers & Health'),

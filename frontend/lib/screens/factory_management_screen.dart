@@ -4,6 +4,7 @@ import '../services/api_service.dart';
 import '../services/format_service.dart';
 import '../services/sync_service.dart';
 import '../widgets/custom_scaffold.dart';
+import '../widgets/styled_tab_bar.dart';
 import '../widgets/asset_dialogs.dart';
 import '../widgets/factory_asset_maintenance_dialog.dart';
 import 'asset_machine_detail_screen.dart';
@@ -751,23 +752,18 @@ class _FactoryManagementScreenState extends State<FactoryManagementScreen>
         ? const Center(child: CircularProgressIndicator())
         : Column(
             children: [
-              Container(
-                color: Theme.of(context).colorScheme.surface,
-                child: TabBar(
-                  controller: _tabController,
-                  isScrollable: true,
-                  labelColor: Theme.of(context).brightness == Brightness.dark ? Colors.tealAccent : Colors.teal,
-                  unselectedLabelColor: Colors.grey,
-                  indicatorColor: Colors.teal,
-                  tabs: const [
-                    Tab(
-                      text: 'Machines',
-                      icon: Icon(Icons.precision_manufacturing),
-                    ),
-                    Tab(text: 'Maintenance', icon: Icon(Icons.build)),
-                    Tab(text: 'Reports', icon: Icon(Icons.pie_chart)),
-                  ],
-                ),
+              AppStyledTabBar(
+                controller: _tabController,
+                isSecondary: true,
+                accentColor: Colors.teal,
+                tabs: const [
+                  Tab(
+                    text: 'Machines',
+                    icon: Icon(Icons.precision_manufacturing),
+                  ),
+                  Tab(text: 'Maintenance', icon: Icon(Icons.build)),
+                  Tab(text: 'Reports', icon: Icon(Icons.pie_chart)),
+                ],
               ),
               Expanded(
                 child: TabBarView(

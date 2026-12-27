@@ -15,11 +15,16 @@ import registry_schemas as schemas
 from rbac import RBACService
 from services.audit_recycle_service import (
     MAX_BULK_ITEMS,
+    _extract_before_after_from_details,
+    build_live_status_lookup,
+    evaluate_audit_reversibility,
+    evaluate_recycle_item_restorable,
     format_audit_entry_for_ui,
     humanize_action,
     humanize_entity_and_module,
     perform_compensating_reversal,
     restore_recycle_bin_items,
+    sync_existing_deleted_to_recycle_bin,
 )
 from tenant_db_manager import get_registry_db, get_tenant_db
 
@@ -315,8 +320,10 @@ def _fetch_enriched_logs(
         except Exception:
             pass
 
-    formatted = [
-        format_audit_entry_for_ui(
+    live_lookup = build_live_status_lookup(tenant_db or reg_db, logs)
+    formatted = []
+    for r in logs:
+        item = format_audit_entry_for_ui(
             entry=r,
             users_by_id=users_by_id,
             users_by_name=users_by_name,
@@ -324,8 +331,17 @@ def _fetch_enriched_logs(
             org_names=org_names,
             binned_lookup=binned_lookup,
         )
-        for r in logs
-    ]
+        _b, after_d = _extract_before_after_from_details(getattr(r, "details", None))
+        is_rev, rev_reason = evaluate_audit_reversibility(
+            getattr(r, "entity_type", None),
+            getattr(r, "action", None),
+            getattr(r, "entity_id", None),
+            after_data=after_d,
+            live_lookup=live_lookup,
+        )
+        item["is_reversible"] = is_rev
+        item["reversibility_reason"] = rev_reason
+        formatted.append(item)
     return (formatted, total)
 
 
@@ -446,12 +462,24 @@ def list_audit_logs_paginated(
         distinct_entities.sort(key=lambda x: x["label"])
         distinct_modules = sorted(mod_set)
         raw_actors = opt_q.with_entities(models.AuditLog.user_id, models.AuditLog.username).distinct().limit(100).all()
+        actor_ids = [uid for uid, _uname in raw_actors if uid]
+        actor_user_map = (
+            {u.id: u for u in reg_db.query(models.User).filter(models.User.id.in_(actor_ids)).all()}
+            if actor_ids
+            else {}
+        )
         seen_uid: Set[int] = set()
         for uid, uname in raw_actors:
             if uid and uid not in seen_uid:
                 seen_uid.add(uid)
-                distinct_actors.append({"id": uid, "username": uname or f"User #{uid}"})
-        distinct_actors.sort(key=lambda x: str(x["username"]).lower())
+                u_obj = actor_user_map.get(uid)
+                full_name = (u_obj.name if u_obj and u_obj.name else None) or uname or f"User #{uid}"
+                distinct_actors.append({
+                    "id": uid,
+                    "username": uname or (u_obj.username if u_obj else f"User #{uid}"),
+                    "name": full_name,
+                })
+        distinct_actors.sort(key=lambda x: str(x["name"]).lower())
 
     return {
         "items": [schemas.AuditLogOut.model_validate(it).model_dump() for it in items],
@@ -556,6 +584,20 @@ def list_recycle_bin(
     is_super, org_admin_org_id, permitted_comp_ids = _resolve_scope(reg_db, current_user)
     db = tenant_db or reg_db
 
+    # On first view when Recycle Bin is empty, safely index any genuine existing
+    # soft-decommissioned assets & unindexed historical AuditLog deletions.
+    if db.query(models.RecycleBinItem.id).limit(1).first() is None:
+        try:
+            sync_stats = sync_existing_deleted_to_recycle_bin(
+                db,
+                company_id=company_id,
+                organisation_id=None if is_super else org_admin_org_id,
+            )
+            if any(v > 0 for v in sync_stats.values()):
+                db.commit()
+        except Exception:
+            db.rollback()
+
     q = db.query(models.RecycleBinItem)
     if not is_super:
         if org_admin_org_id is not None:
@@ -622,6 +664,7 @@ def list_recycle_bin(
             preview = parsed.get("parent") if isinstance(parsed, dict) else None
         except Exception:
             preview = None
+        can_rest, non_rest_reason = evaluate_recycle_item_restorable(r)
         items.append(
             schemas.RecycleBinItemOut(
                 id=r.id,
@@ -649,9 +692,31 @@ def list_recycle_bin(
                 restored_at=r.restored_at,
                 reversal_ref=r.reversal_ref,
                 audit_log_id=r.audit_log_id,
+                can_restore=can_rest,
+                non_restorable_reason=non_rest_reason,
             ).model_dump()
         )
     return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+@router.post("/recycle-bin/sync-historical")
+def sync_historical_recycle_bin(
+    company_id: Optional[int] = Query(None),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    tenant_db: Session = Depends(get_tenant_db),
+):
+    """Idempotently scans existing soft-decommissioned assets & unindexed historical deletion audit logs."""
+    _require_audit_perm(reg_db, current_user, company_id, "system.recycle_bin.view", ("system.audit.view",))
+    is_super, org_admin_org_id, _ = _resolve_scope(reg_db, current_user)
+    db = tenant_db or reg_db
+    stats = sync_existing_deleted_to_recycle_bin(
+        db,
+        company_id=company_id,
+        organisation_id=None if is_super else org_admin_org_id,
+    )
+    db.commit()
+    return {"status": "synced", **stats}
 
 
 @router.post("/recycle-bin/{item_id}/restore")

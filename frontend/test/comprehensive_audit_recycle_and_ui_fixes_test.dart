@@ -13,6 +13,7 @@ import 'package:frontend/services/api_service.dart';
 import 'package:frontend/services/format_service.dart';
 import 'package:frontend/services/transaction_service.dart';
 import 'package:frontend/widgets/appearance_format_settings_sections.dart';
+import 'package:frontend/widgets/styled_tab_bar.dart';
 
 class _TestSuperProvider extends CompanyProvider {
   _TestSuperProvider() {
@@ -431,4 +432,236 @@ void main() {
     expect(find.text('Take Photo'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('AuditLogScreen handles dict filter_options without assertion crash, searchable picker, detail dialog & snapshot-only recycle bin', (tester) async {
+    tester.view.physicalSize = const Size(1100, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final liveApi = _LiveShapedAuditFakeApi();
+    final cp = _TestSuperProvider();
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+          Provider<ApiService>.value(value: liveApi),
+        ],
+        child: MaterialApp(
+          home: AuditLogScreen(apiService: liveApi),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Open Filters with dict-shaped options & multiple actors (previously threw DropdownButton Assertion failed)
+    await tester.tap(find.byKey(const Key('audit_toggle_filters_btn')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    // Select User dropdown using backend 'id' key
+    await tester.tap(find.byKey(const Key('audit_user_filter')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Ravi Kumar').last);
+    await tester.pumpAndSettle();
+    expect(liveApi.lastRequestedUserId, equals(22));
+
+    // Action picker has > 8 choices -> opens searchable picker dialog
+    await tester.tap(find.byKey(const Key('audit_action_filter')));
+    await tester.pumpAndSettle();
+    expect(find.text('Select Action'), findsOneWidget);
+    await tester.tap(find.descendant(of: find.byType(AlertDialog), matching: find.text('Payroll Payment Recorded')));
+    await tester.pumpAndSettle();
+    expect(liveApi.lastRequestedAction, equals('PAYROLL_PAYMENT_RECORDED'));
+
+    // Hide and reopen filters -> selections remain intact
+    await tester.tap(find.byKey(const Key('audit_toggle_filters_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('audit_toggle_filters_btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('Payroll Payment Recorded'), findsWidgets);
+
+    // Tap activity item to inspect user-friendly Record Detail Dialog
+    await tester.tap(find.text('Recorded payroll payment for Muthu'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Performed by'), findsOneWidget);
+    expect(find.text('Business Details & Figures'), findsOneWidget);
+    expect(find.text('Compensating Reversal Available'), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
+    // Switch to Safe Recycle Bin tab -> shows Reactivate item + SNAPSHOT ONLY item
+    await tester.tap(find.textContaining('Safe Recycle Bin'));
+    await tester.pumpAndSettle();
+    expect(find.text('Office Furniture (111)'), findsOneWidget);
+    expect(find.text('DECOMMISSIONED'), findsOneWidget);
+    expect(find.text('Reactivate'), findsOneWidget);
+    expect(find.text('Payroll #44'), findsOneWidget);
+    expect(find.text('SNAPSHOT ONLY'), findsOneWidget);
+    expect(find.textContaining('Recorded before Safe Recycle Bin was enabled'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Primary and Secondary AppStyledTabBar strips render distinct backgrounds aligned at left edge', (tester) async {
+    tester.view.physicalSize = const Size(900, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final cp = _TestSuperProvider();
+    final fakeApi = _ComprehensiveFakeApi();
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+          Provider<ApiService>.value(value: fakeApi),
+        ],
+        child: const MaterialApp(
+          home: BillingScreen(),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+
+    final bars = find.byType(AppStyledTabBar);
+    expect(bars, findsNWidgets(2));
+    final r1 = tester.getRect(bars.first);
+    final r2 = tester.getRect(bars.last);
+    final topRect = r1.top <= r2.top ? r1 : r2;
+    final bottomRect = r1.top <= r2.top ? r2 : r1;
+    expect(topRect.left, equals(bottomRect.left));
+    expect(bottomRect.top, greaterThanOrEqualTo(topRect.bottom - 1.0));
+    expect(tester.takeException(), isNull);
+  });
+}
+
+class _LiveShapedAuditFakeApi extends _ComprehensiveFakeApi {
+  int? lastRequestedUserId;
+  String? lastRequestedAction;
+
+  @override
+  Future<Map<String, dynamic>> fetchPaginatedAuditLogs({
+    int? companyId,
+    int? organisationId,
+    int? userId,
+    String? action,
+    String? entityType,
+    String? module,
+    String? entityId,
+    String? dateFrom,
+    String? dateTo,
+    String? search,
+    int limit = 50,
+    int offset = 0,
+  }) async {
+    lastRequestedUserId = userId;
+    lastRequestedAction = action;
+    return {
+      'items': [
+        {
+          'id': 301,
+          'action': 'PAYROLL_PAYMENT_RECORDED',
+          'action_label': 'Payroll Payment Recorded',
+          'module': 'HR & Payroll',
+          'entity_type': 'payrolls',
+          'entity_name': 'Payroll',
+          'entity_label': 'Muthu Payroll',
+          'entity_id': '88',
+          'company_name': 'SS Coir Mill',
+          'actor_name': 'Sreekumar Admin',
+          'username': 'sreekumar',
+          'actor_profile_pic': null,
+          'summary': 'Recorded payroll payment for Muthu',
+          'after_data': {'net_salary': 5000, 'paid_amount': 5000, 'payment_account': 'Cash'},
+          'changes': [
+            {'field_key': 'paid_amount', 'field': 'Paid Amount', 'before': '0', 'after': '5000'},
+          ],
+          'created_at': '2026-12-26T12:00:00Z',
+          'is_reversible': true,
+          'reversibility_reason': 'Credits back the paid salary to payment account(s) and reopens Unpaid balance.',
+        },
+      ],
+      'total': 1,
+      'limit': limit,
+      'offset': offset,
+      'filter_options': {
+        'actions': [
+          {'code': 'CREATE', 'label': 'Created'},
+          {'code': 'UPDATE', 'label': 'Updated'},
+          {'code': 'DELETE', 'label': 'Deleted'},
+          {'code': 'PAYMENT', 'label': 'Payment Recorded'},
+          {'code': 'PAYROLL_CALCULATED', 'label': 'Payroll Calculated'},
+          {'code': 'PAYROLL_PAYMENT_RECORDED', 'label': 'Payroll Payment Recorded'},
+          {'code': 'EMPLOYEE_ADVANCE_CREATED', 'label': 'Employee Advance Created'},
+          {'code': 'COMPENSATING_REVERSAL', 'label': 'Compensating Reversal'},
+          {'code': 'UPSERT_OPENING_BALANCE', 'label': 'Opening Balance Updated'},
+        ],
+        'modules': ['Billing & Operations', 'HR & Payroll', 'Asset Management'],
+        'entity_types': [
+          {'code': 'payrolls', 'label': 'Payroll', 'module': 'HR & Payroll'},
+          {'code': 'asset_maintenance_records', 'label': 'Asset Maintenance', 'module': 'Asset Management'},
+        ],
+        'actors': [
+          {'id': 1, 'username': 'sreekumar', 'name': 'Sreekumar Admin'},
+          {'id': 22, 'username': 'ravi', 'name': 'Ravi Kumar'},
+        ],
+      },
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>> fetchRecycleBinItems({
+    int? companyId,
+    String status = 'BINNED',
+    String? module,
+    String? entityType,
+    int? userId,
+    String? dateFrom,
+    String? dateTo,
+    String? search,
+    int limit = 50,
+    int offset = 0,
+  }) async {
+    return {
+      'items': [
+        {
+          'id': 601,
+          'module': 'Asset Management',
+          'entity_type': 'universal_assets',
+          'entity_name': 'Asset',
+          'entity_id': '40',
+          'entity_label': 'Office Furniture (111)',
+          'status': 'BINNED',
+          'restore_strategy': 'reactivate',
+          'can_restore': true,
+          'summary': "Decommissioned asset 'Office Furniture' (111) — reactivating restores it to Active Assets.",
+          'deleted_by_name': 'System',
+          'deleted_by_username': 'system',
+          'deleted_at': '2026-12-20T09:00:00Z',
+          'snapshot_preview': {'name': 'Office Furniture', 'asset_code': '111', 'status': 'Decommissioned'},
+        },
+        {
+          'id': 602,
+          'module': 'HR & Payroll',
+          'entity_type': 'payrolls',
+          'entity_name': 'Payroll',
+          'entity_id': '44',
+          'entity_label': 'Payroll #44',
+          'status': 'BINNED',
+          'restore_strategy': 'unsupported_partial_snapshot',
+          'can_restore': false,
+          'non_restorable_reason': 'Recorded before Safe Recycle Bin was enabled — only summary fields exist in historical audit logs, so auto-restore is blocked to prevent incomplete data.',
+          'summary': 'Deleted Payroll #44 (Historical audit log captured summary fields only)',
+          'deleted_by_name': 'Sreekumar Admin',
+          'deleted_by_username': 'sreekumar',
+          'deleted_at': '2026-12-18T10:00:00Z',
+          'snapshot_preview': {'net_salary': 4500.0},
+        },
+      ],
+      'total': 2,
+      'limit': limit,
+      'offset': offset,
+    };
+  }
 }

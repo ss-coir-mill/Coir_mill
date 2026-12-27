@@ -4,6 +4,7 @@ import '../../widgets/maintenance_document_dialog.dart';
 import '../../widgets/document_capture_helper.dart';
 import '../../widgets/expiry_notifications_panel.dart';
 import '../../widgets/remark_display.dart';
+import '../../widgets/styled_tab_bar.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../services/asset_service.dart';
@@ -727,10 +728,8 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
             onPressed: _loadAllData,
           ),
         ],
-        bottom: TabBar(
+        bottom: AppStyledTabBar(
           controller: _tabController,
-          isScrollable: true,
-          indicatorColor: Colors.white,
           tabs: const [
             Tab(icon: Icon(Icons.inventory_2), text: 'Asset List'),
             Tab(icon: Icon(Icons.build), text: 'Asset Maintenance'),

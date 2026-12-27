@@ -1043,6 +1043,18 @@ def delete_multi_split_ledger_transaction(
         VerificationLockGuard.apply_post_mutation_transition(
             entity_type="transactions", entity_id=tx.id, is_delete=True, db=db, actor=current_user, company_id=company_id
         )
+        from services.audit_recycle_service import archive_to_recycle_bin
+        archive_to_recycle_bin(
+            db,
+            entity_type="transactions",
+            entity_id=tx.id,
+            parent_record=tx,
+            actor=current_user,
+            company_id=company_id,
+            organisation_id=getattr(current_user, "organization_id", None),
+            action="DELETE",
+            summary=f"Deleted {tx.txn_type} ledger entry #{tx.id} ({tx.payment_account}, Rs.{float(tx.amount or 0):.2f})",
+        )
         GovernanceAuditHook.record_audit(
             db=db,
             actor=current_user,
