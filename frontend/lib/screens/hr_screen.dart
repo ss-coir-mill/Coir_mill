@@ -2357,7 +2357,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
   String _selectedEmployeeType = 'ALL';
   String _searchQuery = '';
   bool _showCalendarPanel = false;
-  bool _showFiltersPanel = true;
+  bool? _filtersExpandedOverride;
   bool _showHolidaysPanel = false;
   int _visibleCompanyLimit = 50;
   final TextEditingController _searchCtrl = TextEditingController();
@@ -4129,9 +4129,24 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     }
 
     int activeFiltersCount = 0;
-    if (activeCategory != 'ALL') activeFiltersCount++;
-    if (activeEmpType != 'ALL') activeFiltersCount++;
-    if (_searchQuery.trim().isNotEmpty) activeFiltersCount++;
+    final List<String> activeFilterParts = [];
+    if (activeEmpType != 'ALL') {
+      activeFiltersCount++;
+      activeFilterParts.add(activeEmpType);
+    }
+    if (activeCategory != 'ALL') {
+      activeFiltersCount++;
+      activeFilterParts.add(activeCategory);
+    }
+    if (_searchQuery.trim().isNotEmpty) {
+      activeFiltersCount++;
+      activeFilterParts.add('"${_searchQuery.trim()}"');
+    }
+    final String activeFilterSummary =
+        activeFilterParts.isEmpty ? 'All' : activeFilterParts.join(' • ');
+    final double screenWidth = MediaQuery.sizeOf(context).width;
+    final bool isWideScreen = screenWidth >= 600.0;
+    final bool isFiltersOpen = _filtersExpandedOverride ?? isWideScreen;
 
     final cp = Provider.of<CompanyProvider>(context);
     final bool canViewHolidays = cp.hasPermission('hr.holidays', 'view') ||
@@ -4145,7 +4160,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
             cp.hasPermission('hr.attendance', 'mark'));
 
     final Widget compactCommandBar = Container(
-      padding: const EdgeInsets.fromLTRB(8, 5, 8, 5),
+      padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
       decoration: BoxDecoration(
         color: Theme.of(context).primaryColor.withValues(alpha: 0.06),
         border: Border(bottom: BorderSide(color: Colors.grey.shade300, width: 0.6)),
@@ -4156,8 +4171,8 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
         children: [
           Wrap(
             key: const Key('att_calendar_bar_scroll'),
-            spacing: 6,
-            runSpacing: 5,
+            spacing: 5,
+            runSpacing: 4,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Row(
@@ -4166,51 +4181,51 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                   IconButton.filledTonal(
                     visualDensity: VisualDensity.compact,
                     padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints.tightFor(width: 32, height: 32),
-                    icon: const Icon(Icons.chevron_left, size: 19),
+                    constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+                    icon: const Icon(Icons.chevron_left, size: 17),
                     tooltip: _viewType == 'Monthly' ? 'Previous Month' : 'Previous Week',
                     onPressed: () => _changeDate(_viewType == 'Monthly' ? -1 : 0, _viewType == 'Weekly' ? -1 : 0),
                   ),
-                  const SizedBox(width: 4),
+                  const SizedBox(width: 3),
                   InkWell(
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: BorderRadius.circular(7),
                     onTap: () => _showMonthYearPicker(context),
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       decoration: BoxDecoration(
                         color: isDark ? Theme.of(context).cardColor : Colors.white,
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.circular(7),
                         border: Border.all(color: Theme.of(context).primaryColor.withValues(alpha: 0.35)),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.calendar_month, size: 15, color: Theme.of(context).primaryColor),
-                          const SizedBox(width: 5),
+                          Icon(Icons.calendar_month, size: 14, color: Theme.of(context).primaryColor),
+                          const SizedBox(width: 4),
                           ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 195),
+                            constraints: BoxConstraints(maxWidth: isWideScreen ? 200 : 175),
                             child: Text(
                               dateTitle,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontWeight: FontWeight.bold,
-                                fontSize: 12.5,
+                                fontSize: 12,
                                 color: Theme.of(context).primaryColor,
                               ),
                             ),
                           ),
-                          const Icon(Icons.arrow_drop_down, size: 17),
+                          const Icon(Icons.arrow_drop_down, size: 16),
                         ],
                       ),
                     ),
                   ),
-                  const SizedBox(width: 4),
+                  const SizedBox(width: 3),
                   IconButton.filledTonal(
                     visualDensity: VisualDensity.compact,
                     padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints.tightFor(width: 32, height: 32),
-                    icon: const Icon(Icons.chevron_right, size: 19),
+                    constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+                    icon: const Icon(Icons.chevron_right, size: 17),
                     tooltip: _viewType == 'Monthly' ? 'Next Month' : 'Next Week',
                     onPressed: () => _changeDate(_viewType == 'Monthly' ? 1 : 0, _viewType == 'Weekly' ? 1 : 0),
                   ),
@@ -4220,32 +4235,41 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                 key: const Key('att_toggle_calendar_btn'),
                 style: OutlinedButton.styleFrom(
                   visualDensity: VisualDensity.compact,
+                  minimumSize: const Size(0, 28),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   backgroundColor: _showCalendarPanel ? Theme.of(context).primaryColor.withValues(alpha: 0.12) : null,
-                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                 ),
-                icon: Icon(_showCalendarPanel ? Icons.event_available : Icons.calendar_today_outlined, size: 15),
-                label: Text('Calendar ($_viewType)', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+                icon: Icon(_showCalendarPanel ? Icons.event_available : Icons.calendar_today_outlined, size: 13),
+                label: Text(
+                  isWideScreen ? 'Calendar ($_viewType)' : 'Calendar',
+                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                ),
                 onPressed: () => setState(() => _showCalendarPanel = !_showCalendarPanel),
               ),
               OutlinedButton.icon(
                 key: const Key('att_toggle_filters_btn'),
                 style: OutlinedButton.styleFrom(
                   visualDensity: VisualDensity.compact,
-                  backgroundColor: (_showFiltersPanel || activeFiltersCount > 0) ? Colors.teal.withValues(alpha: 0.12) : null,
-                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                  minimumSize: const Size(0, 28),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  backgroundColor: (isFiltersOpen || activeFiltersCount > 0) ? Colors.teal.withValues(alpha: 0.12) : null,
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                 ),
-                icon: Icon(_showFiltersPanel ? Icons.filter_list_off : Icons.filter_list, size: 15),
+                icon: Icon(isFiltersOpen ? Icons.filter_list_off : Icons.filter_list, size: 13),
                 label: Text(
                   activeFiltersCount > 0 ? 'Filters ($activeFiltersCount)' : 'Filters',
-                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
                 ),
-                onPressed: () => setState(() => _showFiltersPanel = !_showFiltersPanel),
+                onPressed: () => setState(() => _filtersExpandedOverride = !isFiltersOpen),
               ),
               if (activeFiltersCount > 0)
                 IconButton(
                   key: const Key('att_reset_filters_btn'),
                   visualDensity: VisualDensity.compact,
-                  icon: const Icon(Icons.clear_all, size: 18, color: Colors.red),
+                  constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+                  padding: EdgeInsets.zero,
+                  icon: const Icon(Icons.clear_all, size: 17, color: Colors.red),
                   tooltip: 'Reset Filters',
                   onPressed: () {
                     _searchCtrl.clear();
@@ -4261,12 +4285,14 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                 ActionChip(
                   key: const Key('att_toggle_holidays_btn'),
                   visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
                   backgroundColor: _showHolidaysPanel ? Colors.amber.shade200 : Colors.amber.shade50,
                   side: BorderSide(color: Colors.amber.shade400),
-                  avatar: Icon(Icons.celebration, size: 14, color: Colors.amber.shade900),
+                  avatar: Icon(Icons.celebration, size: 13, color: Colors.amber.shade900),
                   label: Text(
                     '${_holidays.length} Holiday${_holidays.length > 1 ? 's' : ''}',
-                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Colors.amber.shade900),
+                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.amber.shade900),
                   ),
                   onPressed: () => setState(() => _showHolidaysPanel = !_showHolidaysPanel),
                 ),
@@ -4274,40 +4300,45 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                 OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(
                     visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                    minimumSize: const Size(0, 28),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                     foregroundColor: Colors.amber.shade900,
                     side: BorderSide(color: Colors.amber.shade600),
                   ),
-                  icon: Icon(Icons.event_note, size: 15, color: Colors.amber.shade800),
-                  label: const Text('Holidays', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+                  icon: Icon(Icons.event_note, size: 13, color: Colors.amber.shade800),
+                  label: const Text('Holidays', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
                   onPressed: _showHolidayManagementDialog,
                 ),
               if (!isCurrentMonth || (_viewType == 'Weekly' && _currentDate.difference(now).inDays.abs() > 3))
                 ActionChip(
                   visualDensity: VisualDensity.compact,
-                  avatar: const Icon(Icons.today, size: 14),
-                  label: const Text('Today', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  avatar: const Icon(Icons.today, size: 13),
+                  label: const Text('Today', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
                   onPressed: () => _jumpToDate(DateTime.now()),
                 ),
               if (canVerifyAtt)
                 OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(
                     visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                    minimumSize: const Size(0, 28),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                   ),
-                  icon: const Icon(Icons.verified_user, size: 15, color: Colors.indigo),
-                  label: const Text('Verify Visible', style: TextStyle(fontSize: 11.5)),
+                  icon: const Icon(Icons.verified_user, size: 13, color: Colors.indigo),
+                  label: const Text('Verify', style: TextStyle(fontSize: 11)),
                   onPressed: _verifyVisibleAttendance,
                 ),
             ],
           ),
 
-          // Collapsible Calendar & Quick Day Picker Panel
+          // Collapsible Compact Calendar & Quick Day Picker Panel
           if (_showCalendarPanel) ...[
-            const SizedBox(height: 6),
+            const SizedBox(height: 4),
             Container(
               key: const Key('att_calendar_panel'),
-              padding: const EdgeInsets.all(8),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
               decoration: BoxDecoration(
                 color: isDark ? Theme.of(context).cardColor : Colors.white,
                 borderRadius: BorderRadius.circular(8),
@@ -4316,21 +4347,18 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: SegmentedButton<String>(
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        SegmentedButton<String>(
                           style: const ButtonStyle(
                             visualDensity: VisualDensity.compact,
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           ),
                           segments: const [
-                            ButtonSegment(value: 'Weekly', icon: Icon(Icons.view_week_outlined, size: 15), label: Text('Weekly')),
-                            ButtonSegment(value: 'Monthly', icon: Icon(Icons.calendar_view_month_outlined, size: 15), label: Text('Monthly')),
+                            ButtonSegment(value: 'Weekly', icon: Icon(Icons.view_week_outlined, size: 14), label: Text('Weekly', style: TextStyle(fontSize: 11.5))),
+                            ButtonSegment(value: 'Monthly', icon: Icon(Icons.calendar_view_month_outlined, size: 14), label: Text('Monthly', style: TextStyle(fontSize: 11.5))),
                           ],
                           selected: {_viewType},
                           onSelectionChanged: (newSelection) {
@@ -4338,32 +4366,44 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                             if (mounted) _loadData();
                           },
                         ),
-                      ),
-                      OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
-                        icon: const Icon(Icons.edit_calendar, size: 15),
-                        label: const Text('Pick Date', style: TextStyle(fontSize: 12)),
-                        onPressed: () async {
-                          final picked = await showDatePicker(
-                            context: context,
-                            initialDate: _currentDate,
-                            firstDate: DateTime(2020),
-                            lastDate: DateTime(2035),
-                          );
-                          if (picked != null && mounted) {
-                            await _jumpToDate(picked);
-                          }
-                        },
-                      ),
-                      OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
-                        icon: const Icon(Icons.today, size: 15),
-                        label: const Text('Jump to Today', style: TextStyle(fontSize: 12)),
-                        onPressed: () => _jumpToDate(DateTime.now()),
-                      ),
-                    ],
+                        const SizedBox(width: 6),
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            minimumSize: const Size(0, 30),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          ),
+                          icon: const Icon(Icons.edit_calendar, size: 14),
+                          label: const Text('Pick Date', style: TextStyle(fontSize: 11.5)),
+                          onPressed: () async {
+                            final picked = await showDatePicker(
+                              context: context,
+                              initialDate: _currentDate,
+                              firstDate: DateTime(2020),
+                              lastDate: DateTime(2035),
+                            );
+                            if (picked != null && mounted) {
+                              await _jumpToDate(picked);
+                            }
+                          },
+                        ),
+                        const SizedBox(width: 6),
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            minimumSize: const Size(0, 30),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          ),
+                          icon: const Icon(Icons.today, size: 14),
+                          label: const Text('Today', style: TextStyle(fontSize: 11.5)),
+                          onPressed: () => _jumpToDate(DateTime.now()),
+                        ),
+                      ],
+                    ),
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 4),
                   SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
                     child: Row(
@@ -4374,13 +4414,15 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                           padding: const EdgeInsets.only(right: 4),
                           child: ChoiceChip(
                             visualDensity: VisualDensity.compact,
+                            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            labelPadding: const EdgeInsets.symmetric(horizontal: 4),
                             selected: selected,
                             selectedColor: Theme.of(context).primaryColor.withValues(alpha: 0.18),
                             backgroundColor: isHol ? Colors.amber.shade50 : null,
                             label: Text(
                               '${d.day} ${DateFormat('E').format(d).substring(0, 2)}${isHol ? ' ★' : ''}',
                               style: TextStyle(
-                                fontSize: 11,
+                                fontSize: 10.5,
                                 fontWeight: selected ? FontWeight.bold : FontWeight.w500,
                                 color: isHol ? Colors.amber.shade900 : null,
                               ),
@@ -4396,30 +4438,40 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
             ),
           ],
 
-          // Compact Single-Line Holiday Strip (when not expanded) + Detailed Collapsible Holidays Panel
+          // Compact Single-Line Holiday Strip (when collapsed) + Collapsible Holidays Panel
           if (_holidays.isNotEmpty && !_showHolidaysPanel) ...[
-            const SizedBox(height: 4),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: Colors.amber.shade50,
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: Colors.amber.shade300, width: 0.7),
-              ),
-              child: Text(
-                'Holiday: ${_holidays.map((h) => '${h['name']} (${h['holiday_date']})').join(' • ')}  (H = Holiday • Tap cell if worked)',
-                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.amber.shade900),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+            const SizedBox(height: 3),
+            InkWell(
+              onTap: () => setState(() => _showHolidaysPanel = true),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.amber.shade50,
+                  borderRadius: BorderRadius.circular(5),
+                  border: Border.all(color: Colors.amber.shade300, width: 0.7),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Holiday: ${_holidays.map((h) => '${h['name']} (${h['holiday_date']})').join(' • ')}',
+                        style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: Colors.amber.shade900),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    Icon(Icons.expand_more, size: 14, color: Colors.amber.shade900),
+                  ],
+                ),
               ),
             ),
           ],
           if (_holidays.isNotEmpty && _showHolidaysPanel) ...[
-            const SizedBox(height: 6),
+            const SizedBox(height: 4),
             Container(
               key: const Key('att_holidays_panel'),
-              padding: const EdgeInsets.all(8),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
               decoration: BoxDecoration(
                 color: Colors.amber.shade50,
                 borderRadius: BorderRadius.circular(8),
@@ -4428,78 +4480,78 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 2,
-                    alignment: WrapAlignment.spaceBetween,
-                    crossAxisAlignment: WrapCrossAlignment.center,
+                  Row(
                     children: [
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.celebration, size: 16, color: Colors.amber.shade900),
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Text(
-                              'Period Holidays (${_holidays.length})',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: Colors.amber.shade900),
-                            ),
-                          ),
-                        ],
+                      Icon(Icons.celebration, size: 14, color: Colors.amber.shade900),
+                      const SizedBox(width: 5),
+                      Expanded(
+                        child: Text(
+                          'Period Holidays (${_holidays.length}) • Tap to focus',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11.5, color: Colors.amber.shade900),
+                        ),
                       ),
-                      Text(
-                        'Tap any holiday to focus',
-                        style: TextStyle(fontSize: 10.5, color: Colors.amber.shade900),
+                      InkWell(
+                        onTap: () => setState(() => _showHolidaysPanel = false),
+                        child: Icon(Icons.expand_less, size: 16, color: Colors.amber.shade900),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: _holidays.map((h) {
-                      final hDateRaw = (h['holiday_date'] ?? '').toString().split('T').first.split(' ').first;
-                      final parsed = DateTime.tryParse(hDateRaw);
-                      final scopeLbl = (h['scope'] ?? '').toString() == 'organisation' ? 'Org' : 'Company';
-                      return ActionChip(
-                        visualDensity: VisualDensity.compact,
-                        backgroundColor: Colors.white,
-                        side: BorderSide(color: Colors.amber.shade400),
-                        avatar: Icon(Icons.event, size: 14, color: Colors.amber.shade800),
-                        label: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 200),
-                          child: Text(
-                            '${h['name']} • ${parsed != null ? FormatService.formatDate(parsed) : hDateRaw} ($scopeLbl)',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                  const SizedBox(height: 4),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: _holidays.map((h) {
+                        final hDateRaw = (h['holiday_date'] ?? '').toString().split('T').first.split(' ').first;
+                        final parsed = DateTime.tryParse(hDateRaw);
+                        final scopeLbl = (h['scope'] ?? '').toString() == 'organisation' ? 'Org' : 'Company';
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ActionChip(
+                            visualDensity: VisualDensity.compact,
+                            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            backgroundColor: Colors.white,
+                            side: BorderSide(color: Colors.amber.shade400),
+                            avatar: Icon(Icons.event, size: 13, color: Colors.amber.shade800),
+                            label: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 190),
+                              child: Text(
+                                '${h['name']} • ${parsed != null ? FormatService.formatDate(parsed) : hDateRaw} ($scopeLbl)',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            onPressed: parsed == null ? null : () => _jumpToDate(parsed),
                           ),
-                        ),
-                        onPressed: parsed == null ? null : () => _jumpToDate(parsed),
-                      );
-                    }).toList(),
+                        );
+                      }).toList(),
+                    ),
                   ),
                 ],
               ),
             ),
           ],
 
-          // Collapsible Search + Category + Type Filters Bar
-          if (_showFiltersPanel) ...[
-            const SizedBox(height: 5),
+          // Collapsible (Mobile) / Compact Single-Row (Wide) Search + Category + Type Filters Bar
+          if (isFiltersOpen) ...[
+            const SizedBox(height: 4),
             LayoutBuilder(
               builder: (context, fBox) {
                 final searchWidget = TextField(
                   key: const Key('att_search_field'),
                   controller: _searchCtrl,
+                  style: const TextStyle(fontSize: 12.5),
                   decoration: InputDecoration(
-                    hintText: 'Search employees by name, phone, type...',
-                    prefixIcon: const Icon(Icons.search, size: 17),
+                    hintText: 'Search employees...',
+                    prefixIcon: const Icon(Icons.search, size: 16),
+                    prefixIconConstraints: const BoxConstraints(minWidth: 32, minHeight: 30),
                     suffixIcon: _searchQuery.isNotEmpty
                         ? IconButton(
-                            icon: const Icon(Icons.clear, size: 16),
+                            icon: const Icon(Icons.clear, size: 15),
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints.tightFor(width: 28, height: 28),
                             onPressed: () {
                               _searchCtrl.clear();
                               setState(() {
@@ -4510,7 +4562,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                           )
                         : null,
                     isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                   ),
                   onChanged: (v) => setState(() {
@@ -4523,10 +4575,10 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                   value: activeCategory,
                   isExpanded: true,
                   decoration: const InputDecoration(
-                    labelText: 'Employee Category',
+                    labelText: 'Category',
                     border: OutlineInputBorder(),
                     isDense: true,
-                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                   ),
                   items: categories.map((cat) {
                     final cnt = allActiveEmployees
@@ -4556,10 +4608,10 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                   value: activeEmpType,
                   isExpanded: true,
                   decoration: const InputDecoration(
-                    labelText: 'Employee Type',
+                    labelText: 'Type',
                     border: OutlineInputBorder(),
                     isDense: true,
-                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                   ),
                   items: empTypes.map((et) {
                     final cnt = allActiveEmployees
@@ -4584,22 +4636,22 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                     }
                   },
                 );
-                if (fBox.maxWidth < 460) {
-                  return Column(
+                if (fBox.maxWidth >= 560) {
+                  return Row(
                     children: [
-                      searchWidget,
-                      const SizedBox(height: 5),
-                      catFilter,
-                      const SizedBox(height: 5),
-                      typeFilter,
+                      Expanded(flex: 3, child: searchWidget),
+                      const SizedBox(width: 6),
+                      Expanded(flex: 2, child: catFilter),
+                      const SizedBox(width: 6),
+                      Expanded(flex: 2, child: typeFilter),
                     ],
                   );
                 }
-                if (fBox.maxWidth < 720) {
+                if (fBox.maxWidth >= 320) {
                   return Column(
                     children: [
                       searchWidget,
-                      const SizedBox(height: 5),
+                      const SizedBox(height: 4),
                       Row(
                         children: [
                           Expanded(child: catFilter),
@@ -4610,13 +4662,13 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                     ],
                   );
                 }
-                return Row(
+                return Column(
                   children: [
-                    Expanded(flex: 3, child: searchWidget),
-                    const SizedBox(width: 8),
-                    Expanded(flex: 2, child: catFilter),
-                    const SizedBox(width: 8),
-                    Expanded(flex: 2, child: typeFilter),
+                    searchWidget,
+                    const SizedBox(height: 4),
+                    catFilter,
+                    const SizedBox(height: 4),
+                    typeFilter,
                   ],
                 );
               },
@@ -4629,49 +4681,74 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     final String activeFocusDateStr = FormatService.formatDate(_currentDate);
     final Widget pinnedDateAndColumnHeader = Container(
       color: Theme.of(context).scaffoldBackgroundColor,
-      padding: const EdgeInsets.fromLTRB(8, 3, 8, 0),
+      padding: const EdgeInsets.fromLTRB(8, 2, 8, 0),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // Always-visible Sticky Selected Date Strip pinned above employee attendance rows
-          InkWell(
+          // Always-visible Sticky Selected Date + Active Filter Summary Strip
+          Container(
             key: const Key('att_pinned_selected_date_bar'),
-            onTap: () => _showMonthYearPicker(context),
-            child: Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: Theme.of(context).primaryColor.withValues(alpha: 0.12),
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(6)),
-                border: Border.all(color: Theme.of(context).primaryColor.withValues(alpha: 0.3)),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.event_available, size: 14, color: Theme.of(context).primaryColor),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      'Date: $activeFocusDateStr  •  $dateTitle${dateSubtitle.isNotEmpty ? ' ($dateSubtitle)' : ''}',
-                      maxLines: 1,
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 12,
-                        color: Theme.of(context).primaryColor,
-                      ),
-                      overflow: TextOverflow.ellipsis,
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: Theme.of(context).primaryColor.withValues(alpha: 0.11),
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(6)),
+              border: Border.all(color: Theme.of(context).primaryColor.withValues(alpha: 0.28)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: InkWell(
+                    onTap: () => _showMonthYearPicker(context),
+                    child: Row(
+                      children: [
+                        Icon(Icons.event_available, size: 13, color: Theme.of(context).primaryColor),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Text(
+                            '$activeFocusDateStr • $dateTitle${dateSubtitle.isNotEmpty ? ' ($dateSubtitle)' : ''}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 11.5,
+                              color: Theme.of(context).primaryColor,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  if (MediaQuery.sizeOf(context).width >= 440) ...[
-                    const SizedBox(width: 6),
-                    Text(
-                      'Tap date to focus',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 10.5, color: Theme.of(context).primaryColor),
+                ),
+                const SizedBox(width: 6),
+                InkWell(
+                  key: const Key('att_active_filter_summary'),
+                  onTap: () => setState(() => _filtersExpandedOverride = !isFiltersOpen),
+                  borderRadius: BorderRadius.circular(10),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: activeFiltersCount > 0
+                          ? Colors.teal.withValues(alpha: 0.16)
+                          : (isDark ? Colors.white10 : Colors.black.withValues(alpha: 0.06)),
+                      borderRadius: BorderRadius.circular(10),
                     ),
-                  ],
-                ],
-              ),
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: screenWidth * 0.42),
+                      child: Text(
+                        activeFiltersCount > 0 ? activeFilterSummary : 'All Employees',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: activeFiltersCount > 0 ? Colors.teal.shade700 : (isDark ? Colors.grey.shade300 : Colors.grey.shade800),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
           // Fixed Employee + Date Day Column Header Row
@@ -4776,9 +4853,9 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     );
 
     final screenHeight = MediaQuery.sizeOf(context).height;
-    final bool anyExpandedPanel = _showCalendarPanel || _showHolidaysPanel || _showFiltersPanel;
+    final bool anyExpandedPanel = _showCalendarPanel || _showHolidaysPanel || isFiltersOpen;
     final double maxControlsHeight = anyExpandedPanel
-        ? (screenHeight * 0.32).clamp(120.0, 240.0)
+        ? (screenHeight * 0.28).clamp(96.0, 200.0)
         : double.infinity;
     final List<dynamic> visibleCompanyActive = partitioned.companyActive.length > _visibleCompanyLimit
         ? partitioned.companyActive.sublist(0, _visibleCompanyLimit)

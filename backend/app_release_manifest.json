@@ -1,8 +1,8 @@
 {
-  "latest_version": "1.0.18",
-  "build_number": 19,
-  "tag": "v1.0.18",
-  "release_notes": "Fixed HR & Payroll tab list rendering bug (Expanded inside Wrap ParentData error) so payroll history batches display properly.",
+  "latest_version": "1.0.19",
+  "build_number": 20,
+  "tag": "v1.0.19",
+  "release_notes": "Optimized HR & Employees Attendance layout with compact collapsible Calendar/Holidays, responsive single-row/expandable Filters, and sticky selected date + active filter summary bar.",
   "update_source": "hostinger_local",
   "local_apk_path": "/opt/ssms/releases/apk/SSMS_Account_Manager.apk",
   "apk_url": "",

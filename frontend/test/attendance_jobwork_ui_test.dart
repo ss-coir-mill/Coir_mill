@@ -182,21 +182,32 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
 
-    // Calendar & Holidays panels start collapsed; Filters panel toggleable independently
+    // Calendar, Holidays and Filters panels start collapsed on small 360px screens;
+    // Selected date and active filter summary stay clearly visible
     expect(find.byKey(const Key('att_calendar_panel')), findsNothing);
     expect(find.byKey(const Key('att_holidays_panel')), findsNothing);
-    expect(find.byKey(const Key('att_search_field')), findsOneWidget);
+    expect(find.byKey(const Key('att_search_field')), findsNothing);
+    expect(find.byKey(const Key('att_active_filter_summary')), findsOneWidget);
+    expect(find.text('All Employees'), findsOneWidget);
+    // Employee list gets ~70%+ vertical space even at 1.35x text scale with a period holiday
+    expect(tester.getTopLeft(find.byKey(const Key('att_vertical_body_scroll'))).dy, lessThan(230.0));
 
+    // Toggle Calendar open independently
     await tester.tap(find.byKey(const Key('att_toggle_calendar_btn')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('att_calendar_panel')), findsOneWidget);
     expect(tester.takeException(), isNull);
 
-    // Collapse Filters independently while Calendar stays open
+    // Expand Filters independently while Calendar stays open
+    await tester.tap(find.byKey(const Key('att_toggle_filters_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('att_search_field')), findsOneWidget);
+    expect(find.byKey(const Key('att_calendar_panel')), findsOneWidget);
+
+    // Collapse Filters back cleanly
     await tester.tap(find.byKey(const Key('att_toggle_filters_btn')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('att_search_field')), findsNothing);
-    expect(find.byKey(const Key('att_calendar_panel')), findsOneWidget);
 
     // Collapse Calendar, expand Holidays panel & tap holiday chip
     await tester.tap(find.byKey(const Key('att_toggle_calendar_btn')));
@@ -224,6 +235,43 @@ void main() {
     await tester.ensureVisible(find.text('Staff 75'));
     await tester.pumpAndSettle();
     expect(find.text('Staff 75'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('AttendanceViewerTab arranges Filters in a single compact row on wide 1280px screens while Calendar/Holidays stay collapsed', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final now = DateTime.now();
+    final todayKey = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    final api = _LargeHolidayAttendanceFakeApi(holidayDate: todayKey);
+    final cp = CompanyProvider();
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<ApiService>.value(value: api),
+          ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+        ],
+        child: const MaterialApp(home: Scaffold(body: AttendanceViewerTab())),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('att_calendar_panel')), findsNothing);
+    expect(find.byKey(const Key('att_holidays_panel')), findsNothing);
+    final searchRect = tester.getRect(find.byKey(const Key('att_search_field')));
+    final catRect = tester.getRect(find.byKey(const Key('att_category_filter_dropdown')));
+    final typeRect = tester.getRect(find.byKey(const Key('att_type_filter_dropdown')));
+    // All 3 filters sit in a single horizontal row
+    expect((searchRect.center.dy - catRect.center.dy).abs(), lessThan(8.0));
+    expect((catRect.center.dy - typeRect.center.dy).abs(), lessThan(8.0));
+    expect(searchRect.right, lessThan(catRect.left));
+    expect(catRect.right, lessThan(typeRect.left));
+
+    // Employee grid starts high up with maximum space
+    expect(tester.getTopLeft(find.byKey(const Key('att_vertical_body_scroll'))).dy, lessThan(185.0));
     expect(tester.takeException(), isNull);
   });
 }
