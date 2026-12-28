@@ -261,8 +261,8 @@ class ApkInstallResult {
 
 class AppUpdateService {
   static const MethodChannel _channel = MethodChannel('com.ssms.accountmanager/app_updater');
-  static const String fallbackVersionName = '1.0.19';
-  static const int fallbackBuildNumber = 20;
+  static const String fallbackVersionName = '1.0.20';
+  static const int fallbackBuildNumber = 21;
 
   /// Holds the latest available update (or `null` when up to date / not checked).
   static final ValueNotifier<AppUpdateInfo?> availableUpdate = ValueNotifier<AppUpdateInfo?>(null);
@@ -1091,7 +1091,7 @@ class AppUpdateService {
         return ApkInstallResult(
           status: status,
           filePath: filePath,
-          message: 'Please allow "Install unknown apps" for SSMS Account Manager, then tap Install APK again.',
+          message: 'Please allow "Install unknown apps" for Trakly, then tap Install APK again.',
         );
       }
       return ApkInstallResult(status: status, filePath: filePath);

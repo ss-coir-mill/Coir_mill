@@ -36,27 +36,45 @@ class HrEmployeesScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cp = Provider.of<CompanyProvider>(context);
+    final bool canEmp = cp.hasSuperAdminAuthority || cp.hasPermission('hr.employees', 'view') || cp.hasPermission('hr', 'read') || cp.hasPermission('hr', 'manage');
+    final bool canAtt = cp.hasSuperAdminAuthority || cp.hasPermission('hr.attendance', 'view') || cp.hasPermission('hr.attendance', 'mark') || cp.hasPermission('hr', 'read') || cp.hasPermission('hr', 'manage');
+    final bool canJw = cp.hasSuperAdminAuthority || cp.hasPermission('hr.job_work', 'view') || cp.hasPermission('hr', 'read') || cp.hasPermission('hr', 'manage');
+    final bool canPay = cp.hasSuperAdminAuthority || cp.hasPermission('hr.payroll', 'view') || cp.hasPermission('hr.payroll', 'calculate') || cp.hasPermission('hr', 'read') || cp.hasPermission('hr', 'manage');
+
+    final tabs = <Tab>[];
+    final views = <Widget>[];
+    if (canEmp) {
+      tabs.add(const Tab(text: 'Employees', icon: Icon(Icons.people)));
+      views.add(const EmployeesTab());
+    }
+    if (canAtt) {
+      tabs.add(const Tab(text: 'Attendance', icon: Icon(Icons.calendar_month)));
+      views.add(const AttendanceViewerTab());
+    }
+    if (canJw) {
+      tabs.add(const Tab(text: 'Job Work', icon: Icon(Icons.work)));
+      views.add(JobWorkTab(autoOpenAddDialog: autoOpenAddJobWork));
+    }
+    if (canPay) {
+      tabs.add(const Tab(text: 'Payroll', icon: Icon(Icons.payments)));
+      views.add(WagesTab(autoOpenCreatePayroll: autoOpenCreatePayroll));
+    }
+    if (tabs.isEmpty) {
+      return const CustomScaffold(
+        title: 'HR & Payroll',
+        requiredModule: 'hr',
+        body: Center(child: Text('You do not have permission to view HR & Payroll sections.')),
+      );
+    }
+
     return DefaultTabController(
-      length: 4,
-      initialIndex: (initialTabIndex >= 0 && initialTabIndex < 4) ? initialTabIndex : 0,
+      length: tabs.length,
+      initialIndex: initialTabIndex.clamp(0, tabs.length - 1),
       child: CustomScaffold(
         title: 'HR & Payroll',
-        bottom: const AppStyledTabBar(
-          tabs: [
-            Tab(text: 'Employees', icon: Icon(Icons.people)),
-            Tab(text: 'Attendance', icon: Icon(Icons.calendar_month)),
-            Tab(text: 'Job Work', icon: Icon(Icons.work)),
-            Tab(text: 'Payroll', icon: Icon(Icons.payments)),
-          ],
-        ),
-        body: TabBarView(
-          children: [
-            const EmployeesTab(),
-            const AttendanceViewerTab(),
-            JobWorkTab(autoOpenAddDialog: autoOpenAddJobWork),
-            WagesTab(autoOpenCreatePayroll: autoOpenCreatePayroll),
-          ],
-        ),
+        bottom: AppStyledTabBar(tabs: tabs),
+        body: TabBarView(children: views),
       ),
     );
   }
@@ -770,16 +788,21 @@ class _AttendanceTabState extends State<AttendanceTab> {
                         ],
                       ),
                     ),
-                  ElevatedButton.icon(
-                    onPressed: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (context) => const AttendanceViewScreen()),
-                      );
-                    },
-                    icon: const Icon(Icons.grid_view, size: 18),
-                    label: const Text('View Attendance'),
-                  ),
+                  Builder(builder: (vCtx) {
+                    final cp = Provider.of<CompanyProvider>(vCtx);
+                    final canViewAtt = cp.hasSuperAdminAuthority || cp.hasPermission('hr.attendance', 'view') || cp.hasPermission('hr', 'read') || cp.hasPermission('hr', 'manage');
+                    if (!canViewAtt) return const SizedBox.shrink();
+                    return ElevatedButton.icon(
+                      onPressed: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(builder: (context) => const AttendanceViewScreen()),
+                        );
+                      },
+                      icon: const Icon(Icons.grid_view, size: 18),
+                      label: const Text('View Attendance'),
+                    );
+                  }),
                 ],
               ),
             ],
@@ -1008,19 +1031,24 @@ class _AttendanceTabState extends State<AttendanceTab> {
                   ],
                 ),
         ),
-        Padding(
-          padding: const EdgeInsets.all(12.0),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: double.infinity, minHeight: 48),
-            child: ElevatedButton.icon(
-              onPressed: _isSaving? null : _saveAttendance,
-              icon: _isSaving
-                 ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                  : const Icon(Icons.check_circle),
-              label: Text(_isSaving? 'Saving...' : 'Register Attendance', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        Builder(builder: (sCtx) {
+          final cp = Provider.of<CompanyProvider>(sCtx);
+          final canMark = !cp.isReadOnly && (cp.hasSuperAdminAuthority || cp.hasPermission('hr.attendance', 'mark') || cp.hasPermission('hr', 'create') || cp.hasPermission('hr', 'manage'));
+          if (!canMark) return const SizedBox.shrink();
+          return Padding(
+            padding: const EdgeInsets.all(12.0),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: double.infinity, minHeight: 48),
+              child: ElevatedButton.icon(
+                onPressed: _isSaving ? null : _saveAttendance,
+                icon: _isSaving
+                    ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                    : const Icon(Icons.check_circle),
+                label: Text(_isSaving ? 'Saving...' : 'Register Attendance', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              ),
             ),
-          ),
-        ),
+          );
+        }),
       ],
     );
   }
@@ -1035,7 +1063,8 @@ class WagesTab extends StatefulWidget {
 }
 
 class _WagesTabState extends State<WagesTab> {
-  final GovernanceService _governanceService = GovernanceService(ApiService());
+  GovernanceService get _governanceService =>
+      GovernanceService(Provider.of<ApiService>(context, listen: false));
   bool _isPayrollVerificationEnabled = false;
   bool _canCurrentUserVerifyPayroll = false;
   bool _isTrue(dynamic val) => val == true || val == 1 || val == '1' || val == 'true';
@@ -1213,11 +1242,17 @@ class _WagesTabState extends State<WagesTab> {
   Future<void> _loadPayrollHistory() async {
     setState(() => _isLoading = true);
     final api = Provider.of<ApiService>(context, listen: false);
-    final data = await api.getPayrollHistory();
+    List<Map<String, dynamic>> data = [];
     bool verifReq = false;
     bool canVerify = false;
     try {
-      final pol = await _governanceService.resolveEffectivePolicy('payrolls', processCode: 'hr.payroll.create');
+      data = await api.getPayrollHistory();
+    } catch (_) {}
+    try {
+      final pol = await GovernanceService(api).resolveEffectivePolicy(
+        'payrolls',
+        processCode: 'hr.payroll.create',
+      );
       verifReq = pol['verification_required'] == true;
       canVerify = pol['can_current_user_verify'] == true;
     } catch (_) {}
@@ -1235,8 +1270,9 @@ class _WagesTabState extends State<WagesTab> {
     final allEmployees = await api.getEmployees();
     if (!mounted) return;
 
-    DateTime fromDate = DateTime.now().subtract(const Duration(days: 30));
-    DateTime toDate = DateTime.now();
+    final now = DateTime.now();
+    DateTime fromDate = DateTime(now.year, now.month, 1);
+    DateTime toDate = DateTime(now.year, now.month, now.day);
     final fromCtrl = TextEditingController(text: FormatService.formatDate(fromDate));
     final toCtrl = TextEditingController(text: FormatService.formatDate(toDate));
     final payrollRemarkCtrl = TextEditingController();
@@ -1941,11 +1977,16 @@ class _WagesTabState extends State<WagesTab> {
               const Expanded(
                 child: Text('Payroll History', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
               ),
-              FilledButton.icon(
-                onPressed: _showCreatePayrollDialog,
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('Create Payroll'),
-              ),
+              Builder(builder: (pCtx) {
+                final cp = Provider.of<CompanyProvider>(pCtx);
+                final canCalc = !cp.isReadOnly && (cp.hasSuperAdminAuthority || cp.hasPermission('hr.payroll', 'calculate') || cp.hasPermission('hr', 'create') || cp.hasPermission('hr', 'manage'));
+                if (!canCalc) return const SizedBox.shrink();
+                return FilledButton.icon(
+                  onPressed: _showCreatePayrollDialog,
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('Create Payroll'),
+                );
+              }),
               if (_isPayrollVerificationEnabled && _canCurrentUserVerifyPayroll) ...[
                 const SizedBox(width: 8),
                 OutlinedButton.icon(
@@ -2178,7 +2219,11 @@ class _WagesTabState extends State<WagesTab> {
                 ),
         ),
         const Divider(height: 1),
-        Padding(
+        Builder(builder: (clrCtx) {
+          final cp = Provider.of<CompanyProvider>(clrCtx);
+          final canClear = !cp.isReadOnly && (cp.hasSuperAdminAuthority || cp.hasPermission('hr.payroll', 'clear') || cp.hasPermission('hr', 'manage'));
+          if (!canClear) return const SizedBox.shrink();
+          return Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           child: SizedBox(
             width: double.infinity,
@@ -2233,7 +2278,8 @@ class _WagesTabState extends State<WagesTab> {
               style: OutlinedButton.styleFrom(side: const BorderSide(color: Colors.red)),
             ),
           ),
-        ),
+        );
+        }),
       ],
     );
   }
@@ -5322,40 +5368,47 @@ class _JobWorkTabState extends State<JobWorkTab> {
       children: [
         Padding(
           padding: const EdgeInsets.all(8.0),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              ElevatedButton.icon(
-                onPressed: _showAddDialog,
-                icon: const Icon(Icons.add_task),
-                label: const Text('Add Job Work Entry'),
-              ),
-              OutlinedButton.icon(
-                key: const Key('jw_tab_open_types_btn'),
-                onPressed: () async {
-                  await Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => Scaffold(
-                        appBar: AppBar(title: const Text('Job Work Types')),
-                        body: const JobTypesTab(),
-                      ),
-                    ),
-                  );
-                  if (mounted) _loadData();
-                },
-                icon: const Icon(Icons.work_history_outlined, size: 18),
-                label: const Text('Job Work Types'),
-              ),
-              if (_isJobWorkVerificationEnabled && _canCurrentUserVerifyJobWork)
-                OutlinedButton.icon(
-                  onPressed: _verifyAllJobWork,
-                  icon: const Icon(Icons.verified_user, color: Colors.indigo),
-                  label: const Text('Verify All Visible'),
-                ),
-            ],
-          ),
+          child: Builder(builder: (jwCtx) {
+            final cp = Provider.of<CompanyProvider>(jwCtx);
+            final canCreateJw = !cp.isReadOnly && (cp.hasSuperAdminAuthority || cp.hasPermission('hr.job_work', 'create') || cp.hasPermission('hr', 'create') || cp.hasPermission('hr', 'manage'));
+            final canViewTypes = cp.hasSuperAdminAuthority || cp.hasPermission('lookup.job_type', 'view') || cp.hasPermission('settings.lookups', 'view') || cp.hasPermission('hr', 'manage');
+            return Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                if (canCreateJw)
+                  ElevatedButton.icon(
+                    onPressed: _showAddDialog,
+                    icon: const Icon(Icons.add_task),
+                    label: const Text('Add Job Work Entry'),
+                  ),
+                if (canViewTypes)
+                  OutlinedButton.icon(
+                    key: const Key('jw_tab_open_types_btn'),
+                    onPressed: () async {
+                      await Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => Scaffold(
+                            appBar: AppBar(title: const Text('Job Work Types')),
+                            body: const JobTypesTab(),
+                          ),
+                        ),
+                      );
+                      if (mounted) _loadData();
+                    },
+                    icon: const Icon(Icons.work_history_outlined, size: 18),
+                    label: const Text('Job Work Types'),
+                  ),
+                if (_isJobWorkVerificationEnabled && _canCurrentUserVerifyJobWork)
+                  OutlinedButton.icon(
+                    onPressed: _verifyAllJobWork,
+                    icon: const Icon(Icons.verified_user, color: Colors.indigo),
+                    label: const Text('Verify All Visible'),
+                  ),
+              ],
+            );
+          }),
         ),
         Expanded(
           child: _entries.isEmpty
@@ -6512,7 +6565,17 @@ class _PayslipScreenState extends State<PayslipScreen> {
         double.parse((_advanceBalance - currentDeduction).toStringAsFixed(2));
     final double autoNetSalary = _computeAutoNetSalary(currentDeduction);
     final double netSalary = double.tryParse(_netSalaryCtrl.text.trim()) ?? autoNetSalary;
-    final double currentBalance = double.parse((netSalary - currentPaid).toStringAsFixed(2));
+    final double payableSalaryCap = netSalary > 0 ? netSalary : 0.0;
+    final double previewSalaryPaid = currentPaid > payableSalaryCap ? payableSalaryCap : currentPaid;
+    final double previewExcessAdvance = currentPaid > payableSalaryCap
+        ? double.parse((currentPaid - previewSalaryPaid).toStringAsFixed(2))
+        : 0.0;
+    final double currentBalance = previewExcessAdvance > 0
+        ? double.parse((netSalary - previewSalaryPaid).toStringAsFixed(2))
+        : double.parse((netSalary - currentPaid).toStringAsFixed(2));
+    final double projectedAdvanceBalance = double.parse(
+      (currentAdvanceBalance + previewExcessAdvance).toStringAsFixed(2),
+    );
     final int paymentEntriesCount = _details.where((d) => (d['description'] ?? '').toString().trim() == 'Payment').length;
     final int paymentCount = paymentEntriesCount > 0 ? paymentEntriesCount : (currentPaid > 0 ? 1 : 0);
 
@@ -7056,7 +7119,41 @@ class _PayslipScreenState extends State<PayslipScreen> {
                         const Divider(height: 14),
                         if (widget.payroll['status'] == 'Paid') ...[
                           _payslipRow('Payment Date', 0, Colors.grey.shade700, customValue: FormatService.formatDate(_paymentDate)),
-                          _payslipRow('Payment Paid', double.tryParse(_paidCtrl.text) ?? 0, Colors.blue.shade700),
+                          Builder(builder: (_) {
+                            final double salPaidVal = (bdMap['salary_paid_amount'] as num?)?.toDouble() ??
+                                (double.tryParse(_paidCtrl.text) ?? 0.0);
+                            final double exAdvVal = (bdMap['excess_advance_amount'] as num?)?.toDouble() ?? 0.0;
+                            final double totCashVal = (bdMap['total_cash_paid'] as num?)?.toDouble() ??
+                                (salPaidVal + exAdvVal);
+                            final String salRef = (bdMap['salary_payment_reference']?.toString() ?? '').trim();
+                            final String advRef = (bdMap['excess_advance_reference']?.toString() ?? '').trim();
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                _payslipRow(
+                                  salRef.isNotEmpty ? 'Salary Payment ($salRef)' : 'Salary Payment',
+                                  salPaidVal,
+                                  Colors.blue.shade700,
+                                ),
+                                if (exAdvVal > 0.01) ...[
+                                  _payslipRow(
+                                    advRef.isNotEmpty
+                                        ? 'Excess Allocated to Employee Advance ($advRef)'
+                                        : 'Excess Allocated to Employee Advance',
+                                    exAdvVal,
+                                    Colors.deepOrange.shade800,
+                                    bold: true,
+                                  ),
+                                  _payslipRow(
+                                    'Total Cash / Bank Paid',
+                                    totCashVal,
+                                    Colors.indigo.shade800,
+                                    bold: true,
+                                  ),
+                                ],
+                              ],
+                            );
+                          }),
                           if (bdMap['payment_splits'] is List && (bdMap['payment_splits'] as List).length > 1) ...[
                             const SizedBox(height: 4),
                             const Text('Payment Breakdown:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
@@ -7215,6 +7312,42 @@ class _PayslipScreenState extends State<PayslipScreen> {
                     bold: true,
                     fontSize: 18,
                   ),
+                  if (widget.payroll['status'] != 'Paid' && previewExcessAdvance > 0.01) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      key: const Key('payslip_excess_advance_preview_card'),
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Colors.deepOrange.shade50,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.deepOrange.shade200),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Excess Payment → Employee Advance Allocation',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12.5,
+                              color: Colors.deepOrange.shade900,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          _payslipRow('Salary Payment', previewSalaryPaid, Colors.blue.shade800),
+                          _payslipRow('Excess Amount → Employee Advance Created', previewExcessAdvance, Colors.deepOrange.shade800, bold: true),
+                          _payslipRow('Remaining Salary Balance', 0, Colors.green.shade700, bold: true),
+                          _payslipRow(
+                            'Projected Employee Advance Balance',
+                            projectedAdvanceBalance,
+                            projectedAdvanceBalance > 0 ? Colors.red.shade700 : Colors.green.shade700,
+                            bold: true,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 32),
 
                   if (widget.payroll['status'] == 'Carried Forward')

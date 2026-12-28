@@ -1487,19 +1487,21 @@ class _CompanyProfileTabState extends State<CompanyProfileTab> {
                     Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.teal,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        if (company.canAddCompany) ...[
+                          ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.teal,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            ),
+                            icon: const Icon(Icons.add, size: 16),
+                            label: const Text("Add Company", style: TextStyle(fontSize: 11)),
+                            onPressed: () {
+                              CompanySelectScreen.showAddCompanyDialog(context);
+                            },
                           ),
-                          icon: const Icon(Icons.add, size: 16),
-                          label: const Text("Add Company", style: TextStyle(fontSize: 11)),
-                          onPressed: () {
-                            CompanySelectScreen.showAddCompanyDialog(context);
-                          },
-                        ),
-                        const SizedBox(width: 8),
+                          const SizedBox(width: 8),
+                        ],
                         OutlinedButton.icon(
                           style: OutlinedButton.styleFrom(
                             foregroundColor: Colors.teal.shade800,
@@ -1566,32 +1568,39 @@ class _CompanyProfileTabState extends State<CompanyProfileTab> {
               decoration: const InputDecoration(labelText: 'Description'),
             ),
             const SizedBox(height: 20),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                minimumSize: const Size(double.infinity, 44),
-                backgroundColor: Colors.teal,
-                foregroundColor: Colors.white,
+            if (!company.isReadOnly &&
+                (company.hasSuperAdminAuthority ||
+                    company.isCompanyAdmin ||
+                    company.hasPermission('settings.companies', 'manage') ||
+                    company.hasPermission('settings', 'manage')))
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  minimumSize: const Size(double.infinity, 44),
+                  backgroundColor: Colors.teal,
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: _saveProfile,
+                child: const Text('Save Profile'),
               ),
-              onPressed: _saveProfile,
-              child: const Text('Save Profile'),
-            ),
-            const SizedBox(height: 12),
-            OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size(double.infinity, 44),
-                foregroundColor: Colors.teal,
+            if (company.canAddCompany || company.hasSuperAdminAuthority || company.hasPermission('settings.companies', 'manage')) ...[
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(double.infinity, 44),
+                  foregroundColor: Colors.teal,
+                ),
+                icon: const Icon(Icons.add_business),
+                label: const Text("Manage Companies & Add New Company"),
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const CompanySelectScreen(isFirstLogin: false),
+                    ),
+                  );
+                },
               ),
-              icon: const Icon(Icons.add_business),
-              label: const Text("Manage Companies & Add New Company"),
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => const CompanySelectScreen(isFirstLogin: false),
-                  ),
-                );
-              },
-            ),
+            ],
           ],
         ),
       ),
@@ -2340,15 +2349,22 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
             }
           }
 
+          final cpSub = Provider.of<CompanyProvider>(ctx);
+          final bool canManageSub = !cpSub.isReadOnly && (
+              cpSub.hasSuperAdminAuthority ||
+              cpSub.isCompanyAdmin ||
+              cpSub.hasPermission('settings.lookups', 'manage') ||
+              cpSub.hasPermission('settings', 'manage'));
           return AlertDialog(
             title: Row(
               children: [
                 Expanded(child: Text('Sub-Types — $typeName')),
-                ElevatedButton.icon(
-                  onPressed: () => openSubForm(),
-                  icon: const Icon(Icons.add, size: 16),
-                  label: const Text('Add'),
-                ),
+                if (canManageSub)
+                  ElevatedButton.icon(
+                    onPressed: () => openSubForm(),
+                    icon: const Icon(Icons.add, size: 16),
+                    label: const Text('Add'),
+                  ),
               ],
             ),
             content: ConstrainedBox(
@@ -2390,29 +2406,31 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
                             subtitle: (st['description'] ?? '').toString().isNotEmpty
                                 ? Text(st['description'].toString(), style: const TextStyle(fontSize: 12))
                                 : null,
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                IconButton(
-                                  icon: const Icon(Icons.edit, size: 18, color: Colors.blue),
-                                  onPressed: () => openSubForm(st),
-                                ),
-                                IconButton(
-                                  icon: const Icon(Icons.delete, size: 18, color: Colors.red),
-                                  onPressed: () async {
-                                    try {
-                                      await api.deleteProductSubType(int.parse(st['id'].toString()));
-                                      final refreshed = await api.getProductSubTypes(typeId: typeId);
-                                      if (ctx.mounted) setDlgState(() => subTypes = refreshed);
-                                    } catch (e) {
-                                      if (ctx.mounted) {
-                                        setDlgState(() => errorMsg = e.toString().replaceFirst('Exception: ', ''));
-                                      }
-                                    }
-                                  },
-                                ),
-                              ],
-                            ),
+                            trailing: canManageSub
+                                ? Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      IconButton(
+                                        icon: const Icon(Icons.edit, size: 18, color: Colors.blue),
+                                        onPressed: () => openSubForm(st),
+                                      ),
+                                      IconButton(
+                                        icon: const Icon(Icons.delete, size: 18, color: Colors.red),
+                                        onPressed: () async {
+                                          try {
+                                            await api.deleteProductSubType(int.parse(st['id'].toString()));
+                                            final refreshed = await api.getProductSubTypes(typeId: typeId);
+                                            if (ctx.mounted) setDlgState(() => subTypes = refreshed);
+                                          } catch (e) {
+                                            if (ctx.mounted) {
+                                              setDlgState(() => errorMsg = e.toString().replaceFirst('Exception: ', ''));
+                                            }
+                                          }
+                                        },
+                                      ),
+                                    ],
+                                  )
+                                : null,
                           );
                         },
                       ),
@@ -2646,6 +2664,13 @@ class _DisplayPrefsTabState extends State<DisplayPrefsTab> {
   @override
   Widget build(BuildContext context) {
     if (_isLoading) return const Center(child: CircularProgressIndicator());
+    final cp = Provider.of<CompanyProvider>(context);
+    final bool canEditDisplay = !cp.isReadOnly && (
+        cp.hasSuperAdminAuthority ||
+        cp.isCompanyAdmin ||
+        cp.hasPermission('settings.preferences', 'manage') ||
+        cp.hasPermission('settings', 'manage') ||
+        cp.canAccessSettings);
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -2674,7 +2699,7 @@ class _DisplayPrefsTabState extends State<DisplayPrefsTab> {
           ),
           value: 'Primary',
           groupValue: _selectedUnit,
-          onChanged: _savePreference,
+          onChanged: canEditDisplay ? _savePreference : null,
         ),
         RadioListTile<String>(
           title: const Text("Secondary Unit"),
@@ -2683,7 +2708,7 @@ class _DisplayPrefsTabState extends State<DisplayPrefsTab> {
           ),
           value: 'Secondary',
           groupValue: _selectedUnit,
-          onChanged: _savePreference,
+          onChanged: canEditDisplay ? _savePreference : null,
         ),
         const SizedBox(height: 20),
         const Card(

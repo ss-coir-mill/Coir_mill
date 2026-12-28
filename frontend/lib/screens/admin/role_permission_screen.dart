@@ -377,7 +377,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       // Hierarchical delegation: non-superadmin users can only view and delegate permissions they currently possess
       if (!mounted) return;
       final cp = Provider.of<CompanyProvider>(context, listen: false);
-      final isSuper = cp.isSuperAdmin || cp.isSystemLevelScope || cp.isGlobalAdmin;
+      final isSuper = cp.hasSuperAdminAuthority || cp.isSystemLevelScope || cp.isGlobalAdmin;
       if (!isSuper) {
         try {
           await cp.refreshProfile(_api);
@@ -417,21 +417,25 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
           return true;
         }).toList();
 
-        // 3. Filter users: strictly hide admin (System Level User), SuperAdmins, and foreign users
+        // 3. Filter users: include all eligible child/assigned users within the user's org/company scope,
+        // while excluding global/system SuperAdmin and parent/unrelated org accounts.
         _users = _users.where((u) {
           if (u is! Map) return false;
-          if (_isSystemUser(u)) return false;
-          final uName = (u['username'] ?? '').toString().toLowerCase();
-          if (uName == 'admin') return false;
-          final uid = u['id'];
-          if (uid == 1 || uid == 16) return false;
-          final uOrgId = u['organization_id'] ?? u['organisation_id'];
+          if (_isGlobalSuperUser(u)) return false;
+          final uid = _parseIntId(u['id']);
+          final uOrgId = _parseIntId(u['organization_id'] ?? u['organisation_id']);
           if (userOrgId != null && uOrgId != null && uOrgId != userOrgId) return false;
-          if (isCompanyLevel) {
-            final uCompId = u['company_id'];
-            if (currentCompanyId != null && uCompId != null && uCompId != currentCompanyId) return false;
-            final rStr = (u['role'] ?? '').toString().toLowerCase();
-            if (rStr.contains('org')) return false;
+          final rStr = (u['role'] ?? '').toString().toLowerCase().replaceAll(' ', '');
+          if (rStr == 'orgadmin' || rStr == 'owner' || rStr == 'ceo') return false;
+          if (isCompanyLevel && currentCompanyId != null) {
+            final uCompId = _parseIntId(u['company_id']);
+            final hasCompRole = uid != null &&
+                _userRoles.any((ur) =>
+                    _parseIntId(ur['user_id']) == uid &&
+                    _parseIntId(ur['company_id']) == currentCompanyId &&
+                    ur['is_active'] != false);
+            if (!hasCompRole && uCompId != null && uCompId != currentCompanyId) return false;
+            if (!hasCompRole && uCompId == null) return false;
           }
           return true;
         }).toList();
@@ -511,27 +515,29 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     return !_isSuperUser && isSys;
   }
 
-  bool _isSystemUser(dynamic user) {
+  bool _isGlobalSuperUser(dynamic user) {
     if (user == null || user is! Map) return false;
     final isGlobalAdmin = user['is_global_admin'] == true;
-    final roleStr = (user['role'] ?? '').toString().toLowerCase();
-    final uname = (user['username'] ?? '').toString().toLowerCase();
-    final uid = user['id'];
-    if (isGlobalAdmin ||
-        roleStr.contains('super') ||
-        roleStr.contains('system') ||
+    final roleStr = (user['role'] ?? '').toString().toLowerCase().replaceAll('_', '').replaceAll(' ', '');
+    final uname = (user['username'] ?? '').toString().toLowerCase().trim();
+    final uid = _parseIntId(user['id']);
+    return isGlobalAdmin ||
+        roleStr == 'superadmin' ||
+        roleStr == 'systemadmin' ||
         uname == 'admin' ||
         uid == 1 ||
-        uid == 16) {
-      return true;
-    }
+        uid == 16;
+  }
+
+  bool _isSystemUser(dynamic user) {
+    if (_isGlobalSuperUser(user)) return true;
     final matchedRole = _findRoleForUser(user);
     return _isSystemRole(matchedRole);
   }
 
   Future<void> _selectRole(int roleId) async {
     final cp = Provider.of<CompanyProvider>(context, listen: false);
-    final isSuper = cp.isSuperAdmin || cp.isSystemLevelScope || cp.isGlobalAdmin;
+    final isSuper = cp.hasSuperAdminAuthority || cp.isSystemLevelScope || cp.isGlobalAdmin;
     final role = _roles.firstWhere((r) => r['id'] == roleId, orElse: () => <String, dynamic>{});
 
     if (!isSuper && _isSystemRole(role)) {
@@ -4185,15 +4191,14 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
   Widget _buildUserEffectiveTab() {
     final cp = Provider.of<CompanyProvider>(context, listen: false);
-    final isSuper = cp.isSuperAdmin || cp.isSystemLevelScope || cp.isGlobalAdmin;
+    final isSuper = cp.hasSuperAdminAuthority || cp.isSystemLevelScope || cp.isGlobalAdmin;
     final effectiveUsers = _users.where((u) {
       if (u is! Map) return false;
-      final roleStr = (u['role'] ?? '').toString().toLowerCase();
-      final uname = (u['username'] ?? '').toString().toLowerCase();
-      if (!isSuper && (_isSystemUser(u) || uname == 'admin' || roleStr == 'superadmin' || roleStr == 'super_admin' || u['is_global_admin'] == true)) {
+      final roleStr = (u['role'] ?? '').toString().toLowerCase().replaceAll(' ', '');
+      if (!isSuper && _isGlobalSuperUser(u)) {
         return false;
       }
-      if (cp.isCompanyLevelUser && (roleStr.contains('org') || roleStr.contains('ceo'))) {
+      if (cp.isCompanyLevelUser && !isSuper && (roleStr.contains('org') || roleStr.contains('ceo'))) {
         return false;
       }
       return true;

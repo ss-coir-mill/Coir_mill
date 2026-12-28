@@ -121,10 +121,12 @@ class _FakeHrEnhApiService extends ApiService {
     String date, {
     String? paymentAccount,
     int? accountId,
+    String? paymentMode,
     bool forcePaidWhenZeroBalance = false,
     String? remarks,
     double? netSalary,
     double? permissionDeduction,
+    List<Map<String, dynamic>>? paymentSplits,
   }) async {
     lastPayrollPaymentCall = {
       'payroll_id': payrollId,

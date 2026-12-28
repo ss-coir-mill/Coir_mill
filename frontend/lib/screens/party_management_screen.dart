@@ -596,23 +596,26 @@ class _OtherPartiesTabState extends State<OtherPartiesTab> {
           ),
         ),
         actions: [
-          TextButton.icon(
-            onPressed: () {
-              Navigator.pop(ctx);
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => FinancialPeriodLedgerScreen(
-                    initialEntityType: 'other_party',
-                    initialEntityId: pid,
-                    screenTitle: '${party['name']} - Period Ledger',
+          if (Provider.of<CompanyProvider>(ctx, listen: false).hasSuperAdminAuthority ||
+              Provider.of<CompanyProvider>(ctx, listen: false).hasPermission('ledger.periods', 'view') ||
+              Provider.of<CompanyProvider>(ctx, listen: false).hasPermission('ledger', 'read'))
+            TextButton.icon(
+              onPressed: () {
+                Navigator.pop(ctx);
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => FinancialPeriodLedgerScreen(
+                      initialEntityType: 'other_party',
+                      initialEntityId: pid,
+                      screenTitle: '${party['name']} - Period Ledger',
+                    ),
                   ),
-                ),
-              ).then((_) => _loadData());
-            },
-            icon: const Icon(Icons.account_balance_outlined, size: 16),
-            label: const Text('Period Ledger'),
-          ),
+                ).then((_) => _loadData());
+              },
+              icon: const Icon(Icons.account_balance_outlined, size: 16),
+              label: const Text('Period Ledger'),
+            ),
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
         ],
       ),
@@ -657,20 +660,24 @@ class _OtherPartiesTabState extends State<OtherPartiesTab> {
                   onChanged: (v) => setState(() => _searchQuery = v),
                 ),
               ),
-              const SizedBox(width: 8),
-              OutlinedButton.icon(
-                onPressed: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => const FinancialPeriodLedgerScreen(
-                      initialEntityType: 'other_party',
-                      screenTitle: 'Other Parties Period Balances & Ledgers',
+              if (Provider.of<CompanyProvider>(context, listen: false).hasSuperAdminAuthority ||
+                  Provider.of<CompanyProvider>(context, listen: false).hasPermission('ledger.periods', 'view') ||
+                  Provider.of<CompanyProvider>(context, listen: false).hasPermission('ledger', 'read')) ...[
+                const SizedBox(width: 8),
+                OutlinedButton.icon(
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const FinancialPeriodLedgerScreen(
+                        initialEntityType: 'other_party',
+                        screenTitle: 'Other Parties Period Balances & Ledgers',
+                      ),
                     ),
-                  ),
-                ).then((_) => _loadData()),
-                icon: const Icon(Icons.account_balance_outlined, size: 18),
-                label: const Text('Period Ledger'),
-              ),
+                  ).then((_) => _loadData()),
+                  icon: const Icon(Icons.account_balance_outlined, size: 18),
+                  label: const Text('Period Ledger'),
+                ),
+              ],
               if (_can('create')) ...[
                 const SizedBox(width: 8),
                 ElevatedButton.icon(

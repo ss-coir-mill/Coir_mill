@@ -1075,9 +1075,12 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                                   ? Icon(Icons.lock, size: 13, color: Colors.amber.shade900)
                                   : Icon(Icons.lock_open, size: 13, color: Colors.grey.shade600),
                             ),
-                            title: Row(
+                            title: Wrap(
+                              spacing: 8,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
-                                Expanded(child: Text(cf['field_name'] ?? code, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13))),
+                                Text(cf['field_name'] ?? code, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
                                 if (isProtected)
                                   Container(
                                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -1201,21 +1204,11 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                 tooltip: 'Admin Core Field Defaults',
                 onPressed: _showAdminCoreFieldsDialog,
               ),
-            if (isCompactBar)
-              IconButton(
-                icon: const Icon(Icons.add_circle_outline),
-                tooltip: 'Create Category',
-                onPressed: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const AssetCategoryCreateScreen()),
-                  ).then((_) => _loadCategories());
-                },
-              )
-            else
+            if (!isCompactBar)
               Padding(
                 padding: const EdgeInsets.only(right: 12),
                 child: FilledButton.icon(
+                  key: const Key('asset_config_appbar_add_category_btn'),
                   style: FilledButton.styleFrom(backgroundColor: Colors.teal.shade700),
                   onPressed: () {
                     Navigator.push(
@@ -1224,7 +1217,7 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                     ).then((_) => _loadCategories());
                   },
                   icon: const Icon(Icons.add, size: 18),
-                  label: const Text('Create Category'),
+                  label: const Text('Add Category'),
                 ),
               ),
           ],
@@ -1236,15 +1229,23 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                 ? const Center(child: CircularProgressIndicator())
                 : Column(
                     children: [
-                      // Top Info & Search Header
+                      // Top Info, Labeled Add Category CTA & Search Header
                       Container(
                         color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
                         child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            Row(
+                            Wrap(
+                              spacing: 10,
+                              runSpacing: 10,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
-                                Expanded(
+                                ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    minWidth: 210,
+                                    maxWidth: isCompactBar ? double.infinity : 480,
+                                  ),
                                   child: TextField(
                                     decoration: InputDecoration(
                                       hintText: 'Search categories by name, code, group...',
@@ -1255,6 +1256,21 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                                     ),
                                     onChanged: (val) => setState(() => _searchQuery = val.trim()),
                                   ),
+                                ),
+                                FilledButton.icon(
+                                  key: const Key('asset_config_add_category_btn'),
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: Colors.teal.shade700,
+                                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                  ),
+                                  onPressed: () {
+                                    Navigator.push(
+                                      context,
+                                      MaterialPageRoute(builder: (_) => const AssetCategoryCreateScreen()),
+                                    ).then((_) => _loadCategories());
+                                  },
+                                  icon: const Icon(Icons.add, size: 18),
+                                  label: const Text('Add Category'),
                                 ),
                               ],
                             ),
@@ -1440,66 +1456,69 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                                             ],
                                           ),
                                           const Divider(height: 18),
-                                          Row(
-                                            mainAxisAlignment: MainAxisAlignment.end,
-                                            children: [
-                                              OutlinedButton.icon(
-                                                style: OutlinedButton.styleFrom(
-                                                  visualDensity: VisualDensity.compact,
-                                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                                ),
-                                                icon: const Icon(Icons.visibility_outlined, size: 14),
-                                                label: const Text('View Details', style: TextStyle(fontSize: 11)),
-                                                onPressed: () => _showCategoryDetailsDialog(type),
-                                              ),
-                                              const SizedBox(width: 6),
-                                              if (type['is_active'] != false) ...[
-                                                FilledButton.icon(
-                                                  style: FilledButton.styleFrom(
-                                                    backgroundColor: Colors.teal.shade700,
+                                          SizedBox(
+                                            width: double.infinity,
+                                            child: Wrap(
+                                              alignment: WrapAlignment.end,
+                                              crossAxisAlignment: WrapCrossAlignment.center,
+                                              spacing: 8,
+                                              runSpacing: 8,
+                                              children: [
+                                                OutlinedButton.icon(
+                                                  style: OutlinedButton.styleFrom(
                                                     visualDensity: VisualDensity.compact,
                                                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                                                   ),
-                                                  icon: const Icon(Icons.edit, size: 14),
-                                                  label: const Text('Edit Category', style: TextStyle(fontSize: 11)),
-                                                  onPressed: () {
-                                                    Navigator.push(
-                                                      context,
-                                                      MaterialPageRoute(builder: (_) => AssetCategoryCreateScreen(categoryToEdit: type)),
-                                                    ).then((_) => _loadCategories());
-                                                  },
+                                                  icon: const Icon(Icons.visibility_outlined, size: 14),
+                                                  label: const Text('View Details', style: TextStyle(fontSize: 11)),
+                                                  onPressed: () => _showCategoryDetailsDialog(type),
                                                 ),
-                                              ] else ...[
-                                                FilledButton.icon(
-                                                  style: FilledButton.styleFrom(
-                                                    backgroundColor: Colors.green.shade700,
-                                                    visualDensity: VisualDensity.compact,
-                                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                                if (type['is_active'] != false)
+                                                  FilledButton.icon(
+                                                    style: FilledButton.styleFrom(
+                                                      backgroundColor: Colors.teal.shade700,
+                                                      visualDensity: VisualDensity.compact,
+                                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                                    ),
+                                                    icon: const Icon(Icons.edit, size: 14),
+                                                    label: const Text('Edit Category', style: TextStyle(fontSize: 11)),
+                                                    onPressed: () {
+                                                      Navigator.push(
+                                                        context,
+                                                        MaterialPageRoute(builder: (_) => AssetCategoryCreateScreen(categoryToEdit: type)),
+                                                      ).then((_) => _loadCategories());
+                                                    },
+                                                  )
+                                                else
+                                                  FilledButton.icon(
+                                                    style: FilledButton.styleFrom(
+                                                      backgroundColor: Colors.green.shade700,
+                                                      visualDensity: VisualDensity.compact,
+                                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                                    ),
+                                                    icon: const Icon(Icons.restore, size: 14),
+                                                    label: const Text('Reactivate', style: TextStyle(fontSize: 11)),
+                                                    onPressed: () => _handleReactivateCategory(type),
                                                   ),
-                                                  icon: const Icon(Icons.restore, size: 14),
-                                                  label: const Text('Reactivate', style: TextStyle(fontSize: 11)),
-                                                  onPressed: () => _handleReactivateCategory(type),
-                                                ),
+                                                if (_isDeletingId == type['id'])
+                                                  const Padding(
+                                                    padding: EdgeInsets.symmetric(horizontal: 8),
+                                                    child: SizedBox(
+                                                      width: 16,
+                                                      height: 16,
+                                                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.red),
+                                                    ),
+                                                  )
+                                                else
+                                                  IconButton(
+                                                    padding: EdgeInsets.zero,
+                                                    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                                                    icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
+                                                    tooltip: type['is_active'] != false ? 'Delete Category' : 'Permanently Delete Category',
+                                                    onPressed: _isDeletingId != null ? null : () => _handleDeleteCategory(type),
+                                                  ),
                                               ],
-                                              const SizedBox(width: 4),
-                                              if (_isDeletingId == type['id'])
-                                                const Padding(
-                                                  padding: EdgeInsets.symmetric(horizontal: 8),
-                                                  child: SizedBox(
-                                                    width: 16,
-                                                    height: 16,
-                                                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.red),
-                                                  ),
-                                                )
-                                              else
-                                                IconButton(
-                                                  padding: EdgeInsets.zero,
-                                                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                                                  icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
-                                                  tooltip: type['is_active'] != false ? 'Delete Category' : 'Permanently Delete Category',
-                                                  onPressed: _isDeletingId != null ? null : () => _handleDeleteCategory(type),
-                                                ),
-                                            ],
+                                            ),
                                           ),
                                         ],
                                       ),

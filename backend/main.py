@@ -86,7 +86,7 @@ def init_db_safely():
 if os.getenv("TESTING") != "1":
     init_db_safely()
 
-app = FastAPI(title="Account Manager API")
+app = FastAPI(title="Trakly API")
 
 app.add_middleware(
     CORSMiddleware,
@@ -160,7 +160,7 @@ app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
 
 @app.get("/api")
 def read_root():
-    return {"message": "Welcome to the Account Manager API"}
+    return {"message": "Welcome to the Trakly API"}
 
 _HEALTH_LOCK = threading.Lock()
 _HEALTH_CACHE: dict = {"checked_at": 0.0, "database": None, "quota_blocked": False}
@@ -191,7 +191,7 @@ def health_check(fresh: bool = Query(False)):
         if not fresh and cached_db is not None and (now - checked_at) < ttl:
             return {
                 "status": "healthy",
-                "service": "Account Manager API",
+                "service": "Trakly API",
                 "database": cached_db,
             }
 
@@ -217,7 +217,7 @@ def health_check(fresh: bool = Query(False)):
 
     return {
         "status": "healthy",
-        "service": "Account Manager API",
+        "service": "Trakly API",
         "database": db_status,
     }
 

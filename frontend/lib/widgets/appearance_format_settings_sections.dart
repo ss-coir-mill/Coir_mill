@@ -582,7 +582,7 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  'Configure Data, Currency, Fonts, Colours, Layout, Theme & Accessibility across SSMS.',
+                  'Configure Data, Currency, Fonts, Colours, Layout, Theme & Accessibility across Trakly.',
                   style: TextStyle(
                     fontSize: 12.5,
                     color: Theme.of(context).brightness == Brightness.dark
@@ -1243,7 +1243,7 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  'Toggle switch above to preview appearance live across the entire SSMS app before saving.',
+                  'Toggle switch above to preview appearance live across the entire Trakly app before saving.',
                   style: TextStyle(fontSize: 11.5, color: Colors.grey.shade600),
                 ),
                 const Divider(height: 18),

@@ -13,6 +13,8 @@ import '../../services/asset_maintenance_service.dart';
 import '../../services/asset_report_service.dart';
 import '../../services/format_service.dart';
 import '../../services/sync_service.dart';
+import '../../providers/company_provider.dart';
+import 'package:provider/provider.dart';
 import '../config/asset_configuration_screen.dart';
 import 'asset_form_screen.dart';
 import 'asset_detail_screen.dart';
@@ -551,21 +553,26 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   const Text('Attached Maintenance Documents:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                  TextButton.icon(
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      showDialog(
-                        context: context,
-                        builder: (_) => MaintenanceDocumentDialog(
-                          maintenanceId: maintId,
-                          maintenanceCode: (detail['maintenance_code'] ?? 'MNT').toString(),
-                          onDocumentUploaded: _loadAllData,
-                        ),
-                      );
-                    },
-                    icon: const Icon(Icons.upload_file, size: 16),
-                    label: const Text('Attach / Photo'),
-                  ),
+                  Builder(builder: (btnCtx) {
+                    final cp = Provider.of<CompanyProvider>(btnCtx, listen: false);
+                    final canUpload = !cp.isReadOnly && (cp.hasSuperAdminAuthority || cp.isCompanyAdmin || cp.hasPermission('assets.documents', 'upload') || cp.hasPermission('assets', 'manage'));
+                    if (!canUpload) return const SizedBox.shrink();
+                    return TextButton.icon(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        showDialog(
+                          context: context,
+                          builder: (_) => MaintenanceDocumentDialog(
+                            maintenanceId: maintId,
+                            maintenanceCode: (detail['maintenance_code'] ?? 'MNT').toString(),
+                            onDocumentUploaded: _loadAllData,
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.upload_file, size: 16),
+                      label: const Text('Attach / Photo'),
+                    );
+                  }),
                 ],
               ),
               const SizedBox(height: 6),
@@ -676,29 +683,44 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
-          FilledButton.tonal(
-            style: FilledButton.styleFrom(foregroundColor: Colors.teal),
-            onPressed: () {
-              Navigator.pop(ctx);
-              _showPaymentDialog(detail);
-            },
-            child: const Text('Add Payment'),
-          ),
-          FilledButton.tonal(
-            onPressed: () {
-              Navigator.pop(ctx);
-              _showEditMaintenanceDialog(detail);
-            },
-            child: const Text('Edit Record'),
-          ),
-          FilledButton.tonal(
-            style: FilledButton.styleFrom(foregroundColor: Colors.red),
-            onPressed: () {
-              Navigator.pop(ctx);
-              _confirmDeleteMaintenance(maint);
-            },
-            child: const Text('Delete Record'),
-          ),
+          Builder(builder: (btnCtx) {
+            final cp = Provider.of<CompanyProvider>(btnCtx, listen: false);
+            final canPay = !cp.isReadOnly && (cp.hasSuperAdminAuthority || cp.isCompanyAdmin || cp.hasPermission('assets.maintenance', 'pay') || cp.hasPermission('assets', 'manage'));
+            final canEdit = !cp.isReadOnly && (cp.hasSuperAdminAuthority || cp.isCompanyAdmin || cp.hasPermission('assets.maintenance', 'edit') || cp.hasPermission('assets', 'manage'));
+            final canDel = !cp.isReadOnly && (cp.hasSuperAdminAuthority || cp.isCompanyAdmin || cp.hasPermission('assets.maintenance', 'delete') || cp.hasPermission('assets', 'manage'));
+            return Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                if (canPay)
+                  FilledButton.tonal(
+                    style: FilledButton.styleFrom(foregroundColor: Colors.teal),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _showPaymentDialog(detail);
+                    },
+                    child: const Text('Add Payment'),
+                  ),
+                if (canEdit)
+                  FilledButton.tonal(
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _showEditMaintenanceDialog(detail);
+                    },
+                    child: const Text('Edit Record'),
+                  ),
+                if (canDel)
+                  FilledButton.tonal(
+                    style: FilledButton.styleFrom(foregroundColor: Colors.red),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _confirmDeleteMaintenance(maint);
+                    },
+                    child: const Text('Delete Record'),
+                  ),
+              ],
+            );
+          }),
         ],
       ),
     );
@@ -709,21 +731,29 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
   // ---------------------------------------------------------------------------
   @override
   Widget build(BuildContext context) {
+    final cp = Provider.of<CompanyProvider>(context);
+    final bool canAssetConfig = cp.hasSuperAdminAuthority ||
+        cp.isCompanyAdmin ||
+        cp.hasPermission('assets.config', 'view') ||
+        cp.hasPermission('assets.config', 'manage') ||
+        cp.hasPermission('assets.lookup', 'view') ||
+        cp.hasPermission('assets', 'manage');
     return Scaffold(
       appBar: AppBar(
         title: const Text('Asset Management'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.settings),
-            tooltip: 'Asset Configuration',
-            onPressed: () async {
-              await Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const AssetConfigurationScreen()),
-              );
-              _loadAllData();
-            },
-          ),
+          if (canAssetConfig)
+            IconButton(
+              icon: const Icon(Icons.settings),
+              tooltip: 'Asset Configuration',
+              onPressed: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const AssetConfigurationScreen()),
+                );
+                _loadAllData();
+              },
+            ),
           IconButton(
             icon: const Icon(Icons.refresh),
             tooltip: 'Refresh All',
@@ -801,21 +831,25 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                       label: Text(_showAssetFilters ? 'Hide Filters' : 'Filters', style: const TextStyle(fontSize: 12)),
                       onPressed: () => setState(() => _showAssetFilters = !_showAssetFilters),
                     );
-                    final addBtn = ElevatedButton.icon(
-                      key: const Key('asset_top_add_btn'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.teal.shade700,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                      ),
-                      icon: const Icon(Icons.add, size: 17),
-                      label: const Text('Add Asset', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-                      onPressed: () async {
-                        final res = await Navigator.push(context, MaterialPageRoute(builder: (_) => const AssetFormScreen()));
-                        if (res == true) _loadAllData();
-                      },
-                    );
+                    final cp = Provider.of<CompanyProvider>(context, listen: false);
+                    final canCreateAsset = !cp.isReadOnly && (cp.hasSuperAdminAuthority || cp.isCompanyAdmin || cp.hasPermission('assets.registry', 'create') || cp.hasPermission('assets', 'create') || cp.hasPermission('assets', 'manage'));
+                    final addBtn = canCreateAsset
+                        ? ElevatedButton.icon(
+                            key: const Key('asset_top_add_btn'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.teal.shade700,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                            ),
+                            icon: const Icon(Icons.add, size: 17),
+                            label: const Text('Add Asset', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                            onPressed: () async {
+                              final res = await Navigator.push(context, MaterialPageRoute(builder: (_) => const AssetFormScreen()));
+                              if (res == true) _loadAllData();
+                            },
+                          )
+                        : const SizedBox.shrink();
                     if (barBox.maxWidth < 540) {
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1050,66 +1084,80 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                                 const SizedBox(height: 8),
                                 Align(
                                   alignment: Alignment.centerRight,
-                                  child: FittedBox(
-                                    fit: BoxFit.scaleDown,
-                                    alignment: Alignment.centerRight,
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        OutlinedButton.icon(
-                                          style: OutlinedButton.styleFrom(
-                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                            minimumSize: Size.zero,
-                                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                          ),
-                                          icon: const Icon(Icons.visibility, size: 14),
-                                          label: const Text('Details', style: TextStyle(fontSize: 11)),
-                                          onPressed: () {
-                                            Navigator.push(
-                                              context,
-                                              MaterialPageRoute(builder: (_) => AssetDetailScreen(assetId: asset['id'] as int)),
-                                            ).then((_) => _loadAllData());
-                                          },
-                                        ),
-                                        const SizedBox(width: 6),
-                                        OutlinedButton.icon(
-                                          style: OutlinedButton.styleFrom(
-                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                            minimumSize: Size.zero,
-                                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                          ),
-                                          icon: const Icon(Icons.build, size: 14),
-                                          label: const Text('Log Maint', style: TextStyle(fontSize: 11)),
-                                          onPressed: () => _showCreateMaintenanceDialog(preselectedAssetId: asset['id'] as int),
-                                        ),
-                                        const SizedBox(width: 6),
-                                        FilledButton.tonalIcon(
-                                          style: FilledButton.styleFrom(
-                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                            minimumSize: Size.zero,
-                                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                          ),
-                                          icon: const Icon(Icons.edit, size: 14),
-                                          label: const Text('Edit', style: TextStyle(fontSize: 11)),
-                                          onPressed: () async {
-                                            final res = await Navigator.push(
-                                              context,
-                                              MaterialPageRoute(builder: (_) => AssetFormScreen(asset: asset)),
-                                            );
-                                            if (res == true) _loadAllData();
-                                          },
-                                        ),
-                                        const SizedBox(width: 4),
-                                        IconButton(
-                                          padding: EdgeInsets.zero,
-                                          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                                          icon: const Icon(Icons.delete_outline, size: 20, color: Colors.red),
-                                          tooltip: 'Delete Asset',
-                                          onPressed: () => _confirmDeleteAsset(asset),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
+                                  child: Builder(builder: (cardCtx) {
+                                    final cp = Provider.of<CompanyProvider>(cardCtx, listen: false);
+                                    final canViewDetails = cp.hasSuperAdminAuthority || cp.isCompanyAdmin || cp.hasPermission('assets.registry', 'view_details') || cp.hasPermission('assets.registry', 'view') || cp.hasPermission('assets', 'read');
+                                    final canLogMaint = !cp.isReadOnly && (cp.hasSuperAdminAuthority || cp.isCompanyAdmin || cp.hasPermission('assets.maintenance', 'create') || cp.hasPermission('assets', 'manage'));
+                                    final canEditAsset = !cp.isReadOnly && (cp.hasSuperAdminAuthority || cp.isCompanyAdmin || cp.hasPermission('assets.registry', 'edit') || cp.hasPermission('assets', 'edit') || cp.hasPermission('assets', 'manage'));
+                                    final canDeleteAsset = !cp.isReadOnly && (cp.hasSuperAdminAuthority || cp.isCompanyAdmin || cp.hasPermission('assets.registry', 'delete') || cp.hasPermission('assets', 'delete') || cp.hasPermission('assets', 'manage'));
+                                    return FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      alignment: Alignment.centerRight,
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (canViewDetails)
+                                            OutlinedButton.icon(
+                                              style: OutlinedButton.styleFrom(
+                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                                minimumSize: Size.zero,
+                                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                              ),
+                                              icon: const Icon(Icons.visibility, size: 14),
+                                              label: const Text('Details', style: TextStyle(fontSize: 11)),
+                                              onPressed: () {
+                                                Navigator.push(
+                                                  context,
+                                                  MaterialPageRoute(builder: (_) => AssetDetailScreen(assetId: asset['id'] as int)),
+                                                ).then((_) => _loadAllData());
+                                              },
+                                            ),
+                                          if (canLogMaint) ...[
+                                            const SizedBox(width: 6),
+                                            OutlinedButton.icon(
+                                              style: OutlinedButton.styleFrom(
+                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                                minimumSize: Size.zero,
+                                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                              ),
+                                              icon: const Icon(Icons.build, size: 14),
+                                              label: const Text('Log Maint', style: TextStyle(fontSize: 11)),
+                                              onPressed: () => _showCreateMaintenanceDialog(preselectedAssetId: asset['id'] as int),
+                                            ),
+                                          ],
+                                          if (canEditAsset) ...[
+                                            const SizedBox(width: 6),
+                                            FilledButton.tonalIcon(
+                                              style: FilledButton.styleFrom(
+                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                                minimumSize: Size.zero,
+                                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                              ),
+                                              icon: const Icon(Icons.edit, size: 14),
+                                              label: const Text('Edit', style: TextStyle(fontSize: 11)),
+                                              onPressed: () async {
+                                                final res = await Navigator.push(
+                                                  context,
+                                                  MaterialPageRoute(builder: (_) => AssetFormScreen(asset: asset)),
+                                                );
+                                                if (res == true) _loadAllData();
+                                              },
+                                            ),
+                                          ],
+                                          if (canDeleteAsset) ...[
+                                            const SizedBox(width: 4),
+                                            IconButton(
+                                              padding: EdgeInsets.zero,
+                                              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                                              icon: const Icon(Icons.delete_outline, size: 20, color: Colors.red),
+                                              tooltip: 'Delete Asset',
+                                              onPressed: () => _confirmDeleteAsset(asset),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    );
+                                  }),
                                 ),
                               ],
                             ),
@@ -1121,16 +1169,21 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        backgroundColor: Colors.teal.shade700,
-        foregroundColor: Colors.white,
-        icon: const Icon(Icons.add),
-        label: const Text('Add Asset'),
-        onPressed: () async {
-          final res = await Navigator.push(context, MaterialPageRoute(builder: (_) => const AssetFormScreen()));
-          if (res == true) _loadAllData();
-        },
-      ),
+      floatingActionButton: Builder(builder: (fabCtx) {
+        final cp = Provider.of<CompanyProvider>(fabCtx);
+        final canCreateAsset = !cp.isReadOnly && (cp.hasSuperAdminAuthority || cp.isCompanyAdmin || cp.hasPermission('assets.registry', 'create') || cp.hasPermission('assets', 'create') || cp.hasPermission('assets', 'manage'));
+        if (!canCreateAsset) return const SizedBox.shrink();
+        return FloatingActionButton.extended(
+          backgroundColor: Colors.teal.shade700,
+          foregroundColor: Colors.white,
+          icon: const Icon(Icons.add),
+          label: const Text('Add Asset'),
+          onPressed: () async {
+            final res = await Navigator.push(context, MaterialPageRoute(builder: (_) => const AssetFormScreen()));
+            if (res == true) _loadAllData();
+          },
+        );
+      }),
     );
   }
 
@@ -1187,18 +1240,22 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                       label: Text(_showMaintFilters ? 'Hide Filters' : 'Filters', style: const TextStyle(fontSize: 12)),
                       onPressed: () => setState(() => _showMaintFilters = !_showMaintFilters),
                     );
-                    final logMaintBtn = ElevatedButton.icon(
-                      key: const Key('maint_top_add_btn'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.teal.shade700,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                      ),
-                      icon: const Icon(Icons.add, size: 17),
-                      label: const Text('Log Maintenance', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-                      onPressed: () => _showCreateMaintenanceDialog(preselectedAssetId: _maintSelectedAssetId),
-                    );
+                    final cp = Provider.of<CompanyProvider>(context, listen: false);
+                    final canCreateMaint = !cp.isReadOnly && (cp.hasSuperAdminAuthority || cp.isCompanyAdmin || cp.hasPermission('assets.maintenance', 'create') || cp.hasPermission('assets', 'manage'));
+                    final logMaintBtn = canCreateMaint
+                        ? ElevatedButton.icon(
+                            key: const Key('maint_top_add_btn'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.teal.shade700,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                            ),
+                            icon: const Icon(Icons.add, size: 17),
+                            label: const Text('Log Maintenance', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                            onPressed: () => _showCreateMaintenanceDialog(preselectedAssetId: _maintSelectedAssetId),
+                          )
+                        : const SizedBox.shrink();
                     if (barBox.maxWidth < 560) {
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1571,33 +1628,42 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                                         child: Text(status, style: TextStyle(color: statusColor, fontWeight: FontWeight.bold, fontSize: 11)),
                                       ),
                                       _buildPaymentStatusBadge(maint['payment_status']),
-                                      Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          IconButton(
-                                            padding: EdgeInsets.zero,
-                                            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                                            icon: const Icon(Icons.payments_outlined, color: Colors.indigo, size: 18),
-                                            tooltip: 'Record Payment Voucher',
-                                            onPressed: () => _showPaymentDialog(maint),
-                                          ),
-                                          IconButton(
-                                            padding: EdgeInsets.zero,
-                                            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                                            icon: const Icon(Icons.edit_outlined, color: Colors.teal, size: 18),
-                                            tooltip: 'Edit Maintenance',
-                                            onPressed: () => _showEditMaintenanceDialog(maint),
-                                          ),
-                                          IconButton(
-                                            key: Key('maint_delete_${maint['id']}'),
-                                            padding: EdgeInsets.zero,
-                                            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                                            icon: const Icon(Icons.delete_outline, color: Colors.redAccent, size: 18),
-                                            tooltip: 'Delete Maintenance Record',
-                                            onPressed: () => _confirmDeleteMaintenance(maint),
-                                          ),
-                                        ],
-                                      ),
+                                      Builder(builder: (actCtx) {
+                                        final cp = Provider.of<CompanyProvider>(actCtx, listen: false);
+                                        final canPay = !cp.isReadOnly && (cp.hasSuperAdminAuthority || cp.isCompanyAdmin || cp.hasPermission('assets.maintenance', 'pay') || cp.hasPermission('assets', 'manage'));
+                                        final canEdit = !cp.isReadOnly && (cp.hasSuperAdminAuthority || cp.isCompanyAdmin || cp.hasPermission('assets.maintenance', 'edit') || cp.hasPermission('assets', 'manage'));
+                                        final canDel = !cp.isReadOnly && (cp.hasSuperAdminAuthority || cp.isCompanyAdmin || cp.hasPermission('assets.maintenance', 'delete') || cp.hasPermission('assets', 'manage'));
+                                        return Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (canPay)
+                                              IconButton(
+                                                padding: EdgeInsets.zero,
+                                                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                                icon: const Icon(Icons.payments_outlined, color: Colors.indigo, size: 18),
+                                                tooltip: 'Record Payment Voucher',
+                                                onPressed: () => _showPaymentDialog(maint),
+                                              ),
+                                            if (canEdit)
+                                              IconButton(
+                                                padding: EdgeInsets.zero,
+                                                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                                icon: const Icon(Icons.edit_outlined, color: Colors.teal, size: 18),
+                                                tooltip: 'Edit Maintenance',
+                                                onPressed: () => _showEditMaintenanceDialog(maint),
+                                              ),
+                                            if (canDel)
+                                              IconButton(
+                                                key: Key('maint_delete_${maint['id']}'),
+                                                padding: EdgeInsets.zero,
+                                                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                                icon: const Icon(Icons.delete_outline, color: Colors.redAccent, size: 18),
+                                                tooltip: 'Delete Maintenance Record',
+                                                onPressed: () => _confirmDeleteMaintenance(maint),
+                                              ),
+                                          ],
+                                        );
+                                      }),
                                     ],
                                   ),
                                   const Divider(height: 16),
@@ -1645,13 +1711,18 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        backgroundColor: Colors.teal.shade700,
-        foregroundColor: Colors.white,
-        icon: const Icon(Icons.add),
-        label: const Text('Log Maintenance'),
-        onPressed: () => _showCreateMaintenanceDialog(preselectedAssetId: _maintSelectedAssetId),
-      ),
+      floatingActionButton: Builder(builder: (fabCtx) {
+        final cp = Provider.of<CompanyProvider>(fabCtx);
+        final canCreateMaint = !cp.isReadOnly && (cp.hasSuperAdminAuthority || cp.isCompanyAdmin || cp.hasPermission('assets.maintenance', 'create') || cp.hasPermission('assets', 'manage'));
+        if (!canCreateMaint) return const SizedBox.shrink();
+        return FloatingActionButton.extended(
+          backgroundColor: Colors.teal.shade700,
+          foregroundColor: Colors.white,
+          icon: const Icon(Icons.add),
+          label: const Text('Log Maintenance'),
+          onPressed: () => _showCreateMaintenanceDialog(preselectedAssetId: _maintSelectedAssetId),
+        );
+      }),
     );
   }
 

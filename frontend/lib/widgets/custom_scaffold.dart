@@ -10,9 +10,6 @@ import 'styled_tab_bar.dart';
 import '../providers/company_provider.dart';
 import '../screens/dashboard_screen.dart';
 import '../screens/config_screen.dart';
-import '../screens/hr_screen.dart';
-import '../screens/inventory_screen.dart';
-import '../screens/billing_screen.dart';
 import '../screens/login_screen.dart';
 import '../screens/company_select_screen.dart';
 import '../screens/admin/organization_management_screen.dart';
@@ -20,6 +17,7 @@ import '../screens/admin/company_management_screen.dart';
 import '../screens/admin/role_management_screen.dart';
 import '../screens/admin/super_admin_landing_screen.dart';
 import '../screens/assets/universal_asset_home_screen.dart';
+import '../screens/about_trakly_screen.dart';
 
 Future<void> _navigateToSuperAdminCommandCenter(BuildContext navContext) async {
   final company = Provider.of<CompanyProvider>(navContext, listen: false);
@@ -122,7 +120,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
 
   bool _hasAccessToCurrentScreen(CompanyProvider company) {
     if (widget.title == 'Dashboard') return true;
-    if (company.isSuperAdmin) return true;
+    if (company.isSuperAdmin || company.hasSuperAdminAuthority) return true;
 
     if (widget.requiredModule != null) {
       final act = widget.requiredAction ?? 'read';
@@ -136,9 +134,13 @@ class _CustomScaffoldState extends State<CustomScaffold> {
             company.hasModuleAccess('inventory');
       case 'Billing & Operations':
         return company.hasPermission('sales', 'read') ||
+            company.hasPermission('billing', 'read') ||
             company.hasPermission('purchases', 'read') ||
+            company.hasPermission('production', 'read') ||
+            company.hasPermission('inventory', 'read') ||
             company.hasModuleAccess('sales') ||
-            company.hasModuleAccess('purchases');
+            company.hasModuleAccess('purchases') ||
+            company.hasModuleAccess('production');
       case 'HR & Payroll':
       case 'HR & Employees':
         return company.hasPermission('hr', 'read') ||
@@ -165,6 +167,8 @@ class _CustomScaffoldState extends State<CustomScaffold> {
       case 'Role & Permission':
       case 'Role Permissions Matrix':
         return company.hasPermission('roles', 'read') ||
+            company.hasPermission('settings.roles', 'view') ||
+            company.hasPermission('settings.roles', 'manage') ||
             company.hasPermission('users', 'manage');
       case 'User Management':
       case 'User Role Assignment':
@@ -257,6 +261,8 @@ class _CustomScaffoldState extends State<CustomScaffold> {
     final api = Provider.of<ApiService>(context, listen: false);
     final logoPath = company.getLogoUrl();
     final logoImage = api.buildMediaImageProvider(logoPath);
+    final ImageProvider effectiveBrandImage =
+        logoImage ?? const AssetImage('assets/images/trakly_icon.png');
 
     return Scaffold(
       appBar: AppBar(
@@ -267,28 +273,27 @@ class _CustomScaffoldState extends State<CustomScaffold> {
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (logoImage != null)
-              Padding(
-                padding: const EdgeInsets.only(right: 12.0),
-                child: CircleAvatar(
-                  radius: 24,
-                  backgroundImage: logoImage,
-                  backgroundColor: Theme.of(context).brightness == Brightness.dark
-                      ? Colors.white.withValues(alpha: 0.92)
-                      : Colors.transparent,
-                ),
+            Padding(
+              padding: const EdgeInsets.only(right: 12.0),
+              child: CircleAvatar(
+                radius: 20,
+                backgroundImage: effectiveBrandImage,
+                backgroundColor: Theme.of(context).brightness == Brightness.dark
+                    ? Colors.white.withValues(alpha: 0.92)
+                    : Colors.transparent,
               ),
+            ),
             Flexible(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   Text(
-                    (company.currentCompanyId != null && company.companyName != 'Account Manager')
+                    (company.currentCompanyId != null && company.companyName != 'Account Manager' && company.companyName != 'Trakly')
                         ? company.companyName
                         : ((company.currentOrgName != null && company.currentOrgName!.trim().isNotEmpty)
                             ? company.currentOrgName!
-                            : 'Account Manager'),
+                            : 'Trakly'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -449,17 +454,18 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    if (logoImage != null)
-                      CircleAvatar(
-                        radius: 36,
-                        backgroundImage: logoImage,
-                        backgroundColor: Theme.of(context).brightness == Brightness.dark
-                            ? Colors.white.withValues(alpha: 0.92)
-                            : Colors.transparent,
-                      ),
+                    CircleAvatar(
+                      radius: 34,
+                      backgroundImage: effectiveBrandImage,
+                      backgroundColor: Theme.of(context).brightness == Brightness.dark
+                          ? Colors.white.withValues(alpha: 0.92)
+                          : Colors.transparent,
+                    ),
                     const SizedBox(height: 8),
                     Text(
-                      company.companyName,
+                      (company.companyName == 'Account Manager' || company.companyName.trim().isEmpty)
+                          ? 'Trakly'
+                          : company.companyName,
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 18,
@@ -578,7 +584,11 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                 color: Colors.teal.shade800,
                 onTap: () => _navigate(context, const CompanyManagementScreen()),
               ),
-            if (company.isSuperAdmin || company.hasPermission('roles', 'read') || company.hasPermission('users', 'manage'))
+            if (company.isSuperAdmin ||
+                company.hasPermission('roles', 'read') ||
+                company.hasPermission('settings.roles', 'view') ||
+                company.hasPermission('settings.roles', 'manage') ||
+                company.hasPermission('users', 'manage'))
               _buildDrawerItem(
                 icon: Icons.security,
                 label: "Roles",
@@ -602,6 +612,18 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                 label: "Settings & Config",
                 onTap: () => _navigate(context, const ConfigScreen()),
               ),
+            _buildDrawerItem(
+              icon: Icons.info_outline,
+              label: "About Trakly",
+              color: Colors.teal.shade700,
+              onTap: () {
+                Navigator.pop(context);
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const AboutTraklyScreen()),
+                );
+              },
+            ),
             const Divider(),
             _buildDrawerItem(
               icon: Icons.logout,
@@ -686,55 +708,21 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                       context,
                       listen: false,
                     ).fetchCompanyInfo(api);
+                    try {
+                      await api.loadAppConfigurationsCache();
+                    } catch (_) {}
+
+                    if (!mounted) return;
                     if (widget.onRefresh != null) {
                       widget.onRefresh!();
-                    }
-
-                    if (!context.mounted) return;
-
-                    Widget? targetScreen;
-                    switch (widget.title) {
-                      case 'HR & Payroll':
-                      case 'HR & Employees':
-                        targetScreen = const HrEmployeesScreen();
-                        break;
-                      case 'Dashboard':
-                        targetScreen = const DashboardScreen();
-                        break;
-                      case 'Inventory Status':
-                        targetScreen = const InventoryScreen();
-                        break;
-                      case 'Asset Management':
-                      case 'Universal Assets':
-                        targetScreen = const UniversalAssetHomeScreen();
-                        break;
-                      case 'Billing & Operations':
-                        targetScreen = const BillingScreen();
-                        break;
-
-                      case 'Settings & Config':
-                        targetScreen = const ConfigScreen();
-                        break;
-                    }
-
-                    if (targetScreen != null) {
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (mounted) {
-                          Navigator.pushReplacement(
-                            context,
-                            PageRouteBuilder(
-                              pageBuilder: (context, anim1, anim2) => targetScreen!,
-                              transitionDuration: Duration.zero,
-                            ),
-                          );
-                        }
-                      });
+                    } else {
+                      SyncService.notifyDataChanged();
                     }
 
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
-                          content: Text('App refreshed!'),
+                          content: Text('Data refreshed!'),
                           duration: Duration(seconds: 1),
                         ),
                       );
@@ -1274,6 +1262,22 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
                         ),
                       );
                     },
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      key: const Key('user_info_about_trakly_btn'),
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(builder: (_) => const AboutTraklyScreen()),
+                        );
+                      },
+                      icon: const Icon(Icons.info_outline),
+                      label: const Text('About Trakly'),
+                    ),
                   ),
                   const SizedBox(height: 8),
                   // ── Logout ────────────────────────────────────────────────

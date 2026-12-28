@@ -118,7 +118,7 @@ class MFAEngine:
         return codes
 
     @classmethod
-    def get_provisioning_uri(cls, username: str, secret: str, issuer: str = "SS Coir Account Manager") -> str:
+    def get_provisioning_uri(cls, username: str, secret: str, issuer: str = "Trakly") -> str:
         """Constructs the standard otpauth:// URI for QR code generation."""
         from urllib.parse import quote
         safe_username = quote(username)

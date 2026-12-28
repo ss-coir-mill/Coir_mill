@@ -879,7 +879,7 @@ class _FinancialPeriodLedgerScreenState
       pw.MultiPage(
         pageFormat: PdfPageFormat.a4,
         build: (context) => [
-          pw.Text('SSMS Financial Period Ledger Statement', style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold)),
+          pw.Text('Trakly Financial Period Ledger Statement', style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold)),
           pw.SizedBox(height: 4),
           pw.Text('${st['entity_name']} (${_catMeta['label']})  |  Period: ${period['name']} (${FormatService.formatDate(st['from_date'])} to ${FormatService.formatDate(st['to_date'])})'),
           pw.SizedBox(height: 8),

@@ -881,7 +881,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> with WidgetsBindingOb
                   const Padding(
                     padding: EdgeInsets.only(bottom: 10),
                     child: Text(
-                      'A newer build of SSMS Account Manager is available.',
+                      'A newer build of Trakly is available.',
                       style: TextStyle(fontSize: 13),
                     ),
                   ),

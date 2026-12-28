@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
@@ -18,58 +19,104 @@ import '../services/transaction_service.dart';
 import '../widgets/invoice_payment_dialog.dart';
 import '../widgets/styled_tab_bar.dart';
 
-class SalesTab extends StatelessWidget {
-  const SalesTab({super.key});
+class SalesTab extends StatefulWidget {
+  final ValueListenable<int>? refreshTrigger;
+  const SalesTab({super.key, this.refreshTrigger});
+
+  @override
+  State<SalesTab> createState() => _SalesTabState();
+}
+
+class _SalesTabState extends State<SalesTab> with SingleTickerProviderStateMixin {
+  late final TabController _nestedController;
+  final ValueNotifier<int> _ordersRefresh = ValueNotifier<int>(0);
+  final ValueNotifier<int> _invoicesRefresh = ValueNotifier<int>(0);
+
+  @override
+  void initState() {
+    super.initState();
+    _nestedController = TabController(length: 2, vsync: this);
+    widget.refreshTrigger?.addListener(_onParentRefresh);
+  }
+
+  @override
+  void didUpdateWidget(covariant SalesTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshTrigger != widget.refreshTrigger) {
+      oldWidget.refreshTrigger?.removeListener(_onParentRefresh);
+      widget.refreshTrigger?.addListener(_onParentRefresh);
+    }
+  }
+
+  void _onParentRefresh() {
+    if (_nestedController.index == 0) {
+      _ordersRefresh.value++;
+    } else {
+      _invoicesRefresh.value++;
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.refreshTrigger?.removeListener(_onParentRefresh);
+    _nestedController.dispose();
+    _ordersRefresh.dispose();
+    _invoicesRefresh.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return DefaultTabController(
-      length: 2,
-      child: Column(
-        children: [
-          const AppStyledTabBar(
-            isSecondary: true,
-            tabs: [
-              Tab(
-                height: 40,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(Icons.point_of_sale, size: 17),
-                    SizedBox(width: 6),
-                    Flexible(child: Text('Sales Order', maxLines: 1, overflow: TextOverflow.ellipsis)),
-                  ],
-                ),
+    return Column(
+      children: [
+        AppStyledTabBar(
+          isSecondary: true,
+          controller: _nestedController,
+          tabs: const [
+            Tab(
+              height: 40,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.point_of_sale, size: 17),
+                  SizedBox(width: 6),
+                  Flexible(child: Text('Sales Order', maxLines: 1, overflow: TextOverflow.ellipsis)),
+                ],
               ),
-              Tab(
-                height: 40,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(Icons.receipt, size: 17),
-                    SizedBox(width: 6),
-                    Flexible(child: Text('Sales Invoices', maxLines: 1, overflow: TextOverflow.ellipsis)),
-                  ],
-                ),
+            ),
+            Tab(
+              height: 40,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.receipt, size: 17),
+                  SizedBox(width: 6),
+                  Flexible(child: Text('Sales Invoices', maxLines: 1, overflow: TextOverflow.ellipsis)),
+                ],
               ),
+            ),
+          ],
+        ),
+        Expanded(
+          child: TabBarView(
+            controller: _nestedController,
+            children: [
+              SalesListTab(refreshTrigger: _ordersRefresh),
+              InvoicesTab(refreshTrigger: _invoicesRefresh),
             ],
           ),
-          const Expanded(
-            child: TabBarView(
-              children: [SalesListTab(), InvoicesTab()],
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
 
 // --- TAB 1: SALES (ENTRY & LIST) ---
 class SalesListTab extends StatefulWidget {
-  const SalesListTab({super.key});
+  final ValueListenable<int>? refreshTrigger;
+  const SalesListTab({super.key, this.refreshTrigger});
   @override
   State<SalesListTab> createState() => _SalesListTabState();
 }
@@ -201,11 +248,22 @@ class _SalesListTabState extends State<SalesListTab> {
     super.initState();
     _loadData();
     InvoiceService.gstInvoiceUpdateNotifier.addListener(_loadData);
+    widget.refreshTrigger?.addListener(_loadData);
+  }
+
+  @override
+  void didUpdateWidget(covariant SalesListTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshTrigger != widget.refreshTrigger) {
+      oldWidget.refreshTrigger?.removeListener(_loadData);
+      widget.refreshTrigger?.addListener(_loadData);
+    }
   }
 
   @override
   void dispose() {
     InvoiceService.gstInvoiceUpdateNotifier.removeListener(_loadData);
+    widget.refreshTrigger?.removeListener(_loadData);
     super.dispose();
   }
 
@@ -2187,21 +2245,24 @@ class _ClientsTabState extends State<ClientsTab> {
                 spacing: 8,
                 runSpacing: 6,
                 children: [
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => const FinancialPeriodLedgerScreen(
-                            initialEntityType: 'client',
-                            screenTitle: 'Client Period Balances & Ledgers',
+                  if (cp.hasSuperAdminAuthority ||
+                      cp.hasPermission('ledger.periods', 'view') ||
+                      cp.hasPermission('ledger', 'read'))
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => const FinancialPeriodLedgerScreen(
+                              initialEntityType: 'client',
+                              screenTitle: 'Client Period Balances & Ledgers',
+                            ),
                           ),
-                        ),
-                      );
-                    },
-                    icon: const Icon(Icons.account_balance_outlined, size: 18),
-                    label: const Text("Client Ledger"),
-                  ),
+                        );
+                      },
+                      icon: const Icon(Icons.account_balance_outlined, size: 18),
+                      label: const Text("Client Ledger"),
+                    ),
                   if (canCreate)
                     ElevatedButton.icon(
                       onPressed: () => _showAddEditDialog(),

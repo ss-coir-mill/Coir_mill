@@ -2741,25 +2741,60 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
           ? rawId
           : ((acc['source_record_id'] as num?)?.toInt() ?? rawId.abs());
       final sortTs = (acc['created_at'] ?? acc['payment_txn_date'] ?? acc['date'] ?? '').toString().trim();
+      final bool isGenParty = acc['is_general_party_txn'] == true;
+      final bool isExcessAdv = acc['is_excess_salary_advance'] == 1 ||
+          acc['is_excess_salary_advance'] == true ||
+          itemRemarks.toLowerCase().contains('excess salary payment');
+      final String refCode = (acc['reference'] ?? '').toString().trim();
+      final String purposeLabel = () {
+        if (desc == 'Advance' && isExcessAdv) {
+          return refCode.isNotEmpty
+              ? 'Excess Salary → Employee Advance ($refCode)'
+              : 'Excess Salary → Employee Advance';
+        }
+        if (isGenParty && desc == 'Advance Deduction') {
+          return (acc['display_label']?.toString().trim().isNotEmpty ?? false)
+              ? 'Advance Repayment (${acc['display_label']})'
+              : 'Advance Repayment (Received)';
+        }
+        if (isGenParty && desc == 'Advance') {
+          return (acc['display_label']?.toString().trim().isNotEmpty ?? false)
+              ? 'Advance Issued (${acc['display_label']})'
+              : 'Advance Issued';
+        }
+        if (desc == 'Advance') return 'Advance Issued';
+        if (desc == 'Advance Deduction') return 'Advance Deducted';
+        return desc;
+      }();
+      final String rowLabel = desc == 'Advance'
+          ? (isExcessAdv ? 'Excess Salary Advance' : 'Advance Issued')
+          : (desc == 'Advance Deduction'
+              ? (isGenParty ? 'Advance Repayment' : 'Advance Deduction')
+              : desc);
+      final double advDelta = desc == 'Advance'
+          ? amount
+          : (desc == 'Advance Deduction' ? -amount : 0.0);
+
       advanceHistory.add({
         'date': date,
         'sort_id': sortId,
         'sort_ts': sortTs,
-        'wage_id': (acc['id'] as num?)?.toInt(),
+        'wage_id': rawId,
         'payroll_id': pid,
         'amount': amount,
         'payment_account': accountName.isNotEmpty ? accountName : 'Cash',
-        'can_delete': desc == 'Advance',
-        'description': desc,
+        'can_delete': desc == 'Advance' && !isExcessAdv && !isGenParty,
+        'description': purposeLabel,
+        'reference': refCode,
         'remarks': itemRemarks,
-        'advance_delta': desc == 'Advance' ? amount : (desc == 'Advance Deduction' ? -amount : 0.0),
+        'advance_delta': advDelta,
         'balance': 0.0,
         'sub_rows': [
           {
             'account': accountName.isNotEmpty ? accountName : 'Company',
             'amount': amount,
             'is_debit': desc == 'Advance Deduction',
-            'label': desc,
+            'label': rowLabel,
           },
         ],
       });

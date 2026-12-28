@@ -1966,7 +1966,7 @@ class PdfInvoiceService {
                           pw.SizedBox(height: 4),
                           pw.Text('Payment Account: $paymentAccount', style: const pw.TextStyle(fontSize: 8.5)),
                           pw.Text('Accounting Mode: Direct Ledger Integration', style: const pw.TextStyle(fontSize: 8.5)),
-                          pw.Text('Verified By: SSMS Automated Financial Engine', style: const pw.TextStyle(fontSize: 8.5, color: PdfColors.grey700)),
+                          pw.Text('Verified By: Trakly Financial Engine', style: const pw.TextStyle(fontSize: 8.5, color: PdfColors.grey700)),
                         ],
                       ),
                     ),
@@ -2022,7 +2022,7 @@ class PdfInvoiceService {
               ),
               pw.SizedBox(height: 8),
               pw.Center(
-                child: pw.Text('Generated electronically by SSMS Account Manager • Enterprise ERP System', style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey600)),
+                child: pw.Text('Generated electronically by Trakly • Factory Accounts & Operations', style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey600)),
               ),
             ],
           );
@@ -2542,7 +2542,7 @@ class PdfInvoiceService {
                 mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                 crossAxisAlignment: pw.CrossAxisAlignment.end,
                 children: [
-                  pw.Text('Generated electronically by SSMS Account Manager', style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey600)),
+                  pw.Text('Generated electronically by Trakly', style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey600)),
                   pw.Column(
                     crossAxisAlignment: pw.CrossAxisAlignment.center,
                     children: [

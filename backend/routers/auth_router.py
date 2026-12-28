@@ -4,7 +4,7 @@ import shutil
 import time
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
-from sqlalchemy import or_
+from sqlalchemy import or_, func
 from typing import Optional
 from datetime import timedelta
 import datetime
@@ -184,7 +184,7 @@ def create_user(
 @router.get("/users", response_model=list[schemas.User])
 def read_users(
     skip: int = 0,
-    limit: int = 100,
+    limit: int = 500,
     organisation_id: Optional[int] = Query(None),
     company_id: Optional[int] = Query(None),
     current_user: models.User = Depends(auth.get_current_user),
@@ -240,9 +240,9 @@ def read_users(
 
         urs = db.query(models.UserRole).filter(
             models.UserRole.user_id == current_user.id,
-            models.UserRole.is_active == True
+            or_(models.UserRole.is_active == True, models.UserRole.is_active.is_(None))
         ).all()
-        is_org_admin = (current_user.role == "OrgAdmin")
+        is_org_admin = (current_user.role in ("OrgAdmin", "Owner", "CEO"))
         for ur in urs:
             if ur.organization_id:
                 user_org_ids.add(ur.organization_id)
@@ -257,44 +257,53 @@ def read_users(
                 comp_ids_subq = db.query(models.Company.id).filter(
                     or_(models.Company.organization_id == target_org_id, models.Company.organisation_id == target_org_id)
                 ).subquery()
-                # Organization administrators can view Company Level user details ONLY
-                # System Level users and Organization Level users (including self) are strictly excluded
+                role_users_subq = db.query(models.UserRole.user_id).filter(
+                    or_(
+                        models.UserRole.organization_id == target_org_id,
+                        models.UserRole.company_id.in_(comp_ids_subq),
+                    ),
+                    or_(models.UserRole.is_active == True, models.UserRole.is_active.is_(None)),
+                ).subquery()
+                # Organization administrators view child users in their organization,
+                # strictly excluding parent/global SuperAdmins and unrelated organizations.
                 query = query.filter(
                     or_(
+                        models.User.organization_id == target_org_id,
                         models.User.company_id.in_(comp_ids_subq),
-                        models.User.id.in_(
-                            db.query(models.UserRole.user_id).filter(
-                                models.UserRole.company_id.in_(comp_ids_subq),
-                                models.UserRole.is_active == True,
-                                models.UserRole.is_org_admin == False
-                            ).subquery()
-                        )
+                        models.User.id.in_(role_users_subq),
                     ),
-                    models.User.is_global_admin == False,
+                    or_(models.User.is_global_admin == False, models.User.is_global_admin.is_(None)),
                     models.User.id != current_user.id,
                     models.User.id.notin_([1, 16]),
                     func.lower(models.User.username) != "admin",
-                    ~models.User.role.in_(["SuperAdmin", "Admin", "Owner", "OrgAdmin"])
+                    ~models.User.role.in_(["SuperAdmin", "SystemAdmin", "OrgAdmin"])
                 )
             if company_id is not None:
-                query = query.filter(models.User.company_id == company_id)
+                comp_role_users = db.query(models.UserRole.user_id).filter(
+                    models.UserRole.company_id == company_id,
+                    or_(models.UserRole.is_active == True, models.UserRole.is_active.is_(None)),
+                ).subquery()
+                query = query.filter(
+                    or_(models.User.company_id == company_id, models.User.id.in_(comp_role_users))
+                )
         else:
             if company_id and company_id in user_comp_ids:
                 allowed_comps = [company_id]
             else:
                 allowed_comps = list(user_comp_ids) if user_comp_ids else ([current_user.company_id] if current_user.company_id else [])
             user_ids_in_comp_roles = db.query(models.UserRole.user_id).filter(
-                models.UserRole.company_id.in_(allowed_comps)
+                models.UserRole.company_id.in_(allowed_comps),
+                or_(models.UserRole.is_active == True, models.UserRole.is_active.is_(None)),
             ).subquery()
             query = query.filter(
                 or_(
                     models.User.company_id.in_(allowed_comps),
                     models.User.id.in_(user_ids_in_comp_roles)
                 ),
-                models.User.is_global_admin == False,
+                or_(models.User.is_global_admin == False, models.User.is_global_admin.is_(None)),
                 models.User.id.notin_([1, 16]),
                 func.lower(models.User.username) != "admin",
-                ~models.User.role.in_(["SuperAdmin", "Admin", "Owner", "OrgAdmin"])
+                ~models.User.role.in_(["SuperAdmin", "SystemAdmin", "OrgAdmin"])
             )
 
     users = query.order_by(models.User.id.asc()).offset(skip).limit(limit).all()

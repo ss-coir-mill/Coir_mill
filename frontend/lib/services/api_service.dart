@@ -5171,7 +5171,7 @@ class ApiService {
 
   // Returns null on success, or an error message string on failure
 
-  Future<String?> login(String username, String password) async {
+  Future<String?> login(String username, String password, {bool rememberMe = true}) async {
 
     try {
 
@@ -5203,7 +5203,7 @@ class ApiService {
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
         await setToken(data['access_token']);
-        // Clear previous session context and save credentials for silent re-authentication
+        // Clear previous session context and respect Remember Me preference
         final prefs = await SharedPreferences.getInstance();
         await prefs.remove('is_global_admin');
         await prefs.remove('user_global_role');
@@ -5215,8 +5215,13 @@ class ApiService {
         await prefs.remove('organisation_id');
         await prefs.remove('organisation_name');
         await prefs.remove('user_profile_pic');
+        await prefs.setBool('remember_me', rememberMe);
         await prefs.setString('saved_username', username);
-        await prefs.setString('saved_password', password);
+        if (rememberMe) {
+          await prefs.setString('saved_password', password);
+        } else {
+          await prefs.remove('saved_password');
+        }
         return null; // Success
 
       } else if (response.statusCode == 401) {
@@ -5341,7 +5346,7 @@ class ApiService {
 
 
 
-  Future<List<dynamic>> getUsers({int? organisationId, int? companyId}) async {
+  Future<List<dynamic>> getUsers({int? organisationId, int? companyId, int limit = 500}) async {
 
     try {
 
@@ -5349,7 +5354,7 @@ class ApiService {
 
       final headers = await _getHeaders();
 
-      final params = <String>[];
+      final params = <String>['limit=$limit'];
 
       if (organisationId != null) params.add('organisation_id=$organisationId');
 
@@ -7540,25 +7545,37 @@ class ApiService {
 
     final records = await db.rawQuery('''
 
-      SELECT wage_records.*, 
-             COALESCE(transactions.payment_account, pay_txn.payment_account, payrolls.payment_account) AS payment_account, 
-             COALESCE(transactions.subcategory, pay_txn.subcategory) AS payment_account_type,
-             pay_txn.txn_date AS payment_txn_date,
-             payrolls.payment_account AS payroll_payment_account,
-             (
-               SELECT COALESCE(a.opening_balance, 0) + 
-                 COALESCE(SUM(CASE WHEN t2.txn_type = 'Credit' THEN t2.amount ELSE -t2.amount END), 0)
-               FROM transactions t2 
-               LEFT JOIN accounts a ON a.name = t2.payment_account
-               WHERE t2.payment_account = COALESCE(transactions.payment_account, pay_txn.payment_account, payrolls.payment_account)
-                 AND (t2.txn_date < COALESCE(transactions.txn_date, pay_txn.txn_date)
-                      OR (t2.txn_date = COALESCE(transactions.txn_date, pay_txn.txn_date) AND t2.id <= COALESCE(transactions.id, pay_txn.id)))
-             ) AS balance_after
-      FROM wage_records 
-      LEFT JOIN transactions 
-        ON transactions.related_record_id = wage_records.id 
-       AND transactions.module = 'HR' 
+      SELECT wage_records.id,
+             wage_records.company_id,
+             wage_records.employee_id,
+             wage_records.date,
+             wage_records.description,
+             wage_records.amount,
+             wage_records.is_paid,
+             wage_records.payroll_id,
+             wage_records.remarks,
+             COALESCE(
+               GROUP_CONCAT(DISTINCT transactions.payment_account),
+               GROUP_CONCAT(DISTINCT pay_txn.payment_account),
+               MAX(payrolls.payment_account)
+             ) AS payment_account,
+             COALESCE(MAX(transactions.subcategory), MAX(pay_txn.subcategory)) AS payment_account_type,
+             MAX(COALESCE(transactions.reference, pay_txn.reference)) AS reference,
+             MAX(transactions.detail) AS detail,
+             MAX(pay_txn.txn_date) AS payment_txn_date,
+             MAX(payrolls.payment_account) AS payroll_payment_account,
+             MAX(payrolls.calculation_breakdown) AS payroll_calculation_breakdown,
+             MAX(CASE WHEN COALESCE(transactions.offline_id, '') LIKE '%_EXCESS_ADV%' THEN 1 ELSE 0 END) AS is_excess_salary_advance
+      FROM wage_records
+      LEFT JOIN transactions
+        ON transactions.module = 'HR'
        AND transactions.category = 'Advance'
+       AND (
+         (transactions.source_module = 'HR_PAYROLL'
+          AND transactions.source_transaction_type = 'EMPLOYEE_ADVANCE'
+          AND transactions.source_record_id = wage_records.id)
+         OR transactions.related_record_id = wage_records.id
+       )
       LEFT JOIN payrolls
         ON payrolls.id = wage_records.payroll_id
        AND wage_records.payroll_id > 0
@@ -7567,8 +7584,9 @@ class ApiService {
        AND pay_txn.source_transaction_type = 'PAYROLL_PAYMENT'
        AND pay_txn.source_record_id = wage_records.payroll_id
        AND wage_records.payroll_id > 0
-      WHERE wage_records.employee_id = ? 
+      WHERE wage_records.employee_id = ?
         AND wage_records.description IN (?, ?, ?)
+      GROUP BY wage_records.id
       ORDER BY wage_records.date DESC, wage_records.id DESC
 
     ''', [employeeId, 'Advance', 'Advance Deduction', 'Payment']);
@@ -7599,17 +7617,19 @@ class ApiService {
         baseRows.add({
           'id': -((g['group_id'] as num?)?.toInt() ?? 1),
           'is_general_party_txn': true,
+          'txn_type': g['txn_type'],
           'source_record_id': g['group_id'],
           'employee_id': employeeId,
           'date': g['date'],
           'description': isCredit ? 'Advance Deduction' : 'Advance',
           'display_label': (g['description'] ?? '').toString().trim().isNotEmpty
               ? g['description']
-              : (isCredit ? 'General Income (Recovery)' : 'General Outgo (Payable / Advance)'),
+              : (isCredit ? 'Advance Repayment (Received)' : 'Advance Issued (General Outgo)'),
           'amount': (g['amount'] as num?)?.toDouble() ?? 0.0,
           'payment_account': g['payment_account'],
           'payment_account_type': g['payment_account_type'],
           'remarks': g['remarks'],
+          'reference': g['reference'],
           'detail': g['reference'],
         });
       }
@@ -7657,29 +7677,33 @@ class ApiService {
     final db = await _db.database;
 
     final res = await db.rawQuery('''
-
-      SELECT 
-
-        SUM(CASE WHEN description = 'Advance' THEN amount ELSE 0 END) - 
-
-        SUM(CASE WHEN description = 'Advance Deduction' THEN amount ELSE 0 END) as balance
-
+      SELECT
+        COALESCE(SUM(CASE WHEN description = 'Advance' THEN amount ELSE 0 END), 0) -
+        COALESCE(SUM(CASE WHEN description = 'Advance Deduction' THEN amount ELSE 0 END), 0) as balance
       FROM wage_records
-
       WHERE employee_id = ?
-
     ''', [employeeId]);
 
-    
+    double bal = (res.isNotEmpty && res.first['balance'] != null)
+        ? (res.first['balance'] as num).toDouble()
+        : 0.0;
 
-    if (res.isNotEmpty && res.first['balance'] != null) {
+    try {
+      final genRes = await db.rawQuery('''
+        SELECT
+          COALESCE(SUM(CASE WHEN LOWER(COALESCE(txn_type, 'Debit')) = 'debit' THEN amount ELSE 0 END), 0) -
+          COALESCE(SUM(CASE WHEN LOWER(COALESCE(txn_type, 'Debit')) = 'credit' THEN amount ELSE 0 END), 0) as gen_bal
+        FROM transactions
+        WHERE party_type IN (?, ?, ?)
+          AND party_id = ?
+          AND COALESCE(source_module, 'GENERAL') = 'GENERAL'
+      ''', ['employee', 'employee_advance', 'employees', employeeId]);
+      if (genRes.isNotEmpty && genRes.first['gen_bal'] != null) {
+        bal += (genRes.first['gen_bal'] as num).toDouble();
+      }
+    } catch (_) {}
 
-      return (res.first['balance'] as num).toDouble();
-
-    }
-
-    return 0.0;
-
+    return double.parse(bal.toStringAsFixed(2));
   }
 
 
@@ -7693,29 +7717,34 @@ class ApiService {
     final db = await _db.database;
 
     final res = await db.rawQuery('''
-
-      SELECT 
-
-        SUM(CASE WHEN description = 'Advance' THEN amount ELSE 0 END) - 
-
-        SUM(CASE WHEN description = 'Advance Deduction' THEN amount ELSE 0 END) as balance
-
+      SELECT
+        COALESCE(SUM(CASE WHEN description = 'Advance' THEN amount ELSE 0 END), 0) -
+        COALESCE(SUM(CASE WHEN description = 'Advance Deduction' THEN amount ELSE 0 END), 0) as balance
       FROM wage_records
-
       WHERE employee_id = ? AND date <= ?
-
     ''', [employeeId, tillDate]);
 
-    
+    double bal = (res.isNotEmpty && res.first['balance'] != null)
+        ? (res.first['balance'] as num).toDouble()
+        : 0.0;
 
-    if (res.isNotEmpty && res.first['balance'] != null) {
+    try {
+      final genRes = await db.rawQuery('''
+        SELECT
+          COALESCE(SUM(CASE WHEN LOWER(COALESCE(txn_type, 'Debit')) = 'debit' THEN amount ELSE 0 END), 0) -
+          COALESCE(SUM(CASE WHEN LOWER(COALESCE(txn_type, 'Debit')) = 'credit' THEN amount ELSE 0 END), 0) as gen_bal
+        FROM transactions
+        WHERE party_type IN (?, ?, ?)
+          AND party_id = ?
+          AND COALESCE(source_module, 'GENERAL') = 'GENERAL'
+          AND txn_date <= ?
+      ''', ['employee', 'employee_advance', 'employees', employeeId, tillDate]);
+      if (genRes.isNotEmpty && genRes.first['gen_bal'] != null) {
+        bal += (genRes.first['gen_bal'] as num).toDouble();
+      }
+    } catch (_) {}
 
-      return (res.first['balance'] as num).toDouble();
-
-    }
-
-    return 0.0;
-
+    return double.parse(bal.toStringAsFixed(2));
   }
 
 

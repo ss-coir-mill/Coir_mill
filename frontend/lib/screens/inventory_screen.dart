@@ -645,11 +645,15 @@ class _StockTabState extends State<StockTab> {
                     alignment: WrapAlignment.end,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.history, size: 18),
-                    label: const Text("History"),
-                    onPressed: _showCompanyAdjustmentHistoryDialog,
-                  ),
+                  if (Provider.of<CompanyProvider>(context, listen: false).hasSuperAdminAuthority ||
+                      Provider.of<CompanyProvider>(context, listen: false).hasPermission('inventory.adjustments', 'view') ||
+                      Provider.of<CompanyProvider>(context, listen: false).hasPermission('inventory', 'read') ||
+                      Provider.of<CompanyProvider>(context, listen: false).hasModuleAccess('inventory'))
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.history, size: 18),
+                      label: const Text("History"),
+                      onPressed: _showCompanyAdjustmentHistoryDialog,
+                    ),
                   if (_selectedDate == null &&
                       (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin ||
                           Provider.of<CompanyProvider>(context, listen: false).hasPermission('inventory.adjustments', 'create') ||

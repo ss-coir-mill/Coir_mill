@@ -85,11 +85,11 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     return Consumer2<CompanyProvider, FormatService>(
       builder: (context, company, format, _) {
         return MaterialApp(
-          title: (company.currentCompanyId != null && company.companyName != 'Account Manager')
+          title: (company.currentCompanyId != null && company.companyName != 'Account Manager' && company.companyName != 'Trakly')
               ? company.companyName
               : ((company.currentOrgName != null && company.currentOrgName!.trim().isNotEmpty)
                   ? company.currentOrgName!
-                  : 'Account Manager'),
+                  : 'Trakly'),
           theme: format.buildTheme(isDark: false),
           darkTheme: format.buildTheme(isDark: true),
           themeMode: format.themeMode,

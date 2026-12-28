@@ -22,10 +22,12 @@ import '../widgets/payment_splits_editor.dart';
 import '../widgets/read_only_field_display.dart';
 import '../widgets/remark_display.dart';
 import 'package:path/path.dart' as p;
+import 'package:flutter/foundation.dart';
 import 'sales_screen.dart' show showQuickClientFormDialog;
 
 class InvoicesTab extends StatelessWidget {
-  const InvoicesTab({super.key});
+  final ValueListenable<int>? refreshTrigger;
+  const InvoicesTab({super.key, this.refreshTrigger});
 
   static void switchToNewInvoice() {}
 
@@ -34,7 +36,7 @@ class InvoicesTab extends StatelessWidget {
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1000),
-        child: const GstInvoiceListTab(),
+        child: GstInvoiceListTab(refreshTrigger: refreshTrigger),
       ),
     );
   }
@@ -44,7 +46,8 @@ class InvoicesTab extends StatelessWidget {
 // LIST TAB
 // ─────────────────────────────────────────────────────────────────────────────
 class GstInvoiceListTab extends StatefulWidget {
-  const GstInvoiceListTab({super.key});
+  final ValueListenable<int>? refreshTrigger;
+  const GstInvoiceListTab({super.key, this.refreshTrigger});
   @override
   State<GstInvoiceListTab> createState() => _GstInvoiceListTabState();
 }
@@ -59,11 +62,22 @@ class _GstInvoiceListTabState extends State<GstInvoiceListTab> {
     super.initState();
     _load();
     InvoiceService.gstInvoiceUpdateNotifier.addListener(_load);
+    widget.refreshTrigger?.addListener(_load);
+  }
+
+  @override
+  void didUpdateWidget(covariant GstInvoiceListTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshTrigger != widget.refreshTrigger) {
+      oldWidget.refreshTrigger?.removeListener(_load);
+      widget.refreshTrigger?.addListener(_load);
+    }
   }
 
   @override
   void dispose() {
     InvoiceService.gstInvoiceUpdateNotifier.removeListener(_load);
+    widget.refreshTrigger?.removeListener(_load);
     super.dispose();
   }
 

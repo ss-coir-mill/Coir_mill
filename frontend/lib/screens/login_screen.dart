@@ -22,15 +22,34 @@ class _LoginScreenState extends State<LoginScreen> {
   final _usernameController = TextEditingController();
   final _passwordController = TextEditingController();
   bool _isLoading = false;
+  bool _obscurePassword = true;
+  bool _rememberMe = true;
+  String? _loginError;
 
   @override
   void initState() {
     super.initState();
+    _loadSavedLoginPreferences();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       Provider.of<ApiService>(context, listen: false).initBaseUrl().then((_) {
         if (mounted) setState(() {});
       });
     });
+  }
+
+  Future<void> _loadSavedLoginPreferences() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final rem = prefs.getBool('remember_me') ?? true;
+      final savedUser = (prefs.getString('saved_username') ?? '').trim();
+      if (!mounted) return;
+      setState(() {
+        _rememberMe = rem;
+        if (rem && savedUser.isNotEmpty && _usernameController.text.isEmpty) {
+          _usernameController.text = savedUser;
+        }
+      });
+    } catch (_) {}
   }
 
   @override
@@ -42,6 +61,7 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _login() async {
+    setState(() => _loginError = null);
     if (!await _coordinator.validateAndFocus()) {
       if (mounted) setState(() {});
       return;
@@ -54,6 +74,7 @@ class _LoginScreenState extends State<LoginScreen> {
     final error = await apiService.login(
       _usernameController.text.trim(),
       _passwordController.text,
+      rememberMe: _rememberMe,
     );
     if (!mounted) return;
     setState(() => _isLoading = false);
@@ -137,6 +158,7 @@ class _LoginScreenState extends State<LoginScreen> {
         }
       }
     } else if (mounted) {
+      setState(() => _loginError = error);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(error),
@@ -145,6 +167,35 @@ class _LoginScreenState extends State<LoginScreen> {
         ),
       );
     }
+  }
+
+  void _showForgotPasswordDialog() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.lock_reset, color: Colors.teal),
+            SizedBox(width: 8),
+            Expanded(child: Text('Password Reset Assistance')),
+          ],
+        ),
+        content: const SingleChildScrollView(
+          child: Text(
+            'Self-service email password reset is not enabled on this server for multi-tenant account security.\n\n'
+            '• To reset your password, contact your Organization Admin or SuperAdmin to update your credentials under Settings & Config → Organization → Users.\n'
+            '• Once logged in, you can also update your password anytime from Account Settings.',
+            style: TextStyle(fontSize: 13.5, height: 1.45),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
   }
 
   void _showServerSettingsDialog() {
@@ -348,98 +399,352 @@ class _LoginScreenState extends State<LoginScreen> {
     });
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final apiService = Provider.of<ApiService>(context);
-
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text("Account Manager - Login"),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.settings),
-            tooltip: "Server Settings",
-            onPressed: _showServerSettingsDialog,
+  Widget _buildBrandLogo({double size = 76}) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(size * 0.24),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.16),
+            blurRadius: 14,
+            offset: const Offset(0, 6),
           ),
         ],
       ),
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(32.0),
-          child: Form(
-            key: _coordinator.formKey,
-            autovalidateMode: _coordinator.autovalidateMode,
-            onChanged: _coordinator.onFormChanged,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.account_balance, size: 64, color: Colors.teal),
-                const SizedBox(height: 12),
-                const AppRequiredLegend(),
-                const SizedBox(height: 12),
-                ValidationSummaryBanner(coordinator: _coordinator),
-                TextFormField(
-                  controller: _usernameController,
-                  decoration: appInputDecoration(
-                    label: "Username",
-                    required: true,
-                    hintText: "Enter username",
-                    prefixIcon: const Icon(Icons.person),
-                  ),
-                  validator: (v) => AppValidators.requiredText(v, 'Username'),
-                ),
-                const SizedBox(height: 16),
-                TextFormField(
-                  controller: _passwordController,
-                  decoration: appInputDecoration(
-                    label: "Password",
-                    required: true,
-                    hintText: "Enter password",
-                    prefixIcon: const Icon(Icons.lock),
-                  ),
-                  obscureText: true,
-                  validator: (v) => AppValidators.requiredText(v, 'Password'),
-                ),
-              const SizedBox(height: 12),
-              InkWell(
-                onTap: _showServerSettingsDialog,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 4.0),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(Icons.cloud_outlined, size: 16, color: Colors.grey),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          "Server: ${apiService.baseUrl}",
-                          style: const TextStyle(fontSize: 12, color: Colors.grey),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      const Icon(Icons.edit, size: 12, color: Colors.grey),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 24),
-              _isLoading
-                  ? const CircularProgressIndicator()
-                  : SizedBox(
-                      width: double.infinity,
-                      height: 48,
-                      child: ElevatedButton(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.teal,
-                          foregroundColor: Colors.white,
-                        ),
-                        onPressed: _login,
-                        child: const Text("Login", style: TextStyle(fontSize: 16)),
-                      ),
-                    ),
-            ],
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(size * 0.24),
+        child: Image.asset(
+          'assets/images/trakly_icon.png',
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => Container(
+            color: const Color(0xFF0D6E5B),
+            alignment: Alignment.center,
+            child: Icon(Icons.factory_outlined, size: size * 0.56, color: Colors.white),
           ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final apiService = Provider.of<ApiService>(context);
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+
+    return Scaffold(
+      body: Container(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: isDark
+                ? [const Color(0xFF0B1F1D), const Color(0xFF102A2E), const Color(0xFF0F191C)]
+                : [const Color(0xFFF1F8F6), const Color(0xFFE3F2EE), const Color(0xFFF7FAFC)],
+          ),
+        ),
+        child: SafeArea(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final bool isWide = constraints.maxWidth >= 860;
+              final Widget formCard = Card(
+                elevation: isDark ? 4 : 6,
+                shadowColor: Colors.black.withValues(alpha: 0.12),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(20),
+                  side: BorderSide(
+                    color: isDark ? Colors.teal.shade900 : Colors.teal.shade100,
+                  ),
+                ),
+                child: Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: isWide ? 32 : 24,
+                    vertical: isWide ? 32 : 24,
+                  ),
+                  child: Form(
+                    key: _coordinator.formKey,
+                    autovalidateMode: _coordinator.autovalidateMode,
+                    onChanged: _coordinator.onFormChanged,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (!isWide) ...[
+                          Center(child: _buildBrandLogo(size: 76)),
+                          const SizedBox(height: 14),
+                          const Text(
+                            'Trakly',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 26,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 0.4,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Factory Accounts & Operations, Simplified.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: theme.colorScheme.onSurfaceVariant,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                          const SizedBox(height: 20),
+                        ] else ...[
+                          Text(
+                            'Sign in to Trakly',
+                            style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Enter your workspace credentials to continue.',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(height: 18),
+                        ],
+                        const AppRequiredLegend(),
+                        const SizedBox(height: 10),
+                        ValidationSummaryBanner(coordinator: _coordinator),
+                        if (_loginError != null) ...[
+                          Container(
+                            key: const Key('login_error_banner'),
+                            margin: const EdgeInsets.only(bottom: 12),
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: Colors.red.shade50,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: Colors.red.shade300),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(Icons.error_outline, size: 18, color: Colors.red.shade800),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    _loginError!,
+                                    style: TextStyle(fontSize: 12.5, color: Colors.red.shade900),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        TextFormField(
+                          key: const Key('login_username_field'),
+                          controller: _usernameController,
+                          textInputAction: TextInputAction.next,
+                          autofillHints: const [AutofillHints.username],
+                          decoration: appInputDecoration(
+                            label: "Username",
+                            required: true,
+                            hintText: "Enter username or email",
+                            prefixIcon: const Icon(Icons.person_outline),
+                          ),
+                          validator: (v) => AppValidators.requiredText(v, 'Username'),
+                        ),
+                        const SizedBox(height: 14),
+                        TextFormField(
+                          key: const Key('login_password_field'),
+                          controller: _passwordController,
+                          textInputAction: TextInputAction.done,
+                          autofillHints: const [AutofillHints.password],
+                          onFieldSubmitted: (_) {
+                            if (!_isLoading) _login();
+                          },
+                          decoration: appInputDecoration(
+                            label: "Password",
+                            required: true,
+                            hintText: "Enter password",
+                            prefixIcon: const Icon(Icons.lock_outline),
+                          ).copyWith(
+                            suffixIcon: IconButton(
+                              key: const Key('login_toggle_password_btn'),
+                              icon: Icon(
+                                _obscurePassword ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                              ),
+                              tooltip: _obscurePassword ? 'Show Password' : 'Hide Password',
+                              onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
+                            ),
+                          ),
+                          obscureText: _obscurePassword,
+                          validator: (v) => AppValidators.requiredText(v, 'Password'),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          runSpacing: 4,
+                          children: [
+                            InkWell(
+                              borderRadius: BorderRadius.circular(6),
+                              onTap: () => setState(() => _rememberMe = !_rememberMe),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Checkbox(
+                                    key: const Key('login_remember_me_checkbox'),
+                                    value: _rememberMe,
+                                    visualDensity: VisualDensity.compact,
+                                    onChanged: (val) => setState(() => _rememberMe = val == true),
+                                  ),
+                                  const Text('Remember me', style: TextStyle(fontSize: 13)),
+                                  const SizedBox(width: 6),
+                                ],
+                              ),
+                            ),
+                            TextButton(
+                              key: const Key('login_forgot_password_btn'),
+                              onPressed: _showForgotPasswordDialog,
+                              child: const Text('Forgot Password?', style: TextStyle(fontSize: 13)),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 16),
+                        SizedBox(
+                          height: 48,
+                          child: FilledButton(
+                            key: const Key('login_submit_btn'),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFF0D6E5B),
+                              foregroundColor: Colors.white,
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                            onPressed: _isLoading ? null : _login,
+                            child: _isLoading
+                                ? const SizedBox(
+                                    width: 22,
+                                    height: 22,
+                                    child: CircularProgressIndicator(strokeWidth: 2.2, color: Colors.white),
+                                  )
+                                : const Text('Sign In', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        InkWell(
+                          key: const Key('login_server_settings_btn'),
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: _showServerSettingsDialog,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(Icons.cloud_outlined, size: 15, color: theme.colorScheme.onSurfaceVariant),
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: Text(
+                                    "Server: ${apiService.baseUrl}",
+                                    style: TextStyle(fontSize: 12, color: theme.colorScheme.onSurfaceVariant),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                Icon(Icons.settings_outlined, size: 13, color: theme.colorScheme.onSurfaceVariant),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+
+              return Center(
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: isWide ? 40 : 20,
+                    vertical: 24,
+                  ),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: isWide ? 940 : 440),
+                    child: isWide
+                        ? IntrinsicHeight(
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Expanded(
+                                  flex: 5,
+                                  child: Container(
+                                    padding: const EdgeInsets.all(32),
+                                    decoration: BoxDecoration(
+                                      gradient: const LinearGradient(
+                                        begin: Alignment.topLeft,
+                                        end: Alignment.bottomRight,
+                                        colors: [Color(0xFF0D6E5B), Color(0xFF13413B)],
+                                      ),
+                                      borderRadius: BorderRadius.circular(20),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      children: [
+                                        _buildBrandLogo(size: 84),
+                                        const SizedBox(height: 20),
+                                        const Text(
+                                          'Trakly',
+                                          style: TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 34,
+                                            fontWeight: FontWeight.bold,
+                                            letterSpacing: 0.5,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 8),
+                                        const Text(
+                                          'Factory Accounts & Operations, Simplified.',
+                                          style: TextStyle(
+                                            color: Colors.white70,
+                                            fontSize: 16,
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 24),
+                                        ...[
+                                          'Multi-company ledgers & financial periods',
+                                          'Purchases, GST sales & production stock control',
+                                          'Attendance, job work & advance-aware payroll',
+                                          'Asset maintenance, documents & role permissions',
+                                        ].map(
+                                          (item) => Padding(
+                                            padding: const EdgeInsets.only(bottom: 10),
+                                            child: Row(
+                                              children: [
+                                                const Icon(Icons.check_circle_outline, color: Color(0xFF8EF0D6), size: 18),
+                                                const SizedBox(width: 10),
+                                                Expanded(
+                                                  child: Text(
+                                                    item,
+                                                    style: const TextStyle(color: Colors.white, fontSize: 13.5),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 24),
+                                Expanded(flex: 5, child: formCard),
+                              ],
+                            ),
+                          )
+                        : formCard,
+                  ),
+                ),
+              );
+            },
           ),
         ),
       ),

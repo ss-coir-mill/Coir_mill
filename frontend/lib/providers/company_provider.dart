@@ -4,7 +4,7 @@ import '../services/format_service.dart';
 
 class CompanyProvider extends ChangeNotifier {
   int? currentCompanyId;
-  String companyName = "Account Manager";
+  String companyName = "Trakly";
   String? currentCompanyCode;
   String? currentRole = "User";
   int? currentOrgId;
@@ -314,15 +314,15 @@ class CompanyProvider extends ChangeNotifier {
 
   String get displayCompanyName {
     if (isSuperAdmin) {
-      return (currentCompanyId != null && companyName != 'Account Manager') ? companyName : 'Global';
+      return (currentCompanyId != null && companyName != 'Account Manager' && companyName != 'Trakly') ? companyName : 'Global';
     } else {
-      return (currentCompanyId != null && companyName != 'Account Manager') ? companyName : 'No Company';
+      return (currentCompanyId != null && companyName != 'Account Manager' && companyName != 'Trakly') ? companyName : 'No Company';
     }
   }
 
   void clear() {
     currentCompanyId = null;
-    companyName = "Account Manager";
+    companyName = "Trakly";
     currentCompanyCode = null;
     currentRole = "User";
     currentOrgId = null;
@@ -524,8 +524,8 @@ class CompanyProvider extends ChangeNotifier {
     final info = await api.getActiveCompanyInfo();
     currentCompanyId = info['company_id'];
     companyName = currentCompanyId != null
-        ? (info['company_name'] ?? "Account Manager")
-        : "Account Manager";
+        ? (info['company_name'] ?? "Trakly")
+        : "Trakly";
     currentCompanyCode = info['company_code'];
     currentRole = info['company_role'] ?? "User";
     currentOrgId = info['organisation_id'];
@@ -913,7 +913,7 @@ class CompanyProvider extends ChangeNotifier {
     currentCompanyId = resolvedCompanyId;
     companyName = comp['name']?.toString() ??
         comp['company_name']?.toString() ??
-        "Account Manager";
+        "Trakly";
     currentCompanyCode = comp['code']?.toString();
     currentRole = comp['role']?.toString() ?? 'User';
     final rawCompOrgId = comp['organization_id'] ?? comp['organisation_id'];
@@ -1056,7 +1056,7 @@ class CompanyProvider extends ChangeNotifier {
 
   Future<void> clearActiveCompany(ApiService api) async {
     currentCompanyId = null;
-    companyName = "Account Manager";
+    companyName = "Trakly";
     currentCompanyCode = null;
     currentRole = "User";
     logoFilename = null;
@@ -1068,7 +1068,7 @@ class CompanyProvider extends ChangeNotifier {
 
   Future<void> clearActiveContext(ApiService api) async {
     currentCompanyId = null;
-    companyName = "Account Manager";
+    companyName = "Trakly";
     currentCompanyCode = null;
     currentRole = "User";
     currentOrgId = null;

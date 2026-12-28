@@ -197,14 +197,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     if (company.hasPermission('sales', 'read') ||
                         company.hasPermission('billing', 'read') ||
                         company.hasPermission('purchases', 'read') ||
+                        company.hasPermission('production', 'read') ||
+                        company.hasPermission('inventory', 'read') ||
                         company.hasModuleAccess('sales') ||
-                        company.hasModuleAccess('billing')) {
+                        company.hasModuleAccess('billing') ||
+                        company.hasModuleAccess('purchases') ||
+                        company.hasModuleAccess('production')) {
                       permittedCards.add(_buildCard(
                         context,
                         "Billing & Operations",
                         Icons.point_of_sale,
                         const BillingScreen(),
-                        subtitle: "Sales, GST invoices & purchases",
+                        subtitle: "Purchases, production & sales",
                         requiredModule: "sales",
                       ));
                     }

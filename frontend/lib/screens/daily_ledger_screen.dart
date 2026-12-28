@@ -744,35 +744,50 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                                       label: const Text('Filter', style: TextStyle(fontSize: 12)),
                                       onPressed: _showSearchDialog,
                                     ),
-                                    const SizedBox(width: 6),
-                                    OutlinedButton.icon(
-                                      style: OutlinedButton.styleFrom(
-                                        visualDensity: VisualDensity.compact,
-                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                      ),
-                                      icon: const Icon(Icons.download_rounded, size: 16),
-                                      label: const Text('Download', style: TextStyle(fontSize: 12)),
-                                      onPressed: _showDownloadReportDialog,
-                                    ),
-                                    const SizedBox(width: 6),
-                                    OutlinedButton.icon(
-                                      style: OutlinedButton.styleFrom(
-                                        visualDensity: VisualDensity.compact,
-                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                      ),
-                                      icon: const Icon(Icons.date_range_outlined, size: 16),
-                                      label: const Text('Periods', style: TextStyle(fontSize: 12)),
-                                      onPressed: () {
-                                        Navigator.push(
-                                          context,
-                                          MaterialPageRoute(
-                                            builder: (_) => const FinancialPeriodLedgerScreen(
-                                              initialEntityType: 'payment_account',
+                                    Builder(builder: (dlBtnCtx) {
+                                      final cp = Provider.of<CompanyProvider>(dlBtnCtx);
+                                      final canExport = cp.hasSuperAdminAuthority ||
+                                          cp.hasPermission('ledger.reports', 'export') ||
+                                          cp.hasPermission('system.reports', 'export') ||
+                                          cp.hasPermission('ledger', 'manage');
+                                      final canPeriods = cp.hasSuperAdminAuthority ||
+                                          cp.hasPermission('ledger.periods', 'view') ||
+                                          cp.hasPermission('ledger', 'manage');
+                                      return Wrap(
+                                        spacing: 6,
+                                        children: [
+                                          if (canExport)
+                                            OutlinedButton.icon(
+                                              style: OutlinedButton.styleFrom(
+                                                visualDensity: VisualDensity.compact,
+                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                              ),
+                                              icon: const Icon(Icons.download_rounded, size: 16),
+                                              label: const Text('Download', style: TextStyle(fontSize: 12)),
+                                              onPressed: _showDownloadReportDialog,
                                             ),
-                                          ),
-                                        );
-                                      },
-                                    ),
+                                          if (canPeriods)
+                                            OutlinedButton.icon(
+                                              style: OutlinedButton.styleFrom(
+                                                visualDensity: VisualDensity.compact,
+                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                              ),
+                                              icon: const Icon(Icons.date_range_outlined, size: 16),
+                                              label: const Text('Periods', style: TextStyle(fontSize: 12)),
+                                              onPressed: () {
+                                                Navigator.push(
+                                                  context,
+                                                  MaterialPageRoute(
+                                                    builder: (_) => const FinancialPeriodLedgerScreen(
+                                                      initialEntityType: 'payment_account',
+                                                    ),
+                                                  ),
+                                                );
+                                              },
+                                            ),
+                                        ],
+                                      );
+                                    }),
                                     if (_periods.isNotEmpty) ...[
                                       const SizedBox(width: 6),
                                       PopupMenuButton<int>(

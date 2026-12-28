@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
@@ -19,56 +20,98 @@ import '../services/calculation_service.dart';
 import '../services/format_service.dart';
 import '../services/sync_service.dart';
 
-class PurchaseTab extends StatelessWidget {
-  const PurchaseTab({super.key});
+class PurchaseTab extends StatefulWidget {
+  final ValueListenable<int>? refreshTrigger;
+  const PurchaseTab({super.key, this.refreshTrigger});
 
   static final ValueNotifier<int> purchaseUpdateNotifier = ValueNotifier<int>(0);
 
   @override
+  State<PurchaseTab> createState() => _PurchaseTabState();
+}
+
+class _PurchaseTabState extends State<PurchaseTab> with SingleTickerProviderStateMixin {
+  late final TabController _nestedController;
+  final ValueNotifier<int> _ordersRefresh = ValueNotifier<int>(0);
+  final ValueNotifier<int> _invoicesRefresh = ValueNotifier<int>(0);
+
+  @override
+  void initState() {
+    super.initState();
+    _nestedController = TabController(length: 2, vsync: this);
+    widget.refreshTrigger?.addListener(_onParentRefresh);
+  }
+
+  @override
+  void didUpdateWidget(covariant PurchaseTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshTrigger != widget.refreshTrigger) {
+      oldWidget.refreshTrigger?.removeListener(_onParentRefresh);
+      widget.refreshTrigger?.addListener(_onParentRefresh);
+    }
+  }
+
+  void _onParentRefresh() {
+    if (_nestedController.index == 0) {
+      _ordersRefresh.value++;
+    } else {
+      _invoicesRefresh.value++;
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.refreshTrigger?.removeListener(_onParentRefresh);
+    _nestedController.dispose();
+    _ordersRefresh.dispose();
+    _invoicesRefresh.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return DefaultTabController(
-      length: 2,
-      child: Column(
-        children: [
-          const AppStyledTabBar(
-            isSecondary: true,
-            tabs: [
-              Tab(
-                height: 40,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(Icons.shopping_cart, size: 17),
-                    SizedBox(width: 6),
-                    Flexible(child: Text('Purchases', maxLines: 1, overflow: TextOverflow.ellipsis)),
-                  ],
-                ),
+    return Column(
+      children: [
+        AppStyledTabBar(
+          isSecondary: true,
+          controller: _nestedController,
+          tabs: const [
+            Tab(
+              height: 40,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.shopping_cart, size: 17),
+                  SizedBox(width: 6),
+                  Flexible(child: Text('Purchases', maxLines: 1, overflow: TextOverflow.ellipsis)),
+                ],
               ),
-              Tab(
-                height: 40,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(Icons.receipt, size: 17),
-                    SizedBox(width: 6),
-                    Flexible(child: Text('Purchases Invoices', maxLines: 1, overflow: TextOverflow.ellipsis)),
-                  ],
-                ),
+            ),
+            Tab(
+              height: 40,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.receipt, size: 17),
+                  SizedBox(width: 6),
+                  Flexible(child: Text('Purchases Invoices', maxLines: 1, overflow: TextOverflow.ellipsis)),
+                ],
               ),
+            ),
+          ],
+        ),
+        Expanded(
+          child: TabBarView(
+            controller: _nestedController,
+            children: [
+              PurchaseListTab(refreshTrigger: _ordersRefresh),
+              PurchaseInvoicesTab(refreshTrigger: _invoicesRefresh),
             ],
           ),
-          const Expanded(
-            child: TabBarView(
-              children: [
-                PurchaseListTab(),
-                PurchaseInvoicesTab(),
-              ],
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
@@ -192,7 +235,8 @@ Future<bool> _showPurchaseAddEditDialog(
 
 // --- TAB 1: PURCHASES (ENTRY & LIST) ---
 class PurchaseListTab extends StatefulWidget {
-  const PurchaseListTab({super.key});
+  final ValueListenable<int>? refreshTrigger;
+  const PurchaseListTab({super.key, this.refreshTrigger});
   @override
   State<PurchaseListTab> createState() => _PurchaseListTabState();
 }
@@ -324,13 +368,24 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
     super.initState();
     PurchaseTab.purchaseUpdateNotifier.addListener(_onExternalPurchaseUpdate);
     PurchaseInvoiceService.purchaseInvoiceUpdateNotifier.addListener(_onExternalPurchaseUpdate);
+    widget.refreshTrigger?.addListener(_onExternalPurchaseUpdate);
     _loadData();
+  }
+
+  @override
+  void didUpdateWidget(covariant PurchaseListTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshTrigger != widget.refreshTrigger) {
+      oldWidget.refreshTrigger?.removeListener(_onExternalPurchaseUpdate);
+      widget.refreshTrigger?.addListener(_onExternalPurchaseUpdate);
+    }
   }
 
   @override
   void dispose() {
     PurchaseTab.purchaseUpdateNotifier.removeListener(_onExternalPurchaseUpdate);
     PurchaseInvoiceService.purchaseInvoiceUpdateNotifier.removeListener(_onExternalPurchaseUpdate);
+    widget.refreshTrigger?.removeListener(_onExternalPurchaseUpdate);
     super.dispose();
   }
 
@@ -993,7 +1048,8 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
 
 // --- TAB 2: PURCHASE INVOICES ---
 class PurchaseInvoicesTab extends StatefulWidget {
-  const PurchaseInvoicesTab({super.key});
+  final ValueListenable<int>? refreshTrigger;
+  const PurchaseInvoicesTab({super.key, this.refreshTrigger});
   @override
   State<PurchaseInvoicesTab> createState() => _PurchaseInvoicesTabState();
 }
@@ -1012,13 +1068,24 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
     super.initState();
     PurchaseTab.purchaseUpdateNotifier.addListener(_onExternalUpdate);
     PurchaseInvoiceService.purchaseInvoiceUpdateNotifier.addListener(_onExternalUpdate);
+    widget.refreshTrigger?.addListener(_onExternalUpdate);
     _loadInvoices();
+  }
+
+  @override
+  void didUpdateWidget(covariant PurchaseInvoicesTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshTrigger != widget.refreshTrigger) {
+      oldWidget.refreshTrigger?.removeListener(_onExternalUpdate);
+      widget.refreshTrigger?.addListener(_onExternalUpdate);
+    }
   }
 
   @override
   void dispose() {
     PurchaseTab.purchaseUpdateNotifier.removeListener(_onExternalUpdate);
     PurchaseInvoiceService.purchaseInvoiceUpdateNotifier.removeListener(_onExternalUpdate);
+    widget.refreshTrigger?.removeListener(_onExternalUpdate);
     super.dispose();
   }
 
@@ -1908,6 +1975,25 @@ class _VendorsTabState extends State<VendorsTab> {
   @override
   Widget build(BuildContext context) {
     if (_isLoading) return const Center(child: CircularProgressIndicator());
+    final cp = Provider.of<CompanyProvider>(context);
+    final bool canLedger = cp.hasSuperAdminAuthority ||
+        cp.hasPermission('ledger.periods', 'view') ||
+        cp.hasPermission('ledger', 'read');
+    final bool canCreate = !cp.isReadOnly && (
+        cp.hasSuperAdminAuthority ||
+        cp.hasPermission('purchases.vendors', 'create') ||
+        cp.hasPermission('purchases', 'create') ||
+        cp.hasPermission('purchases', 'manage'));
+    final bool canEdit = !cp.isReadOnly && (
+        cp.hasSuperAdminAuthority ||
+        cp.hasPermission('purchases.vendors', 'edit') ||
+        cp.hasPermission('purchases', 'update') ||
+        cp.hasPermission('purchases', 'manage'));
+    final bool canDelete = !cp.isReadOnly && (
+        cp.hasSuperAdminAuthority ||
+        cp.hasPermission('purchases.vendors', 'delete') ||
+        cp.hasPermission('purchases', 'delete') ||
+        cp.hasPermission('purchases', 'manage'));
     return Column(
       children: [
         Padding(
@@ -1923,26 +2009,28 @@ class _VendorsTabState extends State<VendorsTab> {
                 spacing: 8,
                 runSpacing: 6,
                 children: [
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => const FinancialPeriodLedgerScreen(
-                            initialEntityType: 'vendor',
-                            screenTitle: 'Vendor Period Balances & Ledgers',
+                  if (canLedger)
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => const FinancialPeriodLedgerScreen(
+                              initialEntityType: 'vendor',
+                              screenTitle: 'Vendor Period Balances & Ledgers',
+                            ),
                           ),
-                        ),
-                      );
-                    },
-                    icon: const Icon(Icons.account_balance_outlined, size: 18),
-                    label: const Text("Vendor Ledger"),
-                  ),
-                  ElevatedButton.icon(
-                    onPressed: () => _showAddEditDialog(),
-                    icon: const Icon(Icons.add),
-                    label: const Text("Add Vendor"),
-                  ),
+                        );
+                      },
+                      icon: const Icon(Icons.account_balance_outlined, size: 18),
+                      label: const Text("Vendor Ledger"),
+                    ),
+                  if (canCreate)
+                    ElevatedButton.icon(
+                      onPressed: () => _showAddEditDialog(),
+                      icon: const Icon(Icons.add),
+                      label: const Text("Add Vendor"),
+                    ),
                 ],
               ),
             ],
@@ -2014,23 +2102,25 @@ class _VendorsTabState extends State<VendorsTab> {
                                 title: Text("Details"),
                               ),
                             ),
-                            const PopupMenuItem(
-                              value: 'edit',
-                              child: ListTile(
-                                leading: Icon(Icons.edit),
-                                title: Text("Edit"),
-                              ),
-                            ),
-                            const PopupMenuItem(
-                              value: 'delete',
-                              child: ListTile(
-                                leading: Icon(Icons.delete, color: Colors.red),
-                                title: Text(
-                                  "Delete",
-                                  style: TextStyle(color: Colors.red),
+                            if (canEdit)
+                              const PopupMenuItem(
+                                value: 'edit',
+                                child: ListTile(
+                                  leading: Icon(Icons.edit),
+                                  title: Text("Edit"),
                                 ),
                               ),
-                            ),
+                            if (canDelete)
+                              const PopupMenuItem(
+                                value: 'delete',
+                                child: ListTile(
+                                  leading: Icon(Icons.delete, color: Colors.red),
+                                  title: Text(
+                                    "Delete",
+                                    style: TextStyle(color: Colors.red),
+                                  ),
+                                ),
+                              ),
                           ],
                         ),
                       ),

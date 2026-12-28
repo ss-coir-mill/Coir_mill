@@ -173,13 +173,44 @@ def delete_hr_payroll_and_sync_ledger(
     ).update({"is_closed": 0, "payroll_id": None}, synchronize_session=False)
 
     # 2. Preserve Job Work & standalone Advance records by unlinking; delete generated & settlement rows
+    #    (while deleting any Excess Salary -> Employee Advance created specifically by the deleted payroll).
+    excess_adv_ids: set[int] = set()
+    for p in payrolls:
+        if p.id is not None:
+            raw_bd = getattr(p, "calculation_breakdown", None)
+            if raw_bd:
+                try:
+                    bd_obj = json.loads(raw_bd) if isinstance(raw_bd, str) else raw_bd
+                    if isinstance(bd_obj, dict) and bd_obj.get("excess_advance_wage_id") is not None:
+                        excess_adv_ids.add(int(bd_obj["excess_advance_wage_id"]))
+                except Exception:
+                    pass
+    excess_adv_txns = db.query(models.Transaction).filter(
+        or_(models.Transaction.company_id == company_id, models.Transaction.company_id.is_(None)),
+        models.Transaction.source_module == "HR_PAYROLL",
+        models.Transaction.source_transaction_type == "EMPLOYEE_ADVANCE",
+        models.Transaction.related_record_id.in_(pids),
+    ).all()
+    excess_adv_accounts: set[str] = set()
+    for etx in excess_adv_txns:
+        off_s = (getattr(etx, "offline_id", None) or "").strip()
+        if "_EXCESS_ADV" in off_s:
+            if etx.source_record_id is not None:
+                excess_adv_ids.add(int(etx.source_record_id))
+            if (etx.payment_account or "").strip():
+                excess_adv_accounts.add(etx.payment_account.strip())
+            if etx.id not in exclude_txn_ids:
+                db.delete(etx)
+
     linked_wages = db.query(models.WageRecord).filter(
         or_(models.WageRecord.company_id == company_id, models.WageRecord.company_id.is_(None)),
         models.WageRecord.payroll_id.in_(pids),
     ).all()
     for w in linked_wages:
         desc = (w.description or "").strip()
-        if desc.startswith("Job Work:") or desc == "Advance":
+        if desc == "Advance" and w.id in excess_adv_ids:
+            db.delete(w)
+        elif desc.startswith("Job Work:") or desc == "Advance":
             w.payroll_id = 0
         else:
             db.delete(w)
@@ -194,6 +225,8 @@ def delete_hr_payroll_and_sync_ledger(
         source_txn_types=("CREATE_PAYROLL", "PAYROLL_PAYMENT"),
         exclude_txn_ids=exclude_txn_ids,
     )
+    for acc_nm in excess_adv_accounts:
+        recalculate_account_balance(db, company_id, acc_nm)
 
     # 3.5 Restore any older payroll rows whose unpaid/overpaid balance had been carried forward into the deleted payroll(s)
     restorable_source_ids: dict[int, dict[str, Any]] = {}

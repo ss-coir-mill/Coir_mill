@@ -1,8 +1,8 @@
 {
-  "latest_version": "1.0.19",
-  "build_number": 20,
-  "tag": "v1.0.19",
-  "release_notes": "Optimized HR & Employees Attendance layout with compact collapsible Calendar/Holidays, responsive single-row/expandable Filters, and sticky selected date + active filter summary bar.",
+  "latest_version": "1.0.20",
+  "build_number": 21,
+  "tag": "v1.0.20",
+  "release_notes": "Official Trakly rebranding & icon integration; modern responsive Login & About Trakly screens; Payroll From Date defaults to current month 1st; Excess Payroll Salary automatically creates separate Employee Advance & Daily Ledger entries; Billing & Operations Refresh preserves active tab & state; Asset Configuration Add Category & responsive mobile cards; Role Permissions User Effective Capabilities shows all eligible child users with global UI permission gating.",
   "update_source": "hostinger_local",
   "local_apk_path": "/opt/ssms/releases/apk/SSMS_Account_Manager.apk",
   "apk_url": "",

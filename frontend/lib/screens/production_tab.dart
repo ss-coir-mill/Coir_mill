@@ -1,14 +1,18 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../services/calculation_service.dart';
 import '../services/format_service.dart';
+import '../services/sync_service.dart';
+import '../providers/company_provider.dart';
 import '../widgets/remark_display.dart';
 import '../widgets/form_validation_helper.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class ProductionTab extends StatefulWidget {
-  const ProductionTab({super.key});
+  final ValueListenable<int>? refreshTrigger;
+  const ProductionTab({super.key, this.refreshTrigger});
 
   @override
   State<ProductionTab> createState() => _ProductionTabState();
@@ -227,6 +231,28 @@ class _ProductionTabState extends State<ProductionTab> {
   void initState() {
     super.initState();
     _loadData();
+    SyncService.dataChangeNotifier.addListener(_onExternalRefresh);
+    widget.refreshTrigger?.addListener(_onExternalRefresh);
+  }
+
+  @override
+  void didUpdateWidget(covariant ProductionTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshTrigger != widget.refreshTrigger) {
+      oldWidget.refreshTrigger?.removeListener(_onExternalRefresh);
+      widget.refreshTrigger?.addListener(_onExternalRefresh);
+    }
+  }
+
+  void _onExternalRefresh() {
+    if (mounted) _loadData();
+  }
+
+  @override
+  void dispose() {
+    SyncService.dataChangeNotifier.removeListener(_onExternalRefresh);
+    widget.refreshTrigger?.removeListener(_onExternalRefresh);
+    super.dispose();
   }
 
   Future<void> _loadData() async {
@@ -237,7 +263,7 @@ class _ProductionTabState extends State<ProductionTab> {
     final ratios = await api.getRatios();
     final prefs = await SharedPreferences.getInstance();
     final unitPref = prefs.getString('default_inventory_unit') ?? 'Primary';
-
+    if (!mounted) return;
     setState(() {
       _products = List<dynamic>.from(prods);
       _employees = List<dynamic>.from(emps);
@@ -459,18 +485,23 @@ class _ProductionTabState extends State<ProductionTab> {
                   ],
                 ),
               ),
-              ElevatedButton.icon(
-                key: const Key('production_add_btn'),
-                onPressed: _showAddEditDialog,
-                icon: const Icon(Icons.add_circle_outline, size: 18),
-                label: const Text('Add Production'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.teal.shade700,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                ),
-              ),
+              Builder(builder: (btnCtx) {
+                final cp = Provider.of<CompanyProvider>(btnCtx);
+                final canAdd = !cp.isReadOnly && (cp.hasSuperAdminAuthority || cp.hasPermission('production.logs', 'create') || cp.hasPermission('production', 'create') || cp.hasPermission('inventory', 'create') || cp.hasPermission('inventory', 'manage'));
+                if (!canAdd) return const SizedBox.shrink();
+                return ElevatedButton.icon(
+                  key: const Key('production_add_btn'),
+                  onPressed: _showAddEditDialog,
+                  icon: const Icon(Icons.add_circle_outline, size: 18),
+                  label: const Text('Add Production'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.teal.shade700,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                );
+              }),
             ],
           ),
         ),
@@ -545,32 +576,39 @@ class _ProductionTabState extends State<ProductionTab> {
                             if (value == 'edit') _showAddEditDialog(entry);
                             if (value == 'delete') _deleteEntry(entry['id']);
                           },
-                          itemBuilder: (context) => [
-                            const PopupMenuItem(
-                              value: 'view',
-                              child: ListTile(
-                                leading: Icon(Icons.visibility_outlined),
-                                title: Text("View Details"),
-                              ),
-                            ),
-                            const PopupMenuItem(
-                              value: 'edit',
-                              child: ListTile(
-                                leading: Icon(Icons.edit),
-                                title: Text("Edit"),
-                              ),
-                            ),
-                            const PopupMenuItem(
-                              value: 'delete',
-                              child: ListTile(
-                                leading: Icon(Icons.delete, color: Colors.red),
-                                title: Text(
-                                  "Delete",
-                                  style: TextStyle(color: Colors.red),
+                          itemBuilder: (context) {
+                            final cp = Provider.of<CompanyProvider>(context, listen: false);
+                            final canEdit = !cp.isReadOnly && (cp.hasSuperAdminAuthority || cp.hasPermission('production.logs', 'edit') || cp.hasPermission('production', 'update') || cp.hasPermission('inventory', 'update') || cp.hasPermission('inventory', 'manage'));
+                            final canDel = !cp.isReadOnly && (cp.hasSuperAdminAuthority || cp.hasPermission('production.logs', 'delete') || cp.hasPermission('production', 'delete') || cp.hasPermission('inventory', 'delete') || cp.hasPermission('inventory', 'manage'));
+                            return [
+                              const PopupMenuItem(
+                                value: 'view',
+                                child: ListTile(
+                                  leading: Icon(Icons.visibility_outlined),
+                                  title: Text("View Details"),
                                 ),
                               ),
-                            ),
-                          ],
+                              if (canEdit)
+                                const PopupMenuItem(
+                                  value: 'edit',
+                                  child: ListTile(
+                                    leading: Icon(Icons.edit),
+                                    title: Text("Edit"),
+                                  ),
+                                ),
+                              if (canDel)
+                                const PopupMenuItem(
+                                  value: 'delete',
+                                  child: ListTile(
+                                    leading: Icon(Icons.delete, color: Colors.red),
+                                    title: Text(
+                                      "Delete",
+                                      style: TextStyle(color: Colors.red),
+                                    ),
+                                  ),
+                                ),
+                            ];
+                          },
                         ),
                       ),
                       SizedBox(
