@@ -47,13 +47,31 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
   }
 
   Future<void> _loadEntities() async {
+    final api = Provider.of<ApiService>(context, listen: false);
+    final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+
+    // Avoid redundant /auth/me roundtrip immediately after LoginScreen already fetched it
+    if (widget.isFirstLogin &&
+        (companyProvider.availableOrganisations.isNotEmpty ||
+            companyProvider.availableCompanies.isNotEmpty)) {
+      final orgs = companyProvider.availableOrganisations;
+      if (orgs.isNotEmpty && _selectedOrgId == null && !companyProvider.isSuperAdmin) {
+        if (companyProvider.currentOrgId != null) {
+          _selectedOrgId = companyProvider.currentOrgId;
+        } else {
+          final firstOrg = orgs.first;
+          final rId = firstOrg['id'] ?? firstOrg['organization_id'] ?? firstOrg['organisation_id'];
+          _selectedOrgId = rId is int ? rId : int.tryParse(rId?.toString() ?? '');
+        }
+      }
+      if (mounted) setState(() => _isLoading = false);
+      return;
+    }
+
     setState(() {
       _isLoading = true;
       _errorMessage = null;
     });
-
-    final api = Provider.of<ApiService>(context, listen: false);
-    final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
 
     try {
       final profile = await api.fetchUserProfile();

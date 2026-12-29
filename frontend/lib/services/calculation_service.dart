@@ -1215,4 +1215,99 @@ class CalculationService {
       'remaining_total': fromP(remOpenAfter + remInvAfter),
     };
   }
+
+  /// Calculates Total Working Duration, Permission Hours, and Net Working Hours
+  /// safely for an attendance record without double-deducting permissions.
+  static Map<String, double> calculateAttendanceWorkingHours({
+    String? status,
+    dynamic hoursWorked,
+    dynamic permissionHours,
+    List<dynamic>? permissionEntries,
+    double? defaultDailyHours,
+    dynamic permissionStatus,
+    dynamic checkIn,
+    dynamic checkOut,
+  }) {
+    double parseNum(dynamic val) {
+      if (val == null) return 0.0;
+      if (val is num) return val.isFinite ? val.toDouble() : 0.0;
+      final parsed = double.tryParse(val.toString().trim());
+      if (parsed == null || !parsed.isFinite) return 0.0;
+      return parsed;
+    }
+
+    final normStatus = (status ?? '').trim().toLowerCase();
+    if (normStatus == 'absent' || normStatus == 'holiday / not worked' || normStatus == 'holiday') {
+      return const {
+        'total_hours': 0.0,
+        'permission_hours': 0.0,
+        'net_hours': 0.0,
+      };
+    }
+
+    final bool hasCheckIn = checkIn != null && checkIn.toString().trim().isNotEmpty;
+    final bool hasCheckOut = checkOut != null && checkOut.toString().trim().isNotEmpty;
+    final bool incompletePunch = hasCheckIn != hasCheckOut;
+
+    double totalHours = parseNum(hoursWorked);
+    if (totalHours < 0) totalHours = 0.0;
+
+    if (totalHours <= 0 && !incompletePunch && defaultDailyHours != null && defaultDailyHours > 0) {
+      if (normStatus == 'half day') {
+        totalHours = double.parse((defaultDailyHours * 0.5).toStringAsFixed(2));
+      } else if (normStatus == 'present' || normStatus.isEmpty) {
+        totalHours = double.parse(defaultDailyHours.toStringAsFixed(2));
+      }
+    }
+
+    double permTotal = 0.0;
+    if (permissionEntries != null && permissionEntries.isNotEmpty) {
+      final seenIds = <dynamic>{};
+      for (final entry in permissionEntries) {
+        if (entry is! Map) continue;
+        final eid = entry['id'];
+        if (eid != null && !seenIds.add(eid)) continue;
+        final st = (entry['permission_status'] ?? entry['status'] ?? '').toString().trim().toLowerCase();
+        if (st == 'rejected') continue;
+        final pVal = parseNum(entry['permission_hours'] ?? entry['hours'] ?? entry['duration_hours']);
+        if (pVal > 0) permTotal += pVal;
+      }
+    } else {
+      final pSt = (permissionStatus ?? '').toString().trim().toLowerCase();
+      if (pSt != 'rejected') {
+        permTotal = parseNum(permissionHours);
+        if (permTotal < 0) permTotal = 0.0;
+      }
+    }
+
+    final effectivePerm = permTotal > totalHours ? totalHours : permTotal;
+    final double netHours = double.parse((totalHours - effectivePerm).clamp(0.0, totalHours).toStringAsFixed(4));
+    return {
+      'total_hours': double.parse(totalHours.toStringAsFixed(4)),
+      'permission_hours': double.parse(effectivePerm.toStringAsFixed(4)),
+      'net_hours': netHours,
+    };
+  }
+
+  /// Formats decimal hours into human-readable hours & minutes (e.g., 8.0 -> "8h 00m").
+  static String formatWorkingHoursMinutes(double hours) {
+    if (!hours.isFinite || hours <= 0) return '0h 00m';
+    final int totalMinutes = (hours * 60).round();
+    if (totalMinutes <= 0) return '0h 00m';
+    final int h = totalMinutes ~/ 60;
+    final int m = totalMinutes % 60;
+    return '${h}h ${m.toString().padLeft(2, '0')}m';
+  }
+
+  /// Formats compact hours/minutes for narrow table badges (e.g., 1.0 -> "1h", 0.5 -> "30m", 1.5 -> "1h 30m").
+  static String formatCompactHoursMinutes(double hours) {
+    if (!hours.isFinite || hours <= 0) return '0m';
+    final int totalMinutes = (hours * 60).round();
+    if (totalMinutes <= 0) return '0m';
+    final int h = totalMinutes ~/ 60;
+    final int m = totalMinutes % 60;
+    if (h == 0) return '${m}m';
+    if (m == 0) return '${h}h';
+    return '${h}h ${m.toString().padLeft(2, '0')}m';
+  }
 }

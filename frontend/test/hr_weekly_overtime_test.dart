@@ -103,7 +103,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Weekly (1)'), findsOneWidget);
 
-    // 2. AttendanceViewerTab displays ✓ cell and opens Permission controls without Overtime
+    // 2. AttendanceViewerTab displays Net Working Hours (8h - 1h perm = 7h 00m) and opens Permission controls without Overtime
     await tester.pumpWidget(
       MultiProvider(
         providers: [
@@ -115,8 +115,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('✓'), findsOneWidget);
-    await tester.tap(find.text('✓'));
+    expect(find.text('✓'), findsNothing);
+    expect(find.text('7h 00m'), findsOneWidget);
+    await tester.tap(find.text('7h 00m'));
     await tester.pumpAndSettle();
 
     expect(find.text('Permission Hours'), findsOneWidget);

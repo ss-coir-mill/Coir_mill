@@ -711,6 +711,21 @@ class _AttendanceTabState extends State<AttendanceTab> {
                     spacing: 14,
                     runSpacing: 4,
                     children: [
+                      Builder(builder: (_) {
+                        final hrsInfo = CalculationService.calculateAttendanceWorkingHours(
+                          status: st,
+                          hoursWorked: actualHrs,
+                          permissionHours: permHrs,
+                          defaultDailyHours: defDailyHrs,
+                        );
+                        final netStr = CalculationService.formatWorkingHoursMinutes(hrsInfo['net_hours'] ?? 0.0);
+                        final totStr = CalculationService.formatWorkingHoursMinutes(hrsInfo['total_hours'] ?? 0.0);
+                        final pStr = CalculationService.formatWorkingHoursMinutes(hrsInfo['permission_hours'] ?? 0.0);
+                        return Text(
+                          'Net Hrs: $netStr ($totStr${(hrsInfo['permission_hours'] ?? 0.0) > 0 ? ' - $pStr perm' : ''})',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: isDark ? Colors.tealAccent.shade200 : Colors.teal.shade800),
+                        );
+                      }),
                       Text('Calc Daily: ${FormatService.currencySymbol}${calc['calculated_daily_salary']!.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
                       if (calc['holiday_additional_pay']! > 0)
                         Text('Holiday Bonus: +${FormatService.currencySymbol}${calc['holiday_additional_pay']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: Colors.amber.shade900)),
@@ -3800,16 +3815,38 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                         borderRadius: BorderRadius.circular(8),
                         border: Border.all(color: Colors.teal.shade200),
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('Calculated Daily Salary: ${FormatService.currencySymbol}${calc['calculated_daily_salary']!.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
-                          if (calc['holiday_additional_pay']! > 0)
-                            Text('Holiday Bonus: +${FormatService.currencySymbol}${calc['holiday_additional_pay']!.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
-                          Text('Permission Deduction: -${FormatService.currencySymbol}${calc['permission_deduction']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: Colors.red.shade700)),
-                          const Divider(height: 10),
-                          Text('Final Payable Salary: ${FormatService.currencySymbol}${calc['final_payable_salary']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.teal.shade900)),
-                        ],
+                      child: Builder(
+                        builder: (_) {
+                          final hrsInfo = CalculationService.calculateAttendanceWorkingHours(
+                            status: status,
+                            hoursWorked: hrsVal,
+                            permissionHours: pHrsVal,
+                            defaultDailyHours: empDailyHours,
+                          );
+                          final totalFmt = CalculationService.formatWorkingHoursMinutes(hrsInfo['total_hours']!);
+                          final permFmt = CalculationService.formatWorkingHoursMinutes(hrsInfo['permission_hours']!);
+                          final netFmt = CalculationService.formatWorkingHoursMinutes(hrsInfo['net_hours']!);
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Total Working Duration: $totalFmt${hrsInfo['permission_hours']! > 0 ? ' • Permission: -$permFmt' : ''}',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                              Text(
+                                'Net Working Hours: $netFmt',
+                                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: Colors.teal.shade900),
+                              ),
+                              const SizedBox(height: 4),
+                              Text('Calculated Daily Salary: ${FormatService.currencySymbol}${calc['calculated_daily_salary']!.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
+                              if (calc['holiday_additional_pay']! > 0)
+                                Text('Holiday Bonus: +${FormatService.currencySymbol}${calc['holiday_additional_pay']!.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
+                              Text('Permission Deduction: -${FormatService.currencySymbol}${calc['permission_deduction']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: Colors.red.shade700)),
+                              const Divider(height: 10),
+                              Text('Final Payable Salary: ${FormatService.currencySymbol}${calc['final_payable_salary']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.teal.shade900)),
+                            ],
+                          );
+                        },
                       ),
                     ),
                     const SizedBox(height: 10),
@@ -3920,7 +3957,10 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
 
   Widget _buildCell(DateTime date, Map<String, dynamic> emp, {double rowHeight = 34.0}) {
     final int empId = emp['id'];
-    final String wageType = emp['wage_type']?? '';
+    final rawDh = emp['daily_working_hours'];
+    final double empDailyHours = (rawDh != null && ((rawDh as num?)?.toDouble() ?? -1) > 0)
+        ? (rawDh as num).toDouble()
+        : 8.0;
     final dateStr = _dateKey(date);
     final record = _attendanceMap[empId]?[dateStr];
     final dayHolidays = _holidaysOn(date);
@@ -3930,27 +3970,51 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
         date.day == _currentDate.day;
     final holidayNames = _holidayNamesFor(dayHolidays);
     String text = '';
+    String? permSubText;
+    String? breakdownTooltip;
     Color color = isSelectedDay
         ? Theme.of(context).primaryColor.withValues(alpha: 0.06)
         : Colors.green.shade50;
     bool isClosed = false;
-    if (record!= null) {
+    bool isHalfDayCell = false;
+    if (record != null) {
       isClosed = (record['is_closed'] == 1 ||
           record['is_closed'] == true ||
           ((record['payroll_id'] as num?)?.toInt() ?? 0) > 0);
-      final status = record['status'];
-      if (status == 'Present') {
-        if (wageType == 'Hourly') {
-          double hrs = (record['hours_worked'] as num?)?.toDouble()?? 0;
-          text = hrs == hrs.toInt()? '${hrs.toInt()}h' : '${hrs.toStringAsFixed(1)}h';
-          color = isClosed ? Colors.grey.shade200 : Colors.green.shade300;
-        } else {
-          text = '✓';
-          color = isClosed ? Colors.grey.shade200 : Colors.green.shade300;
+      final status = record['status']?.toString() ?? '';
+      if (status == 'Present' || status == 'Half Day') {
+        final hrsMap = CalculationService.calculateAttendanceWorkingHours(
+          status: status,
+          hoursWorked: record['hours_worked'],
+          permissionHours: record['permission_hours'],
+          permissionEntries: record['permission_entries'] is List
+              ? record['permission_entries'] as List<dynamic>
+              : null,
+          defaultDailyHours: empDailyHours,
+          permissionStatus: record['permission_status'],
+          checkIn: record['check_in'] ?? record['check_in_time'],
+          checkOut: record['check_out'] ?? record['check_out_time'],
+        );
+        final double totalHrs = hrsMap['total_hours'] ?? 0.0;
+        final double permHrs = hrsMap['permission_hours'] ?? 0.0;
+        final double netHrs = hrsMap['net_hours'] ?? 0.0;
+        text = CalculationService.formatWorkingHoursMinutes(netHrs);
+        if (permHrs > 0) {
+          permSubText = '-${CalculationService.formatCompactHoursMinutes(permHrs)} p';
         }
+        breakdownTooltip = '$status • Total: ${CalculationService.formatWorkingHoursMinutes(totalHrs)}'
+            '${permHrs > 0 ? ' − Perm: ${CalculationService.formatWorkingHoursMinutes(permHrs)}' : ''}'
+            ' = Net: $text';
+        isHalfDayCell = status == 'Half Day';
+        color = isClosed
+            ? Colors.grey.shade200
+            : (isHalfDayCell ? Colors.orange.shade100 : Colors.green.shade200);
       } else if (status == 'Absent') {
         text = '✗';
         color = isClosed ? Colors.grey.shade200 : Colors.red.shade200;
+      } else if (status.toLowerCase().contains('holiday')) {
+        text = 'H';
+        color = isClosed ? Colors.grey.shade200 : Colors.amber.shade100;
       }
     } else if (isHoliday) {
       text = 'H';
@@ -3961,7 +4025,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
         ? Colors.grey.shade300
         : (isSelectedDay
             ? Theme.of(context).primaryColor.withValues(alpha: 0.75)
-            : (isHoliday ? (record != null ? Colors.amber.shade700 : Colors.amber.shade400) : Colors.green.shade300));
+            : (isHoliday ? (record != null ? Colors.amber.shade700 : Colors.amber.shade400) : (isHalfDayCell ? Colors.orange.shade300 : Colors.green.shade300)));
     final borderWidth = isSelectedDay
         ? 1.4
         : ((isHoliday && record != null && !isClosed) ? 1.4 : 0.7);
@@ -3969,32 +4033,72 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
         ? Colors.grey.shade500
         : (text == 'H'
             ? Colors.amber.shade900
-            : (text == '✗' ? Colors.red.shade800 : (text.startsWith('✓') || text.contains('h') ? Colors.green.shade900 : Colors.black87)));
+            : (text == '✗'
+                ? Colors.red.shade800
+                : (isHalfDayCell
+                    ? Colors.orange.shade900
+                    : (text.contains('h') ? Colors.green.shade900 : Colors.black87))));
 
     final cell = InkWell(
       onTap: () => _showEditAttendanceDialog(date, emp),
       child: Container(
-        width: 38,
+        width: 56,
         height: rowHeight,
+        padding: const EdgeInsets.symmetric(horizontal: 2),
         alignment: Alignment.center,
         decoration: BoxDecoration(color: color, border: Border.all(color: borderColor, width: borderWidth)),
-        child: Text(
-          text,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: text.length > 2 ? 10 : 12.5,
-            fontWeight: FontWeight.bold,
-            color: textColor,
-          ),
-        ),
+        child: permSubText == null
+            ? Text(
+                text,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: text.length > 2 ? 10 : 12.5,
+                  fontWeight: FontWeight.bold,
+                  color: textColor,
+                ),
+              )
+            : Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    text,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.bold,
+                      color: textColor,
+                      height: 1.05,
+                    ),
+                  ),
+                  Text(
+                    permSubText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 8.0,
+                      fontWeight: FontWeight.w600,
+                      color: isClosed ? Colors.grey.shade500 : Colors.deepOrange.shade800,
+                      height: 1.05,
+                    ),
+                  ),
+                ],
+              ),
       ),
     );
 
-    if (!isHoliday) return cell;
+    if (!isHoliday && breakdownTooltip == null) return cell;
+    final String tipMsg = [
+      if (breakdownTooltip != null) breakdownTooltip,
+      if (isHoliday)
+        (record == null
+            ? 'Holiday: $holidayNames • Holiday / Not Worked (Tap to enter attendance if worked)'
+            : 'Holiday: $holidayNames • Attendance: ${record['status']} (Worked)'),
+    ].join('\n');
     return Tooltip(
-      message: record == null
-          ? 'Holiday: $holidayNames • Holiday / Not Worked (Tap to enter attendance if worked)'
-          : 'Holiday: $holidayNames • Attendance: ${record['status']} (Worked)',
+      message: tipMsg,
       child: cell,
     );
   }
@@ -4849,7 +4953,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                         onTap: () => _jumpToDate(d),
                         child: Container(
                           key: Key('att_date_header_${d.day}'),
-                          width: 38,
+                          width: 56,
                           height: headerRowH,
                           alignment: Alignment.center,
                           decoration: BoxDecoration(
@@ -5312,6 +5416,19 @@ class _JobWorkTabState extends State<JobWorkTab> {
     }
 
     final List<Map<String, dynamic>> jobTypes = deduplicateJobTypes(rawJobTypes);
+    if (!jobTypes.any((jt) => (jt['name']?.toString().trim().toLowerCase() ?? '') == 'overtime')) {
+      try {
+        await api.addJobType({'name': 'Overtime', 'remarks': ''});
+        final refreshed = await api.getJobTypes();
+        jobTypes
+          ..clear()
+          ..addAll(deduplicateJobTypes(refreshed));
+      } catch (_) {}
+      if (!jobTypes.any((jt) => (jt['name']?.toString().trim().toLowerCase() ?? '') == 'overtime')) {
+        jobTypes.insert(0, {'name': 'Overtime', 'remarks': ''});
+      }
+    }
+    if (!mounted) return;
 
     if (employees.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -7576,9 +7693,13 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
   void initState() {
     super.initState();
     _jobTypes = widget.jobTypes.map((e) => Map<String, dynamic>.from(e)).toList();
-    _selectedJobType = _jobTypes.isNotEmpty
-        ? (_jobTypes.first['name']?.toString() ?? '')
-        : '';
+    final overtimeMatch = _jobTypes.cast<Map<String, dynamic>?>().firstWhere(
+          (jt) => (jt?['name']?.toString().trim().toLowerCase() ?? '') == 'overtime',
+          orElse: () => null,
+        );
+    _selectedJobType = overtimeMatch != null
+        ? (overtimeMatch['name']?.toString() ?? '')
+        : (_jobTypes.isNotEmpty ? (_jobTypes.first['name']?.toString() ?? '') : '');
     _selectedDate = DateTime.now();
     _dateCtrl = TextEditingController(
       text: FormatService.formatDate(_selectedDate),

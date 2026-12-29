@@ -61,6 +61,7 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _login() async {
+    if (_isLoading) return;
     setState(() => _loginError = null);
     if (!await _coordinator.validateAndFocus()) {
       if (mounted) setState(() {});
@@ -68,104 +69,118 @@ class _LoginScreenState extends State<LoginScreen> {
     }
     if (!mounted) return;
     setState(() => _isLoading = true);
-    final apiService = Provider.of<ApiService>(context, listen: false);
-    final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
-    companyProvider.clear();
-    final error = await apiService.login(
-      _usernameController.text.trim(),
-      _passwordController.text,
-      rememberMe: _rememberMe,
-    );
-    if (!mounted) return;
-    setState(() => _isLoading = false);
+    bool didNavigate = false;
+    try {
+      final apiService = Provider.of<ApiService>(context, listen: false);
+      final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+      companyProvider.clear();
+      final error = await apiService.login(
+        _usernameController.text.trim(),
+        _passwordController.text,
+        rememberMe: _rememberMe,
+      );
+      if (!mounted) return;
 
-    if (error == null) {
-      final enteredUsername = _usernameController.text.trim();
-      final unameLower = enteredUsername.toLowerCase();
-      final isSuperUser = (unameLower == 'admin');
-      final prefs = await SharedPreferences.getInstance();
-      if (isSuperUser) {
-        companyProvider.currentUsername = enteredUsername;
-        companyProvider.isGlobalAdmin = true;
-        companyProvider.userGlobalRole = 'SuperAdmin';
-        await prefs.setBool('is_global_admin', true);
-        await prefs.setString('user_global_role', 'SuperAdmin');
-      } else {
-        companyProvider.currentUsername = enteredUsername;
-        companyProvider.isGlobalAdmin = false;
-        companyProvider.userGlobalRole = null;
-        await prefs.remove('is_global_admin');
-        await prefs.remove('user_global_role');
-      }
+      if (error == null) {
+        final enteredUsername = _usernameController.text.trim();
+        final unameLower = enteredUsername.toLowerCase();
+        final isSuperUser = (unameLower == 'admin');
+        final prefs = await SharedPreferences.getInstance();
+        if (isSuperUser) {
+          companyProvider.currentUsername = enteredUsername;
+          companyProvider.isGlobalAdmin = true;
+          companyProvider.userGlobalRole = 'SuperAdmin';
+          await Future.wait([
+            prefs.setBool('is_global_admin', true),
+            prefs.setString('user_global_role', 'SuperAdmin'),
+          ]);
+        } else {
+          companyProvider.currentUsername = enteredUsername;
+          companyProvider.isGlobalAdmin = false;
+          companyProvider.userGlobalRole = null;
+          await Future.wait([
+            prefs.remove('is_global_admin'),
+            prefs.remove('user_global_role'),
+          ]);
+        }
 
-      try {
-        final profile = await apiService.fetchUserProfile();
-        if (!mounted) return;
-        if (profile != null) {
-          final orgs = (profile['organisations'] as List<dynamic>?) ?? [];
-          final companies = (profile['companies'] as List<dynamic>?) ?? [];
-          companyProvider.setAvailableEntities(
-            orgs: orgs,
-            companies: companies,
-            userRole: profile['role']?.toString() ?? (isSuperUser ? 'SuperAdmin' : null),
-            isGlobalAdmin: profile['is_global_admin'] == true || isSuperUser,
-            username: enteredUsername,
-            profilePic: profile['profile_pic']?.toString(),
-            permissions: profile['permissions'] as List<dynamic>?,
-            userId: profile['id'] is int ? profile['id'] as int : int.tryParse(profile['id']?.toString() ?? ''),
-          );
+        try {
+          final profile = await apiService.fetchUserProfile();
+          if (!mounted) return;
+          if (profile != null) {
+            final orgs = (profile['organisations'] as List<dynamic>?) ?? [];
+            final companies = (profile['companies'] as List<dynamic>?) ?? [];
+            companyProvider.setAvailableEntities(
+              orgs: orgs,
+              companies: companies,
+              userRole: profile['role']?.toString() ?? (isSuperUser ? 'SuperAdmin' : null),
+              isGlobalAdmin: profile['is_global_admin'] == true || isSuperUser,
+              username: enteredUsername,
+              profilePic: profile['profile_pic']?.toString(),
+              permissions: profile['permissions'] as List<dynamic>?,
+              userId: profile['id'] is int ? profile['id'] as int : int.tryParse(profile['id']?.toString() ?? ''),
+            );
 
-          companyProvider.globalFormatSettings = profile['global_format_settings'] is Map
-              ? Map<String, dynamic>.from(profile['global_format_settings'] as Map)
-              : null;
+            companyProvider.globalFormatSettings = profile['global_format_settings'] is Map
+                ? Map<String, dynamic>.from(profile['global_format_settings'] as Map)
+                : null;
 
-          if (companyProvider.isSystemLevelScope && companyProvider.hasSuperAdminAuthority) {
-            // For System-Level SuperAdmin, ensure context starts in clean Global state
-            await companyProvider.clearActiveContext(apiService);
-          } else {
-            // Organization-Level and Company-Level users always land on Select Company first
+            if (companyProvider.isSystemLevelScope && companyProvider.hasSuperAdminAuthority) {
+              await companyProvider.clearActiveContext(apiService);
+            } else {
+              await companyProvider.clearActiveCompany(apiService);
+            }
+            await companyProvider.syncActiveFormatSettings(apiService, forceRefresh: false);
+          } else if (!isSuperUser) {
             await companyProvider.clearActiveCompany(apiService);
           }
-          await companyProvider.syncActiveFormatSettings(apiService);
-        } else if (!isSuperUser) {
-          await companyProvider.clearActiveCompany(apiService);
+        } catch (e) {
+          debugPrint("[LoginScreen] Error resolving company profile: $e");
+          if (!isSuperUser) {
+            await companyProvider.clearActiveCompany(apiService);
+          }
         }
-      } catch (e) {
-        debugPrint("[LoginScreen] Error resolving company profile: $e");
-        if (!isSuperUser) {
-          await companyProvider.clearActiveCompany(apiService);
-        }
-      }
 
-      if (mounted) {
-        SyncService.triggerAutoSync(debounceSeconds: 1);
-        if (companyProvider.isSystemLevelScope && companyProvider.hasSuperAdminAuthority) {
-          Navigator.pushAndRemoveUntil(
-            context,
-            MaterialPageRoute(
-              builder: (context) => const SuperAdminLandingScreen(),
-            ),
-            (route) => false,
-          );
-        } else {
-          Navigator.pushAndRemoveUntil(
-            context,
-            MaterialPageRoute(
-              builder: (context) => const CompanySelectScreen(isFirstLogin: true),
-            ),
-            (route) => false,
-          );
+        if (mounted) {
+          didNavigate = true;
+          SyncService.triggerAutoSync(debounceSeconds: 1);
+          if (companyProvider.isSystemLevelScope && companyProvider.hasSuperAdminAuthority) {
+            Navigator.pushAndRemoveUntil(
+              context,
+              MaterialPageRoute(
+                builder: (context) => const SuperAdminLandingScreen(),
+              ),
+              (route) => false,
+            );
+          } else {
+            Navigator.pushAndRemoveUntil(
+              context,
+              MaterialPageRoute(
+                builder: (context) => const CompanySelectScreen(isFirstLogin: true),
+              ),
+              (route) => false,
+            );
+          }
         }
+      } else if (mounted) {
+        setState(() => _loginError = error);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(error),
+            backgroundColor: Colors.red.shade700,
+            duration: const Duration(seconds: 4),
+            action: SnackBarAction(
+              label: 'Retry',
+              textColor: Colors.white,
+              onPressed: () => _login(),
+            ),
+          ),
+        );
       }
-    } else if (mounted) {
-      setState(() => _loginError = error);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(error),
-          backgroundColor: Colors.red.shade700,
-          duration: const Duration(seconds: 4),
-        ),
-      );
+    } finally {
+      if (mounted && !didNavigate) {
+        setState(() => _isLoading = false);
+      }
     }
   }
 
@@ -534,6 +549,15 @@ class _LoginScreenState extends State<LoginScreen> {
                                     style: TextStyle(fontSize: 12.5, color: Colors.red.shade900),
                                   ),
                                 ),
+                                TextButton(
+                                  key: const Key('login_retry_btn'),
+                                  style: TextButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    foregroundColor: Colors.red.shade900,
+                                  ),
+                                  onPressed: _isLoading ? null : _login,
+                                  child: const Text('Retry', style: TextStyle(fontWeight: FontWeight.bold)),
+                                ),
                               ],
                             ),
                           ),
@@ -620,10 +644,17 @@ class _LoginScreenState extends State<LoginScreen> {
                             ),
                             onPressed: _isLoading ? null : _login,
                             child: _isLoading
-                                ? const SizedBox(
-                                    width: 22,
-                                    height: 22,
-                                    child: CircularProgressIndicator(strokeWidth: 2.2, color: Colors.white),
+                                ? const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      SizedBox(
+                                        width: 18,
+                                        height: 18,
+                                        child: CircularProgressIndicator(strokeWidth: 2.2, color: Colors.white),
+                                      ),
+                                      SizedBox(width: 10),
+                                      Text('Signing in...', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                                    ],
                                   )
                                 : const Text('Sign In', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
                           ),

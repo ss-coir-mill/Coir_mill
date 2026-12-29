@@ -483,6 +483,8 @@ def get_current_user_profile(
 
             code=comp.code,
 
+            logo_filename=comp.logo_filename,
+
             db_name=comp.db_name,
 
             status=comp.status,
@@ -536,6 +538,8 @@ def get_current_user_profile(
                     name=c.name,
 
                     code=c.code,
+
+                    logo_filename=c.logo_filename,
 
                     db_name=c.db_name,
 
@@ -593,6 +597,8 @@ def get_current_user_profile(
 
                                 code=oc.code,
 
+                                logo_filename=oc.logo_filename,
+
                                 db_name=oc.db_name,
 
                                 status=oc.status,
@@ -649,6 +655,8 @@ def get_current_user_profile(
 
                 code=c.code,
 
+                logo_filename=c.logo_filename,
+
                 db_name=c.db_name,
 
                 status=c.status,
@@ -704,6 +712,8 @@ def get_current_user_profile(
                     name=c.name,
 
                     code=c.code,
+
+                    logo_filename=c.logo_filename,
 
                     db_name=c.db_name,
 

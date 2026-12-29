@@ -6,6 +6,7 @@ import 'package:printing/printing.dart';
 import 'package:provider/provider.dart';
 
 import '../services/api_service.dart';
+import '../services/calculation_service.dart';
 import '../services/format_service.dart';
 import '../services/sync_service.dart';
 import '../utils/employee_type_helper.dart';
@@ -261,19 +262,26 @@ class _EmployeeReportTabState extends State<EmployeeReportTab> {
               pw.TableHelper.fromTextArray(
                 headerStyle: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold),
                 cellStyle: const pw.TextStyle(fontSize: 8.5),
-                headers: const ['Date', 'Status', 'Worked Hrs', 'Perm Hrs', 'Perm Reason', 'Day Salary', 'Deduction', 'Final Payable', 'Holiday Pay'],
+                headers: const ['Date', 'Status', 'Worked Hrs', 'Perm Hrs', 'Net Hrs', 'Perm Reason', 'Day Salary', 'Deduction', 'Final Payable', 'Holiday Pay'],
                 data: attendances
                     .map((a) {
                       final payable = a['final_payable_salary'] ?? a['calculated_daily_salary'];
                       final beforePerm = a['daily_salary_before_permission'] ?? a['calculated_daily_salary'];
                       final appDed = a['applicable_deduction'] ?? a['permission_deduction'];
                       final permSt = (a['permission_status'] ?? '').toString().trim();
+                      final hrsMap = CalculationService.calculateAttendanceWorkingHours(
+                        status: a['status']?.toString(),
+                        hoursWorked: a['hours_worked'],
+                        permissionHours: a['permission_hours'],
+                        permissionStatus: a['permission_status'],
+                      );
                       final phVal = _numVal(a['permission_hours']);
                       return [
                         '${a['date'] ?? ''}',
                         '${a['status'] ?? ''}',
-                        _numVal(a['hours_worked']).toStringAsFixed(1),
-                        phVal > 0 ? '${phVal.toStringAsFixed(1)}${permSt.isNotEmpty ? ' ($permSt)' : ''}' : '0.0',
+                        CalculationService.formatWorkingHoursMinutes(hrsMap['total_hours'] ?? 0.0),
+                        phVal > 0 ? '${phVal.toStringAsFixed(1)}h${permSt.isNotEmpty ? ' ($permSt)' : ''}' : '0.0',
+                        CalculationService.formatWorkingHoursMinutes(hrsMap['net_hours'] ?? 0.0),
                         '${a['permission_reason'] ?? '-'}',
                         _pdfRs(beforePerm),
                         _pdfRs(appDed),
@@ -672,11 +680,23 @@ class _EmployeeReportTabState extends State<EmployeeReportTab> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Text(
-                                    'Worked: ${_numVal(a['hours_worked']).toStringAsFixed(1)}h'
-                                    '${ph > 0 ? ' • Perm: ${ph.toStringAsFixed(1)}h${permStatus.isNotEmpty ? ' [$permStatus]' : ''}${permType.isNotEmpty ? ' ($permType)' : ''}' : ''}'
-                                    '${hol > 0 ? ' • Hol Pay: ${_rs(hol)}' : ''}'
-                                    '${a['is_closed'] == true ? ' • Locked' : ''}',
+                                  Builder(
+                                    builder: (_) {
+                                      final hrsMap = CalculationService.calculateAttendanceWorkingHours(
+                                        status: st,
+                                        hoursWorked: a['hours_worked'],
+                                        permissionHours: a['permission_hours'],
+                                        permissionStatus: permStatus,
+                                      );
+                                      final totalFmt = CalculationService.formatWorkingHoursMinutes(hrsMap['total_hours'] ?? 0.0);
+                                      final netFmt = CalculationService.formatWorkingHoursMinutes(hrsMap['net_hours'] ?? 0.0);
+                                      return Text(
+                                        'Net: $netFmt (Total: $totalFmt)'
+                                        '${ph > 0 ? ' • Perm: ${ph.toStringAsFixed(1)}h${permStatus.isNotEmpty ? ' [$permStatus]' : ''}${permType.isNotEmpty ? ' ($permType)' : ''}' : ''}'
+                                        '${hol > 0 ? ' • Hol Pay: ${_rs(hol)}' : ''}'
+                                        '${a['is_closed'] == true ? ' • Locked' : ''}',
+                                      );
+                                    },
                                   ),
                                   if (ph > 0 || hasAdjustment)
                                     Text(

@@ -18,7 +18,7 @@ class _MockAuthApiService extends ApiService {
   Future<void> initBaseUrl() async {}
 
   @override
-  Future<String?> login(String username, String password) async {
+  Future<String?> login(String username, String password, {bool rememberMe = true}) async {
     await setToken('mock_jwt_for_$username');
     return null;
   }

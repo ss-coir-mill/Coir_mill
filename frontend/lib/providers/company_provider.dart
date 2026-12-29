@@ -672,7 +672,12 @@ class CompanyProvider extends ChangeNotifier {
   }
 
   /// Refreshes global and organization format + round-off settings from server.
-  Future<void> syncActiveFormatSettings(ApiService api) async {
+  Future<void> syncActiveFormatSettings(ApiService api, {bool forceRefresh = true}) async {
+    if (!forceRefresh && globalFormatSettings != null && globalFormatSettings!['global_enforced'] == true) {
+      await FormatService.instance.applyGlobalSettings(globalFormatSettings!, orgId: currentOrgId);
+      notifyListeners();
+      return;
+    }
     if (!await api.hasToken()) return;
     try {
       final g = await api.getGlobalFormatSettings();
@@ -925,6 +930,8 @@ class CompanyProvider extends ChangeNotifier {
         "Trakly";
     currentCompanyCode = comp['code']?.toString();
     currentRole = comp['role']?.toString() ?? 'User';
+    final rawCompLogo = comp['logo_filename']?.toString().trim();
+    logoFilename = (rawCompLogo != null && rawCompLogo.isNotEmpty) ? rawCompLogo : null;
     final rawCompOrgId = comp['organization_id'] ?? comp['organisation_id'];
     if (rawCompOrgId != null) {
       currentOrgId = rawCompOrgId is int
@@ -1091,15 +1098,17 @@ class CompanyProvider extends ChangeNotifier {
   }
 
   Future<void> fetchCompanyInfo(ApiService api) async {
-    if (currentCompanyId == null) return;
+    final int? targetCompId = currentCompanyId;
+    if (targetCompId == null) return;
     try {
       final profile = await api.getCompanyProfile();
-      if (profile != null) {
+      if (profile != null && currentCompanyId == targetCompId) {
         final profileName = profile['company_name'] ?? profile['name'];
         if (profileName != null && profileName.toString().trim().isNotEmpty) {
           companyName = profileName.toString();
         }
-        logoFilename = profile['logo_filename'];
+        final rawLogo = profile['logo_filename']?.toString().trim();
+        logoFilename = (rawLogo != null && rawLogo.isNotEmpty) ? rawLogo : null;
         notifyListeners();
       }
     } catch (e) {
@@ -1150,6 +1159,12 @@ class CompanyProvider extends ChangeNotifier {
         if (currentMatch != null) {
           companyName = currentMatch['name']?.toString() ?? currentMatch['company_name']?.toString() ?? companyName;
           currentRole = currentMatch['role']?.toString() ?? currentRole;
+          final rawMatchLogo = currentMatch['logo_filename']?.toString().trim();
+          if (rawMatchLogo != null && rawMatchLogo.isNotEmpty) {
+            logoFilename = rawMatchLogo;
+          } else if (currentMatch.containsKey('logo_filename')) {
+            logoFilename = null;
+          }
           final permsList = currentMatch['permissions'];
           _permissions.clear();
           if (permsList is List) {

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
+import '../services/calculation_service.dart';
 import '../providers/company_provider.dart';
 import '../widgets/custom_scaffold.dart';
 import '../widgets/request_edit_delete_dialog.dart';
@@ -104,7 +105,7 @@ class _AttendanceViewScreenState extends State<AttendanceViewScreen> {
                         DataColumn(label: Text('Date', style: TextStyle(fontWeight: FontWeight.bold))),
                         DataColumn(label: Text('Employee', style: TextStyle(fontWeight: FontWeight.bold))),
                         DataColumn(label: Text('Status', style: TextStyle(fontWeight: FontWeight.bold))),
-                        DataColumn(label: Text('Hours', style: TextStyle(fontWeight: FontWeight.bold))),
+                        DataColumn(label: Text('Net Hours', style: TextStyle(fontWeight: FontWeight.bold))),
                         DataColumn(label: Text('Notes', style: TextStyle(fontWeight: FontWeight.bold))),
                         DataColumn(label: Text('Actions', style: TextStyle(fontWeight: FontWeight.bold))),
                       ],
@@ -114,7 +115,26 @@ class _AttendanceViewScreenState extends State<AttendanceViewScreen> {
                             DataCell(Text(record['date'] ?? '')),
                             DataCell(Text(record['employee_name'] ?? '')),
                             DataCell(Text(record['status'] ?? '')),
-                            DataCell(Text(record['hours_worked']?.toString() ?? '')),
+                            DataCell(Builder(
+                              builder: (_) {
+                                final hrsMap = CalculationService.calculateAttendanceWorkingHours(
+                                  status: record['status']?.toString(),
+                                  hoursWorked: record['hours_worked'],
+                                  permissionHours: record['permission_hours'],
+                                  permissionStatus: record['permission_status'],
+                                  checkIn: record['check_in'] ?? record['check_in_time'],
+                                  checkOut: record['check_out'] ?? record['check_out_time'],
+                                );
+                                final netStr = CalculationService.formatWorkingHoursMinutes(hrsMap['net_hours'] ?? 0.0);
+                                final permH = hrsMap['permission_hours'] ?? 0.0;
+                                final totalStr = CalculationService.formatWorkingHoursMinutes(hrsMap['total_hours'] ?? 0.0);
+                                return Text(
+                                  permH > 0
+                                      ? '$netStr (Total: $totalStr, Perm: ${CalculationService.formatWorkingHoursMinutes(permH)})'
+                                      : netStr,
+                                );
+                              },
+                            )),
                             DataCell(Text(record['notes'] ?? '')),
                             DataCell(() {
                               final companyProvider = Provider.of<CompanyProvider>(context, listen: false);

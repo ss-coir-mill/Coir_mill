@@ -255,174 +255,289 @@ class _CustomScaffoldState extends State<CustomScaffold> {
     );
   }
 
+  Widget _buildCompanyLogoAvatar(
+    BuildContext context, {
+    required ImageProvider? logoImage,
+    required String? logoKey,
+    double size = 34.0,
+    bool isDrawer = false,
+  }) {
+    final bool hasCompany = Provider.of<CompanyProvider>(context, listen: false).currentCompanyId != null;
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color bg = isDark
+        ? Colors.white.withValues(alpha: 0.92)
+        : (isDrawer ? Colors.white : Colors.white.withValues(alpha: 0.18));
+
+    Widget fallbackWidget() {
+      if (isDrawer && !hasCompany) {
+        return Image.asset(
+          'assets/images/trakly_icon.png',
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+        );
+      }
+      return Icon(
+        Icons.business,
+        size: size * 0.58,
+        color: isDark || isDrawer ? Colors.teal.shade800 : Colors.white,
+      );
+    }
+
+    return Container(
+      key: Key(isDrawer ? 'drawer_company_logo' : 'navbar_company_logo'),
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: bg,
+        border: Border.all(
+          color: Colors.white.withValues(alpha: isDark ? 0.5 : 0.45),
+          width: 1.2,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: logoImage != null
+          ? Image(
+              key: ValueKey('company_logo_img_${logoKey ?? 'none'}'),
+              image: logoImage,
+              width: size,
+              height: size,
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => Center(child: fallbackWidget()),
+            )
+          : Center(child: fallbackWidget()),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final company = Provider.of<CompanyProvider>(context);
     final api = Provider.of<ApiService>(context, listen: false);
-    final logoPath = company.getLogoUrl();
+    final hasActiveCompany = company.currentCompanyId != null;
+    final logoPath = hasActiveCompany ? company.getLogoUrl() : null;
     final logoImage = api.buildMediaImageProvider(logoPath);
-    final ImageProvider effectiveBrandImage =
-        logoImage ?? const AssetImage('assets/images/trakly_icon.png');
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final double screenWidth = MediaQuery.sizeOf(context).width;
+    final double textScale = MediaQuery.textScalerOf(context).scale(1.0);
+    final bool isCompactNav = screenWidth < 600;
+    final String navCompanyName = hasActiveCompany &&
+            company.companyName.trim().isNotEmpty &&
+            company.companyName != 'Account Manager' &&
+            company.companyName != 'Trakly'
+        ? company.companyName.trim()
+        : ((company.currentOrgName != null && company.currentOrgName!.trim().isNotEmpty)
+            ? company.currentOrgName!.trim()
+            : 'Trakly');
+    final String logoCacheKey = '${company.currentCompanyId ?? 0}_${logoPath ?? ''}';
+
+    final List<Widget> navUtilityWidgets = [
+      ValueListenableBuilder<SyncStatus>(
+        valueListenable: SyncService.syncStatus,
+        builder: (context, status, _) {
+          if (status == SyncStatus.syncing) {
+            return Padding(
+              padding: EdgeInsets.symmetric(horizontal: isCompactNav ? 6.0 : 10.0),
+              child: Center(
+                child: SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    valueColor: AlwaysStoppedAnimation<Color>(Colors.tealAccent.shade200),
+                  ),
+                ),
+              ),
+            );
+          }
+
+          IconData icon;
+          Color color;
+          String tooltip;
+
+          switch (status) {
+            case SyncStatus.error:
+              icon = Icons.sync_problem;
+              color = Colors.amberAccent;
+              tooltip = "Cloud sync issue. Tap to retry sync.";
+              break;
+            case SyncStatus.offline:
+              icon = Icons.cloud_off;
+              color = Colors.orangeAccent;
+              tooltip = "Offline. Tap to connect.";
+              break;
+            case SyncStatus.success:
+            case SyncStatus.idle:
+            default:
+              icon = Icons.cloud_done;
+              color = Colors.tealAccent.shade200;
+              tooltip = "Cloud database connected. Tap to test connection.";
+              break;
+          }
+
+          return IconButton(
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.all(isCompactNav ? 4 : 8),
+            constraints: isCompactNav
+                ? const BoxConstraints.tightFor(width: 34, height: 34)
+                : null,
+            icon: Icon(icon, color: color, size: isCompactNav ? 20 : 22),
+            tooltip: tooltip,
+            onPressed: () async {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text("Connecting to Hostinger cloud database..."),
+                  duration: Duration(seconds: 1),
+                ),
+              );
+              final res = await SyncService().syncAllDetailed();
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(res.message),
+                    backgroundColor: res.success ? Colors.teal : Colors.red,
+                    duration: const Duration(seconds: 4),
+                  ),
+                );
+              }
+            },
+          );
+        },
+      ),
+      ...?widget.actions,
+      if (company.hasSuperAdminAuthority) ...[
+        _TopBarActionButton(
+          icon: Icons.hub_outlined,
+          tooltip: 'Super Admin Command Center',
+          iconColor: Colors.teal.shade800,
+          backgroundColor: Colors.teal.shade50,
+          borderColor: Colors.teal.shade300,
+          onPressed: () => _navigateToSuperAdminCommandCenter(context),
+        ),
+        _TopBarActionButton(
+          icon: Icons.home,
+          tooltip: 'Global Home (Return to Global Context)',
+          iconColor: Colors.indigo.shade800,
+          backgroundColor: Colors.indigo.shade50,
+          borderColor: Colors.indigo.shade300,
+          onPressed: () => _navigateToGlobalHome(context),
+        ),
+      ],
+      if (company.canSwitchCompany || company.hasSuperAdminAuthority)
+        _TopBarActionButton(
+          icon: Icons.swap_horiz,
+          tooltip: 'Switch Company',
+          iconColor: Colors.teal.shade800,
+          backgroundColor: Colors.teal.shade50,
+          borderColor: Colors.teal.shade400,
+          onPressed: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (context) => const CompanySelectScreen(isFirstLogin: false),
+              ),
+            );
+          },
+        ),
+      const _UserInfoButton(),
+    ];
 
     return Scaffold(
       appBar: AppBar(
         leading: (widget.title == 'Dashboard' || !Navigator.canPop(context))
             ? null
             : const BackButton(),
-        centerTitle: true,
+        centerTitle: false,
+        titleSpacing: isCompactNav ? 4.0 : 8.0,
+        toolbarHeight: (kToolbarHeight * textScale.clamp(1.0, 1.18)).clamp(56.0, 68.0),
         title: Row(
-          mainAxisSize: MainAxisSize.min,
           children: [
-            Padding(
-              padding: const EdgeInsets.only(right: 12.0),
-              child: CircleAvatar(
-                radius: 20,
-                backgroundImage: effectiveBrandImage,
-                backgroundColor: Theme.of(context).brightness == Brightness.dark
-                    ? Colors.white.withValues(alpha: 0.92)
-                    : Colors.transparent,
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: isCompactNav ? screenWidth * 0.44 : screenWidth * 0.52,
+              ),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: navUtilityWidgets,
+                ),
               ),
             ),
-            Flexible(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Text(
-                    (company.currentCompanyId != null && company.companyName != 'Account Manager' && company.companyName != 'Trakly')
-                        ? company.companyName
-                        : ((company.currentOrgName != null && company.currentOrgName!.trim().isNotEmpty)
-                            ? company.currentOrgName!
-                            : 'Trakly'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 16,
+            const SizedBox(width: 6),
+            Expanded(
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: Container(
+                  key: const Key('navbar_company_branding'),
+                  padding: EdgeInsets.symmetric(
+                    horizontal: isCompactNav ? 6 : 10,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: isDark ? 0.08 : 0.14),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.24),
+                      width: 0.8,
                     ),
                   ),
-                  Text(
-                    widget.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.normal,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _buildCompanyLogoAvatar(
+                          context,
+                          logoImage: logoImage,
+                          logoKey: logoCacheKey,
+                          size: isCompactNav ? 28.0 : 34.0,
+                        ),
+                        SizedBox(width: isCompactNav ? 6.0 : 8.0),
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: isCompactNav ? 140.0 : 280.0,
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Text(
+                                navCompanyName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.right,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: isCompactNav ? 13 : 15,
+                                  height: 1.15,
+                                ),
+                              ),
+                              Text(
+                                widget.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.right,
+                                style: TextStyle(
+                                  fontSize: isCompactNav ? 10 : 11,
+                                  fontWeight: FontWeight.w500,
+                                  color: Colors.white.withValues(alpha: 0.90),
+                                  height: 1.15,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                ],
+                ),
               ),
             ),
           ],
         ),
-        actions: [
-          ValueListenableBuilder<SyncStatus>(
-            valueListenable: SyncService.syncStatus,
-            builder: (context, status, _) {
-              if (status == SyncStatus.syncing) {
-                return Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 14.0),
-                  child: Center(
-                    child: SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        valueColor: AlwaysStoppedAnimation<Color>(Colors.tealAccent.shade200),
-                      ),
-                    ),
-                  ),
-                );
-              }
-
-              IconData icon;
-              Color color;
-              String tooltip;
-
-              switch (status) {
-                case SyncStatus.error:
-                  icon = Icons.sync_problem;
-                  color = Colors.amberAccent;
-                  tooltip = "Cloud sync issue. Tap to retry sync.";
-                  break;
-                case SyncStatus.offline:
-                  icon = Icons.cloud_off;
-                  color = Colors.orangeAccent;
-                  tooltip = "Offline. Tap to connect.";
-                  break;
-                case SyncStatus.success:
-                case SyncStatus.idle:
-                default:
-                  icon = Icons.cloud_done;
-                  color = Colors.tealAccent.shade200;
-                  tooltip = "Cloud database connected. Tap to test connection.";
-                  break;
-              }
-
-              return IconButton(
-                icon: Icon(icon, color: color),
-                tooltip: tooltip,
-                onPressed: () async {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text("Connecting to Hostinger cloud database..."),
-                      duration: Duration(seconds: 1),
-                    ),
-                  );
-                  final res = await SyncService().syncAllDetailed();
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(res.message),
-                        backgroundColor: res.success ? Colors.teal : Colors.red,
-                        duration: const Duration(seconds: 4),
-                      ),
-                    );
-                  }
-                },
-              );
-            },
-          ),
-          ...?widget.actions,
-          // ── Super Admin Command Center & Global Home buttons ────────────────
-          if (company.hasSuperAdminAuthority) ...[
-            _TopBarActionButton(
-              icon: Icons.hub_outlined,
-              tooltip: 'Super Admin Command Center',
-              iconColor: Colors.teal.shade800,
-              backgroundColor: Colors.teal.shade50,
-              borderColor: Colors.teal.shade300,
-              onPressed: () => _navigateToSuperAdminCommandCenter(context),
-            ),
-            _TopBarActionButton(
-              icon: Icons.home,
-              tooltip: 'Global Home (Return to Global Context)',
-              iconColor: Colors.indigo.shade800,
-              backgroundColor: Colors.indigo.shade50,
-              borderColor: Colors.indigo.shade300,
-              onPressed: () => _navigateToGlobalHome(context),
-            ),
-          ],
-          // ── Switch Company button in app bar (multi-company or system-level SuperAdmin) ─
-          if (company.canSwitchCompany || company.hasSuperAdminAuthority)
-            _TopBarActionButton(
-              icon: Icons.swap_horiz,
-              tooltip: 'Switch Company',
-              iconColor: Colors.teal.shade800,
-              backgroundColor: Colors.teal.shade50,
-              borderColor: Colors.teal.shade400,
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (context) => const CompanySelectScreen(isFirstLogin: false),
-                  ),
-                );
-              },
-            ),
-          // ── Logged-in user info button (top right of app bar) ───────────────
-          const _UserInfoButton(),
-        ],
         bottom: widget.bottom == null
             ? null
             : (widget.bottom is AppStyledTabBar
@@ -454,12 +569,12 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    CircleAvatar(
-                      radius: 34,
-                      backgroundImage: effectiveBrandImage,
-                      backgroundColor: Theme.of(context).brightness == Brightness.dark
-                          ? Colors.white.withValues(alpha: 0.92)
-                          : Colors.transparent,
+                    _buildCompanyLogoAvatar(
+                      context,
+                      logoImage: logoImage,
+                      logoKey: logoCacheKey,
+                      size: 64,
+                      isDrawer: true,
                     ),
                     const SizedBox(height: 8),
                     Text(

@@ -270,7 +270,7 @@ class ApiService {
       final headers = await _getHeaders();
 
       final uri = Uri.parse('$_baseUrl/auth/me');
-      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 35));
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 200) {
 
@@ -280,15 +280,21 @@ class ApiService {
 
           httpProfile = decoded;
 
+          final prefs = await SharedPreferences.getInstance();
           final pPic = decoded['profile_pic'];
-
           if (pPic != null && pPic.toString().isNotEmpty) {
-
-            final prefs = await SharedPreferences.getInstance();
-
             await prefs.setString('user_profile_pic', pPic.toString());
-
           }
+          final userRole = decoded['role']?.toString() ?? 'User';
+          final unameLower = (decoded['username']?.toString() ?? prefs.getString('saved_username') ?? '').toLowerCase().trim();
+          final roleNorm = userRole.toLowerCase().replaceAll(' ', '').replaceAll('_', '');
+          final isVerifiedSystemRole = roleNorm == 'superadmin' || roleNorm == 'admin';
+          final bool isGlobalSuperAdmin = (decoded['is_global_admin'] == true && isVerifiedSystemRole) || unameLower == 'admin';
+          await Future.wait([
+            prefs.setBool('is_global_admin', isGlobalSuperAdmin),
+            prefs.setString('user_global_role', userRole),
+          ]);
+          return httpProfile;
 
         }
 
@@ -5179,22 +5185,22 @@ class ApiService {
 
       final uri = Uri.parse('$_baseUrl/auth/token');
 
-      // 75-second timeout + 1 automatic retry accommodates Render cold-start wake-up (~43s)
+      // 25-second timeout + single fast retry on transient gateway/rate-limit errors
       Future<http.Response> _sendLoginPost() => http.post(
             uri,
             headers: {'Content-Type': 'application/x-www-form-urlencoded'},
             body: {'username': username, 'password': password},
-          ).timeout(const Duration(seconds: 75));
+          ).timeout(const Duration(seconds: 25));
 
       http.Response response;
       try {
         response = await _sendLoginPost();
         if (response.statusCode == 502 || response.statusCode == 503 || response.statusCode == 429) {
-          await Future.delayed(const Duration(seconds: 2));
+          await Future.delayed(const Duration(milliseconds: 500));
           response = await _sendLoginPost();
         }
       } catch (_) {
-        await Future.delayed(const Duration(seconds: 2));
+        await Future.delayed(const Duration(milliseconds: 500));
         response = await _sendLoginPost();
       }
 
@@ -5205,23 +5211,24 @@ class ApiService {
         await setToken(data['access_token']);
         // Clear previous session context and respect Remember Me preference
         final prefs = await SharedPreferences.getInstance();
-        await prefs.remove('is_global_admin');
-        await prefs.remove('user_global_role');
-        await prefs.remove('company_id');
-        await prefs.remove('company_name');
-        await prefs.remove('company_code');
-        await prefs.remove('company_role');
-        await prefs.remove('company_permissions');
-        await prefs.remove('organisation_id');
-        await prefs.remove('organisation_name');
-        await prefs.remove('user_profile_pic');
-        await prefs.setBool('remember_me', rememberMe);
-        await prefs.setString('saved_username', username);
-        if (rememberMe) {
-          await prefs.setString('saved_password', password);
-        } else {
-          await prefs.remove('saved_password');
-        }
+        await Future.wait([
+          prefs.remove('is_global_admin'),
+          prefs.remove('user_global_role'),
+          prefs.remove('company_id'),
+          prefs.remove('company_name'),
+          prefs.remove('company_code'),
+          prefs.remove('company_role'),
+          prefs.remove('company_permissions'),
+          prefs.remove('organisation_id'),
+          prefs.remove('organisation_name'),
+          prefs.remove('user_profile_pic'),
+          prefs.setBool('remember_me', rememberMe),
+          prefs.setString('saved_username', username),
+          if (rememberMe)
+            prefs.setString('saved_password', password)
+          else
+            prefs.remove('saved_password'),
+        ]);
         return null; // Success
 
       } else if (response.statusCode == 401) {
@@ -11808,7 +11815,7 @@ class ApiService {
 
       final defaultJobTypes = [
 
-        'Curling', 'Drying', 'Baling', 'Loading', 'Unloading',
+        'Overtime', 'Curling', 'Drying', 'Baling', 'Loading', 'Unloading',
 
         'Machine Operator', 'Maintenance'
 

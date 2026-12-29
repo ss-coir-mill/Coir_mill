@@ -1,8 +1,8 @@
 {
-  "latest_version": "1.0.21",
-  "build_number": 22,
-  "tag": "v1.0.21",
-  "release_notes": "Renamed HR & Employees module to HR & Payroll; added searchable Designation dropdown with + Add Designation navigation and form state preservation; added Settings & Config -> HR & Payroll lookup sections for Designations and Employee Types with activate/deactivate and duplicate prevention; propagated custom Employee Types across filters and collapsible groups in Employees & Attendance.",
+  "latest_version": "1.0.22",
+  "build_number": 23,
+  "tag": "v1.0.22",
+  "release_notes": "Redesigned top navigation bar with dynamic selected company logo, company name, and page title in the right corner (with clean fallback company icon); accelerated login flow with immediate 'Signing in...' indicator, duplicate-submit guard, and reduced post-login queries; replaced Present tick mark in Attendance with Net Working Hours (Total - Permission) in hours & minutes; set Overtime as the default Job Work Type when adding a new Job Work entry.",
   "update_source": "hostinger_local",
   "local_apk_path": "/opt/ssms/releases/apk/SSMS_Account_Manager.apk",
   "apk_url": "",
