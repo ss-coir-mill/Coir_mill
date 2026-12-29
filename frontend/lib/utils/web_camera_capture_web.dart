@@ -8,6 +8,8 @@ import 'package:image_picker/image_picker.dart';
 import 'package:web/web.dart' as web;
 
 import 'web_camera_capture_stub.dart';
+export 'web_camera_capture_stub.dart'
+    show CameraCaptureCancelledException, CameraCaptureErrorException;
 
 int _nextWebCameraViewSeq = 0;
 
