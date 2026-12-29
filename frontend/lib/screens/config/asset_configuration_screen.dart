@@ -4,6 +4,7 @@ import '../../services/asset_config_service.dart';
 import '../../services/format_service.dart';
 import '../../services/inapp_notification_service.dart';
 import '../../widgets/styled_tab_bar.dart';
+import '../../widgets/app_standard_dropdown.dart';
 import '../../widgets/form_validation_helper.dart';
 import 'asset_category_create_screen.dart';
 
@@ -1448,6 +1449,12 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                                                 isEnabled: true,
                                               ),
                                               _buildFeatureBadge(
+                                                icon: Icons.photo_camera_outlined,
+                                                label: 'Asset Picture',
+                                                color: Colors.teal,
+                                                isEnabled: true,
+                                              ),
+                                              _buildFeatureBadge(
                                                 icon: Icons.file_present_outlined,
                                                 label: 'Compliance Docs',
                                                 color: Colors.blue,
@@ -1603,8 +1610,17 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
 
     await showDialog<void>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDialogState) {
+      builder: (ctx) => _AssetDialogLifecycleScope(
+        onDispose: () {
+          coordinator.dispose();
+          labelCtrl.dispose();
+          codeCtrl.dispose();
+          descCtrl.dispose();
+          unitCtrl.dispose();
+          optionsCtrl.dispose();
+        },
+        child: StatefulBuilder(
+          builder: (context, setDialogState) {
           final isDropdown = selectedType == 'dropdown' || selectedType == 'multi_select';
           final isCore = fieldSource == 'CORE';
           return AlertDialog(
@@ -1694,17 +1710,12 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                       ),
                       const SizedBox(height: 12),
                       if (!isCore) ...[
-                        DropdownButtonFormField<String>(
-                          isExpanded: true,
+                        AppStandardDropdown<String>(
                           value: selectedCategory,
-                          decoration: appInputDecoration(
-                            label: 'Industry Group / Category',
-                            required: true,
-                          ),
-                          items: _industryGroups
-                              .where((g) => g != 'All')
-                              .map((g) => DropdownMenuItem(value: g, child: Text(g, style: const TextStyle(fontSize: 13))))
-                              .toList(),
+                          items: _industryGroups.where((g) => g != 'All').toList(),
+                          labelText: 'Industry Group / Category',
+                          hintText: 'Select Industry Group',
+                          isRequired: true,
                           validator: (v) => AppValidators.requiredDropdown(v, 'Industry Group / Category'),
                           onChanged: (val) {
                             setDialogState(() => selectedCategory = val ?? selectedCategory);
@@ -1716,26 +1727,50 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                       Row(
                         children: [
                           Expanded(
-                            child: DropdownButtonFormField<String>(
-                              isExpanded: true,
+                            child: AppStandardDropdown<String>(
                               value: selectedType,
-                              decoration: appInputDecoration(
-                                label: 'Data Type',
-                                required: true,
-                              ),
-                              items: [
-                                const DropdownMenuItem(value: 'text', child: Text('Text')),
-                                const DropdownMenuItem(value: 'number', child: Text('Number')),
-                                const DropdownMenuItem(value: 'decimal', child: Text('Decimal')),
-                                DropdownMenuItem(value: 'currency', child: Text('Currency (${FormatService.currencySymbol})')),
-                                const DropdownMenuItem(value: 'date', child: Text('Date')),
-                                const DropdownMenuItem(value: 'dropdown', child: Text('Dropdown')),
-                                const DropdownMenuItem(value: 'multi_select', child: Text('Multi-select')),
-                                const DropdownMenuItem(value: 'boolean', child: Text('Boolean (Yes/No)')),
-                                const DropdownMenuItem(value: 'textarea', child: Text('Textarea / Long text')),
-                                const DropdownMenuItem(value: 'gps', child: Text('GPS Coordinates')),
-                                const DropdownMenuItem(value: 'asset_picture', child: Text('Asset Picture')),
+                              items: const [
+                                'text',
+                                'number',
+                                'decimal',
+                                'currency',
+                                'date',
+                                'dropdown',
+                                'multi_select',
+                                'boolean',
+                                'textarea',
+                                'gps',
+                                'asset_picture',
                               ],
+                              labelText: 'Data Type',
+                              hintText: 'Select Data Type',
+                              isRequired: true,
+                              itemLabel: (t) {
+                                switch (t) {
+                                  case 'number':
+                                    return 'Number';
+                                  case 'decimal':
+                                    return 'Decimal';
+                                  case 'currency':
+                                    return 'Currency (${FormatService.currencySymbol})';
+                                  case 'date':
+                                    return 'Date';
+                                  case 'dropdown':
+                                    return 'Dropdown';
+                                  case 'multi_select':
+                                    return 'Multi-select';
+                                  case 'boolean':
+                                    return 'Boolean (Yes/No)';
+                                  case 'textarea':
+                                    return 'Textarea / Long text';
+                                  case 'gps':
+                                    return 'GPS Coordinates';
+                                  case 'asset_picture':
+                                    return 'Asset Picture';
+                                  default:
+                                    return 'Text';
+                                }
+                              },
                               validator: (v) => AppValidators.requiredDropdown(v, 'Data Type'),
                               onChanged: (val) {
                                 setDialogState(() {
@@ -1900,15 +1935,9 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
             ],
           );
         },
+        ),
       ),
-    ).whenComplete(() {
-      coordinator.dispose();
-      labelCtrl.dispose();
-      codeCtrl.dispose();
-      descCtrl.dispose();
-      unitCtrl.dispose();
-      optionsCtrl.dispose();
-    });
+    );
   }
 
   Future<void> _showEditFieldDialog(Map<String, dynamic> field) async {
@@ -1942,8 +1971,16 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
 
     await showDialog(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDialogState) {
+      builder: (ctx) => _AssetDialogLifecycleScope(
+        onDispose: () {
+          coordinator.dispose();
+          labelCtrl.dispose();
+          descCtrl.dispose();
+          unitCtrl.dispose();
+          optionsCtrl.dispose();
+        },
+        child: StatefulBuilder(
+          builder: (context, setDialogState) {
           final isDropdown = selectedType == 'dropdown' || selectedType == 'multi_select';
           return AlertDialog(
             title: Row(
@@ -2015,17 +2052,12 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                         ),
                         const SizedBox(height: 12),
                       ] else ...[
-                        DropdownButtonFormField<String>(
-                          isExpanded: true,
+                        AppStandardDropdown<String>(
                           value: selectedCategory,
-                          decoration: appInputDecoration(
-                            label: 'Industry Group / Category',
-                            required: true,
-                          ),
-                          items: _industryGroups
-                              .where((g) => g != 'All')
-                              .map((g) => DropdownMenuItem(value: g, child: Text(g, style: const TextStyle(fontSize: 13))))
-                              .toList(),
+                          items: _industryGroups.where((g) => g != 'All').toList(),
+                          labelText: 'Industry Group / Category',
+                          hintText: 'Select Industry Group',
+                          isRequired: true,
                           validator: (v) => AppValidators.requiredDropdown(v, 'Industry Group / Category'),
                           onChanged: (val) {
                             setDialogState(() => selectedCategory = val ?? selectedCategory);
@@ -2036,26 +2068,50 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                         Row(
                           children: [
                             Expanded(
-                              child: DropdownButtonFormField<String>(
-                                isExpanded: true,
+                              child: AppStandardDropdown<String>(
                                 value: selectedType,
-                                decoration: appInputDecoration(
-                                  label: 'Data Type',
-                                  required: true,
-                                ),
-                                items: [
-                                  const DropdownMenuItem(value: 'text', child: Text('Text')),
-                                  const DropdownMenuItem(value: 'number', child: Text('Number')),
-                                  const DropdownMenuItem(value: 'decimal', child: Text('Decimal')),
-                                  DropdownMenuItem(value: 'currency', child: Text('Currency (${FormatService.currencySymbol})')),
-                                  const DropdownMenuItem(value: 'date', child: Text('Date')),
-                                  const DropdownMenuItem(value: 'dropdown', child: Text('Dropdown')),
-                                  const DropdownMenuItem(value: 'multi_select', child: Text('Multi-select')),
-                                  const DropdownMenuItem(value: 'boolean', child: Text('Boolean (Yes/No)')),
-                                  const DropdownMenuItem(value: 'textarea', child: Text('Textarea')),
-                                  const DropdownMenuItem(value: 'gps', child: Text('GPS Coordinates')),
-                                  const DropdownMenuItem(value: 'asset_picture', child: Text('Asset Picture')),
+                                items: const [
+                                  'text',
+                                  'number',
+                                  'decimal',
+                                  'currency',
+                                  'date',
+                                  'dropdown',
+                                  'multi_select',
+                                  'boolean',
+                                  'textarea',
+                                  'gps',
+                                  'asset_picture',
                                 ],
+                                labelText: 'Data Type',
+                                hintText: 'Select Data Type',
+                                isRequired: true,
+                                itemLabel: (t) {
+                                  switch (t) {
+                                    case 'number':
+                                      return 'Number';
+                                    case 'decimal':
+                                      return 'Decimal';
+                                    case 'currency':
+                                      return 'Currency (${FormatService.currencySymbol})';
+                                    case 'date':
+                                      return 'Date';
+                                    case 'dropdown':
+                                      return 'Dropdown';
+                                    case 'multi_select':
+                                      return 'Multi-select';
+                                    case 'boolean':
+                                      return 'Boolean (Yes/No)';
+                                    case 'textarea':
+                                      return 'Textarea';
+                                    case 'gps':
+                                      return 'GPS Coordinates';
+                                    case 'asset_picture':
+                                      return 'Asset Picture';
+                                    default:
+                                      return 'Text';
+                                  }
+                                },
                                 validator: (v) => AppValidators.requiredDropdown(v, 'Data Type'),
                                 onChanged: (val) {
                                   setDialogState(() => selectedType = val ?? selectedType);
@@ -2216,14 +2272,9 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
             ],
           );
         },
+        ),
       ),
-    ).whenComplete(() {
-      coordinator.dispose();
-      labelCtrl.dispose();
-      descCtrl.dispose();
-      unitCtrl.dispose();
-      optionsCtrl.dispose();
-    });
+    );
   }
 
   Future<void> _toggleFieldActive(Map<String, dynamic> field) async {
@@ -2631,17 +2682,11 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
               const Text('Industry Group: ', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
               const SizedBox(width: 8),
               Expanded(
-                child: DropdownButtonFormField<String>(
+                child: AppStandardDropdown<String>(
                   value: _selectedIndustryGroupFilter,
-                  isExpanded: true,
-                  decoration: InputDecoration(
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                  ),
-                  items: _industryGroups
-                      .map((g) => DropdownMenuItem(value: g, child: Text(g, style: const TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis)))
-                      .toList(),
+                  items: _industryGroups,
+                  labelText: 'Industry Group',
+                  hintText: 'Select Industry Group',
                   onChanged: (v) => setState(() => _selectedIndustryGroupFilter = v ?? 'All'),
                 ),
               ),
@@ -3002,4 +3047,29 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
       ),
     );
   }
+}
+
+class _AssetDialogLifecycleScope extends StatefulWidget {
+  final Widget child;
+  final VoidCallback onDispose;
+
+  const _AssetDialogLifecycleScope({
+    required this.child,
+    required this.onDispose,
+  });
+
+  @override
+  State<_AssetDialogLifecycleScope> createState() =>
+      _AssetDialogLifecycleScopeState();
+}
+
+class _AssetDialogLifecycleScopeState extends State<_AssetDialogLifecycleScope> {
+  @override
+  void dispose() {
+    widget.onDispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

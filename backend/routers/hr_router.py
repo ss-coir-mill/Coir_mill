@@ -1,7 +1,8 @@
-from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, File, Header, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy import and_, inspect, or_, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload
+from services.media_storage_service import delete_media_blob, get_media_blob, upsert_media_blob
 from services.schema_cache import (
     get_columns_cached,
     has_table_cached,
@@ -13,6 +14,8 @@ from datetime import datetime, timedelta, date
 from typing import Optional
 import json
 import math
+import os
+import time
 import models, schemas, database, auth
 from tenant_db_manager import get_tenant_db, get_registry_db, get_current_company
 from rbac import require_permission, RBACService
@@ -298,8 +301,8 @@ def _resolve_employee_conversion_rate_input(
 
 
 def _ensure_employee_active_column(db: Session):
-    """Safely ensures `employees.is_active` and `employees.employee_type` exist without disturbing existing records."""
-    if is_guard_done(db, "employee_columns_v2"):
+    """Safely ensures `employees.is_active`, `employees.employee_type`, and `employees.profile_pic` exist without disturbing existing records."""
+    if is_guard_done(db, "employee_columns_v3"):
         return
     try:
         bind = db.get_bind()
@@ -318,6 +321,10 @@ def _ensure_employee_active_column(db: Session):
             db.execute(text("ALTER TABLE employees ADD COLUMN employee_type VARCHAR(100) DEFAULT 'Company Employee'"))
             db.commit()
             changed = True
+        if "profile_pic" not in cols:
+            db.execute(text("ALTER TABLE employees ADD COLUMN profile_pic VARCHAR(255) NULL"))
+            db.commit()
+            changed = True
         # Safely default missing/empty values once when initializing schema guard
         null_count = db.execute(
             text("SELECT COUNT(*) FROM employees WHERE employee_type IS NULL OR TRIM(employee_type) = ''")
@@ -329,7 +336,7 @@ def _ensure_employee_active_column(db: Session):
             db.commit()
         if changed:
             invalidate_schema_cache(bind, "employees")
-        mark_guard_done(db, "employee_columns_v2")
+        mark_guard_done(db, "employee_columns_v3")
     except Exception:
         try:
             db.rollback()
@@ -1219,6 +1226,170 @@ def update_employee(
     db.commit()
     db.refresh(emp)
     return emp
+
+
+def _remove_employee_avatar_blob(db: Session, emp: models.Employee) -> None:
+    old_pic = (getattr(emp, "profile_pic", None) or "").strip()
+    if old_pic:
+        old_key = os.path.basename(old_pic.split("?")[0])
+        if old_key:
+            delete_media_blob(db, storage_key=old_key, media_category="employee_avatar")
+        disk_candidate = os.path.join("uploads", "employee_avatars", old_key) if old_key else ""
+        if disk_candidate and os.path.isfile(disk_candidate):
+            try:
+                os.remove(disk_candidate)
+            except Exception:
+                pass
+    emp.profile_pic = None
+
+
+@router.post("/employees/{employee_id}/profile-picture")
+async def upload_employee_profile_picture(
+    employee_id: int,
+    file: UploadFile = File(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("hr.employees", "edit", fallback="hr.update")),
+    db: Session = Depends(get_tenant_db),
+):
+    _ensure_employee_active_column(db)
+    emp = db.query(models.Employee).filter(
+        models.Employee.company_id == company_id,
+        models.Employee.id == employee_id,
+    ).first()
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+
+    VerificationLockGuard.check_mutation_allowed(
+        db=db, current_user=current_user, entity_type="employees", entity_id=emp.id
+    )
+
+    allowed_exts = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+    orig_name = os.path.basename(file.filename or "employee.jpg")
+    _, ext = os.path.splitext(orig_name)
+    ext = ext.lower()
+    content_type = (file.content_type or "").lower()
+    if ext not in allowed_exts and not content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="Unsupported image format. Use JPG, PNG, or WEBP.")
+    if ext not in allowed_exts:
+        ext = ".jpg"
+
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded employee picture is empty.")
+    if len(raw_bytes) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Employee picture exceeds 5 MB limit.")
+
+    filename = f"emp_{company_id}_{employee_id}_{int(time.time())}{ext}"
+    _remove_employee_avatar_blob(db, emp)
+
+    upsert_media_blob(
+        db,
+        media_category="employee_avatar",
+        storage_key=filename,
+        original_filename=orig_name,
+        content_type=file.content_type or "image/jpeg",
+        blob_data=raw_bytes,
+        company_id=company_id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        user_id=getattr(current_user, "id", None),
+    )
+    try:
+        os.makedirs(os.path.join("uploads", "employee_avatars"), exist_ok=True)
+        with open(os.path.join("uploads", "employee_avatars", filename), "wb+") as buf:
+            buf.write(raw_bytes)
+    except Exception:
+        pass
+
+    relative_url = f"/hr/employees/{employee_id}/profile-picture/{filename}"
+    emp.profile_pic = relative_url
+    try:
+        GovernanceAuditHook.record_audit(
+            db=db,
+            actor=current_user,
+            module="HR & Payroll",
+            section="Employees",
+            action="Updated",
+            entity_type="employees",
+            entity_id=emp.id,
+            entity_name=emp.name or f"Employee #{emp.id}",
+            company_id=company_id,
+            organisation_id=getattr(current_user, "organization_id", None),
+            after_state={"profile_pic": relative_url},
+            target_route="hr.employees",
+            target_params={"employee_id": emp.id, "company_id": company_id},
+            required_permission="hr.view",
+            commit=False,
+        )
+    except Exception:
+        pass
+    db.commit()
+    db.refresh(emp)
+    return {
+        "status": "success",
+        "employee_id": emp.id,
+        "profile_pic": relative_url,
+        "message": "Employee profile picture updated successfully",
+    }
+
+
+@router.get("/employees/{employee_id}/profile-picture/{filename}")
+def get_employee_profile_picture(
+    employee_id: int,
+    filename: str,
+    download: int = Query(0),
+    db: Session = Depends(get_tenant_db),
+):
+    safe_name = os.path.basename(filename)
+    if f"_{employee_id}_" not in safe_name:
+        raise HTTPException(status_code=404, detail="Employee profile picture not found")
+    found = get_media_blob(db, storage_key=safe_name, media_category="employee_avatar")
+    headers = {"Cache-Control": "public, max-age=3600"}
+    if found:
+        data_bytes, media_type, orig_name = found
+        if download:
+            dl_name = orig_name or safe_name
+            headers["Content-Disposition"] = f'attachment; filename="{dl_name}"'
+        return Response(
+            content=data_bytes,
+            media_type=media_type or "image/jpeg",
+            headers=headers,
+        )
+    disk_path = os.path.join("uploads", "employee_avatars", safe_name)
+    if os.path.isfile(disk_path):
+        from fastapi.responses import FileResponse
+        return FileResponse(
+            disk_path,
+            filename=safe_name if download else None,
+        )
+    raise HTTPException(status_code=404, detail="Employee profile picture not found")
+
+
+@router.delete("/employees/{employee_id}/profile-picture")
+def delete_employee_profile_picture(
+    employee_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("hr.employees", "edit", fallback="hr.update")),
+    db: Session = Depends(get_tenant_db),
+):
+    _ensure_employee_active_column(db)
+    emp = db.query(models.Employee).filter(
+        models.Employee.company_id == company_id,
+        models.Employee.id == employee_id,
+    ).first()
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    VerificationLockGuard.check_mutation_allowed(
+        db=db, current_user=current_user, entity_type="employees", entity_id=emp.id
+    )
+    _remove_employee_avatar_blob(db, emp)
+    db.commit()
+    db.refresh(emp)
+    return {
+        "status": "success",
+        "employee_id": emp.id,
+        "profile_pic": None,
+        "message": "Employee profile picture removed successfully",
+    }
 
 @router.delete("/employees/{employee_id}")
 def delete_employee(

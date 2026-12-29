@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/company_provider.dart';
 import '../services/format_service.dart';
+import 'app_standard_dropdown.dart';
 import 'form_validation_helper.dart';
 
 class DynamicFormRenderer extends StatefulWidget {
@@ -676,24 +677,17 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
       case 'lookup':
       case 'choice':
         final List<String> options = _parseOptions(f['options_json'] ?? f['options']);
+        final String cleanLabel = label.replaceAll(RegExp(r'\s*\*+$'), '');
 
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
-          child: DropdownButtonFormField<String>(
+          child: AppStandardDropdown<String>(
             value: options.contains(currentVal?.toString()) ? currentVal?.toString() : null,
-            isExpanded: true,
-            decoration: InputDecoration(
-              labelText: label,
-              helperText: help,
-              suffixIcon: protectionSuffix,
-              border: const OutlineInputBorder(),
-            ),
-            items: options
-                .map((opt) => DropdownMenuItem(
-                      value: opt,
-                      child: Text(opt, overflow: TextOverflow.ellipsis),
-                    ))
-                .toList(),
+            items: options,
+            labelText: cleanLabel,
+            hintText: 'Select $cleanLabel',
+            helperText: help,
+            isRequired: mandatory,
             onChanged: (val) => _updateValue(fieldId, val),
             validator: mandatory ? (v) => (v == null || v.isEmpty) ? '$name is required' : null : null,
           ),

@@ -267,6 +267,13 @@ void main() {
     await tester.tap(find.text('Compensating Reversal'));
     await tester.pumpAndSettle();
     expect(find.text('Create Compensating Reversal?'), findsOneWidget);
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextFormField),
+      ).first,
+      'Duplicate entry cleanup',
+    );
     await tester.tap(find.text('Create Reversal'));
     await tester.pumpAndSettle();
     expect(fakeApi.lastReversedItems, isNotNull);

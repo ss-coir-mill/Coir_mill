@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../providers/company_provider.dart';
 import '../../services/notification_service.dart';
+import '../../widgets/app_standard_dropdown.dart';
 import '../../widgets/styled_tab_bar.dart';
 
 class NotificationProviderDashboardScreen extends StatefulWidget {
@@ -260,33 +261,53 @@ class _NotificationProviderDashboardScreenState
                     validator: (v) => v == null || v.trim().isEmpty ? 'Required' : null,
                   ),
                   const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    value: channel,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'Channel *', isDense: true, border: OutlineInputBorder()),
-                    items: const [
-                      DropdownMenuItem(value: 'Email', child: Text('Email', overflow: TextOverflow.ellipsis)),
-                      DropdownMenuItem(value: 'SMS', child: Text('SMS', overflow: TextOverflow.ellipsis)),
-                      DropdownMenuItem(value: 'Push', child: Text('Push Notifications', overflow: TextOverflow.ellipsis)),
-                    ],
-                    onChanged: isEdit ? null : (v) {
-                      if (v != null) {
-                        setDlgState(() {
-                          channel = v;
-                          if (channel == 'Email') type = 'SMTP';
-                          else if (channel == 'SMS') type = 'TWILIO';
-                          else type = 'FCM';
-                        });
-                      }
-                    },
+                  AppStandardDropdown<String>(
+                    value: const ['Email', 'SMS', 'Push'].contains(channel) ? channel : 'Email',
+                    items: const ['Email', 'SMS', 'Push'],
+                    labelText: 'Channel',
+                    hintText: 'Select Channel',
+                    isRequired: true,
+                    enabled: !isEdit,
+                    itemLabel: (c) => c == 'Push' ? 'Push Notifications' : c,
+                    onChanged: isEdit
+                        ? null
+                        : (v) {
+                            if (v != null) {
+                              setDlgState(() {
+                                channel = v;
+                                if (channel == 'Email') type = 'SMTP';
+                                else if (channel == 'SMS') type = 'TWILIO';
+                                else type = 'FCM';
+                              });
+                            }
+                          },
                   ),
                   const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    value: type,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'Provider Type *', isDense: true, border: OutlineInputBorder()),
-                    items: _getTypeOptionsForChannel(channel),
-                    onChanged: (v) => setDlgState(() => type = v!),
+                  Builder(
+                    builder: (_) {
+                      final opts = _getTypeOptionsForChannel(channel);
+                      final vals = opts.map((d) => d.value!).toList();
+                      return AppStandardDropdown<String>(
+                        value: vals.contains(type) ? type : (vals.isNotEmpty ? vals.first : null),
+                        items: vals,
+                        labelText: 'Provider Type',
+                        hintText: 'Select Provider Type',
+                        isRequired: true,
+                        itemLabel: (v) {
+                          if (v == 'SMTP') return 'SMTP (Standard)';
+                          if (v == 'SENDGRID') return 'SendGrid API';
+                          if (v == 'AWS_SES') return 'Amazon SES';
+                          if (v == 'TWILIO') return 'Twilio SMS';
+                          if (v == 'MSG91') return 'MSG91 (India)';
+                          if (v == 'WEBHOOK') return channel == 'SMS' ? 'Custom HTTP Webhook' : 'Generic Push Webhook';
+                          if (v == 'FCM') return 'Firebase Cloud Messaging (FCM)';
+                          return v;
+                        },
+                        onChanged: (v) {
+                          if (v != null) setDlgState(() => type = v);
+                        },
+                      );
+                    },
                   ),
                   const SizedBox(height: 12),
                   TextFormField(
@@ -1076,16 +1097,12 @@ class _NotificationProviderDashboardScreenState
               Row(
                 children: [
                   Expanded(
-                    child: DropdownButtonFormField<String>(
+                    child: AppStandardDropdown<String?>(
                       value: _selectedChannelFilter,
-                      isExpanded: true,
-                      decoration: const InputDecoration(labelText: 'Channel', isDense: true, border: OutlineInputBorder()),
-                      items: const [
-                        DropdownMenuItem(value: null, child: Text('All Channels', overflow: TextOverflow.ellipsis)),
-                        DropdownMenuItem(value: 'Email', child: Text('Email', overflow: TextOverflow.ellipsis)),
-                        DropdownMenuItem(value: 'SMS', child: Text('SMS', overflow: TextOverflow.ellipsis)),
-                        DropdownMenuItem(value: 'Push', child: Text('Push', overflow: TextOverflow.ellipsis)),
-                      ],
+                      items: const [null, 'Email', 'SMS', 'Push'],
+                      labelText: 'Channel',
+                      hintText: 'All Channels',
+                      itemLabel: (c) => c ?? 'All Channels',
                       onChanged: (v) {
                         setState(() => _selectedChannelFilter = v);
                         _loadFailedNotificationsInternal().then((_) => setState(() {}));
@@ -1094,15 +1111,16 @@ class _NotificationProviderDashboardScreenState
                   ),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: DropdownButtonFormField<String>(
+                    child: AppStandardDropdown<String?>(
                       value: _selectedStatusFilter,
-                      isExpanded: true,
-                      decoration: const InputDecoration(labelText: 'Status', isDense: true, border: OutlineInputBorder()),
-                      items: const [
-                        DropdownMenuItem(value: null, child: Text('All Failed Statuses', overflow: TextOverflow.ellipsis)),
-                        DropdownMenuItem(value: 'Failed', child: Text('Failed (Awaiting Recovery)', overflow: TextOverflow.ellipsis)),
-                        DropdownMenuItem(value: 'Permanently Failed', child: Text('Permanently Failed', overflow: TextOverflow.ellipsis)),
-                      ],
+                      items: const [null, 'Failed', 'Permanently Failed'],
+                      labelText: 'Status',
+                      hintText: 'All Failed Statuses',
+                      itemLabel: (s) {
+                        if (s == null) return 'All Failed Statuses';
+                        if (s == 'Failed') return 'Failed (Awaiting Recovery)';
+                        return s;
+                      },
                       onChanged: (v) {
                         setState(() => _selectedStatusFilter = v);
                         _loadFailedNotificationsInternal().then((_) => setState(() {}));

@@ -81,7 +81,7 @@ class _RoleAndFormatFakeApi extends ApiService {
       ];
 
   @override
-  Future<List<dynamic>> getUsers({int? companyId, int? organisationId}) async => const [];
+  Future<List<dynamic>> getUsers({int? companyId, int? organisationId, int limit = 200}) async => const [];
 
   @override
   Future<List<Map<String, dynamic>>> fetchUserRoleAssignments({int? companyId, int? userId}) async => const [];
@@ -751,8 +751,9 @@ void main() {
       // Verify dark Scaffold background & crisp light backing on AppBar logo
       final scaffold = tester.widget<Scaffold>(find.byType(Scaffold).first);
       expect(scaffold.backgroundColor ?? darkTheme.scaffoldBackgroundColor, const Color(0xFF0F172A));
-      final appBarAvatar = tester.widget<CircleAvatar>(find.byType(CircleAvatar).first);
-      expect(appBarAvatar.backgroundColor, Colors.white.withValues(alpha: 0.92));
+      final navLogo = tester.widget<Container>(find.byKey(const Key('navbar_company_logo')));
+      final navLogoDec = navLogo.decoration as BoxDecoration;
+      expect(navLogoDec.color, Colors.white.withValues(alpha: 0.92));
 
       // Verify bright cloud sync icons in dark AppBar and sync banner
       final cloudIcons = tester.widgetList<Icon>(find.byIcon(Icons.cloud_done)).toList();

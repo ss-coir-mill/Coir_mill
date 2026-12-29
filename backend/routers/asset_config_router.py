@@ -3004,13 +3004,23 @@ def get_form_schema(
                     and (f.get("target") or "asset") == "asset"
                     for f in snap_data.get("fields", [])
                 )
+                live_pic_field = db.query(AssetFieldDefinition).filter(
+                    AssetFieldDefinition.asset_type_id == type_id,
+                    or_(
+                        AssetFieldDefinition.scope.in_(["system", "organization"]),
+                        and_(AssetFieldDefinition.scope == "company", AssetFieldDefinition.company_id == company_id),
+                    ),
+                    AssetFieldDefinition.is_active == True,
+                    or_(AssetFieldDefinition.target == "asset", AssetFieldDefinition.target.is_(None)),
+                    func.lower(AssetFieldDefinition.field_type) == "asset_picture",
+                ).first()
                 return DynamicFormSchemaOut(
                     asset_type=at_out,
                     sections=sec_schemas,
                     unsectioned_fields=unsectioned,
                     document_requirements=doc_reqs,
                     version_number=v_snap.version_number,
-                    has_asset_picture=has_pic_snap,
+                    has_asset_picture=has_pic_snap or (live_pic_field is not None),
                 )
             except Exception:
                 pass  # Fall back to live schema if parsing fails

@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import '../../services/api_service.dart';
 import '../../providers/company_provider.dart';
+import '../../widgets/app_standard_dropdown.dart';
 import '../../widgets/custom_scaffold.dart';
 import '../../widgets/form_validation_helper.dart';
 
@@ -598,37 +599,34 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                     Builder(
                       builder: (context) {
                         final seen = <int>{};
-                        final orgItems = <DropdownMenuItem<int>>[];
+                        final orgList = <Map<String, dynamic>>[];
                         for (final o in _organisations) {
                           final oid = o['id'] is int ? o['id'] as int : (int.tryParse(o['id']?.toString() ?? '1') ?? 1);
                           if (!seen.contains(oid)) {
                             seen.add(oid);
-                            final oname = o['name']?.toString() ?? 'Organization $oid';
-                            orgItems.add(DropdownMenuItem<int>(
-                              value: oid,
-                              child: Text(oname, overflow: TextOverflow.ellipsis),
-                            ));
+                            orgList.add({'id': oid, 'name': o['name']?.toString() ?? 'Organization $oid'});
                           }
                         }
-                        if (orgItems.isEmpty) {
-                          orgItems.add(const DropdownMenuItem<int>(
-                            value: 1,
-                            child: Text('Default Organization', overflow: TextOverflow.ellipsis),
-                          ));
+                        if (orgList.isEmpty) {
+                          orgList.add({'id': 1, 'name': 'Default Organization'});
                           seen.add(1);
                         }
                         final effectiveValue = seen.contains(selectedOrg) ? selectedOrg : seen.first;
 
-                        return DropdownButtonFormField<int>(
+                        return AppStandardDropdown<int>(
                           value: effectiveValue,
-                          isExpanded: true,
-                          decoration: appInputDecoration(
-                            label: 'Organization',
-                            required: true,
-                            prefixIcon: const Icon(Icons.corporate_fare, color: Colors.teal),
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                          ),
-                          items: orgItems,
+                          items: orgList.map((o) => o['id'] as int).toList(),
+                          labelText: 'Organization',
+                          hintText: 'Select Organization',
+                          isRequired: true,
+                          prefixIcon: Icons.corporate_fare,
+                          itemLabel: (oid) {
+                            final o = orgList.firstWhere(
+                              (item) => item['id'] == oid,
+                              orElse: () => {'name': 'Organization $oid'},
+                            );
+                            return o['name'].toString();
+                          },
                           validator: (v) => AppValidators.requiredDropdown(v, 'Organization'),
                           onChanged: (newOrg) {
                             if (newOrg != null) {
@@ -1075,23 +1073,22 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
 
                     // Organization Dropdown (only visible if user has org manage permissions and not editing self)
                     if (!isTargetSelf && (cp.isSuperAdmin || cp.hasPermission('organisation', 'manage')))
-                    DropdownButtonFormField<int>(
+                    AppStandardDropdown<int>(
                       value: selectedOrg,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Organization *',
-                        prefixIcon: Icon(Icons.corporate_fare, color: Colors.blue),
-                        border: OutlineInputBorder(),
-                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                      ),
-                      items: _organisations.map((o) {
-                        final oid = o['id'] is int ? o['id'] as int : int.parse(o['id'].toString());
-                        final oname = o['name']?.toString() ?? 'Organization $oid';
-                        return DropdownMenuItem<int>(
-                          value: oid,
-                          child: Text(oname, overflow: TextOverflow.ellipsis),
+                      items: _organisations
+                          .map((o) => o['id'] is int ? o['id'] as int : int.parse(o['id'].toString()))
+                          .toList(),
+                      labelText: 'Organization',
+                      hintText: 'Select Organization',
+                      isRequired: true,
+                      prefixIcon: Icons.corporate_fare,
+                      itemLabel: (oid) {
+                        final o = _organisations.firstWhere(
+                          (item) => (item['id'] is int ? item['id'] as int : int.parse(item['id'].toString())) == oid,
+                          orElse: () => {},
                         );
-                      }).toList(),
+                        return o['name']?.toString() ?? 'Organization $oid';
+                      },
                       onChanged: (newOrg) {
                         if (newOrg != null) {
                           setDialogState(() {
@@ -1134,29 +1131,25 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                                   : int.tryParse(availableCompanies.first['id'].toString()))
                               : null);
 
-                      return DropdownButtonFormField<int>(
+                      return AppStandardDropdown<int>(
                         value: validCompanyId,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Company *',
-                          prefixIcon: Icon(Icons.domain, color: Colors.blue),
-                          border: OutlineInputBorder(),
-                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                        ),
-                        hint: Text(
-                          availableCompanies.isEmpty
-                              ? 'No companies for this organization'
-                              : 'Select Company',
-                          style: const TextStyle(color: Colors.grey),
-                        ),
-                        items: availableCompanies.map((c) {
-                          final cid = c['id'] is int ? c['id'] as int : int.parse(c['id'].toString());
-                          final cname = c['name']?.toString() ?? 'Company $cid';
-                          return DropdownMenuItem<int>(
-                            value: cid,
-                            child: Text(cname, overflow: TextOverflow.ellipsis),
+                        items: availableCompanies
+                            .map((c) => c['id'] is int ? c['id'] as int : int.parse(c['id'].toString()))
+                            .toList(),
+                        labelText: 'Company',
+                        hintText: availableCompanies.isEmpty
+                            ? 'No companies for this organization'
+                            : 'Select Company',
+                        isRequired: true,
+                        enabled: availableCompanies.isNotEmpty,
+                        prefixIcon: Icons.domain,
+                        itemLabel: (cid) {
+                          final c = availableCompanies.firstWhere(
+                            (item) => (item['id'] is int ? item['id'] as int : int.parse(item['id'].toString())) == cid,
+                            orElse: () => {},
                           );
-                        }).toList(),
+                          return c['name']?.toString() ?? 'Company $cid';
+                        },
                         onChanged: availableCompanies.isEmpty
                             ? null
                             : (newComp) {
@@ -2019,36 +2012,30 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                           return oid == _selectedOrgFilter;
                         }) ? _selectedOrgFilter : null;
 
+                        final showAllOrgOpt = cp.isSuperAdmin;
                         return SizedBox(
                           width: 190,
-                          child: DropdownButtonFormField<int?>(
+                          child: AppStandardDropdown<int?>(
                             value: validOrgValue,
-                            isExpanded: true,
-                            decoration: InputDecoration(
-                              labelText: 'Organization',
-                              prefixIcon: const Icon(Icons.corporate_fare, size: 16),
-                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                              contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                              isDense: true,
-                            ),
-                            items: [
-                              if (cp.isSuperAdmin)
-                                const DropdownMenuItem<int?>(
-                                  value: null,
-                                  child: Text('All Organizations', overflow: TextOverflow.ellipsis),
-                                ),
-                              ...visibleOrgs.map((o) {
-                                final oid = o['id'] is int ? o['id'] as int : int.parse(o['id'].toString());
-                                return DropdownMenuItem<int?>(
-                                  value: oid,
-                                  child: Text(o['name']?.toString() ?? 'Org $oid', overflow: TextOverflow.ellipsis),
-                                );
-                              }),
+                            items: <int?>[
+                              if (showAllOrgOpt) null,
+                              ...visibleOrgs.map((o) => o['id'] is int ? o['id'] as int : int.parse(o['id'].toString())),
                             ],
+                            labelText: 'Organization',
+                            hintText: 'All Organizations',
+                            prefixIcon: Icons.corporate_fare,
+                            itemLabel: (oid) {
+                              if (oid == null) return 'All Organizations';
+                              final o = visibleOrgs.firstWhere(
+                                (item) => (item['id'] is int ? item['id'] as int : int.parse(item['id'].toString())) == oid,
+                                orElse: () => {},
+                              );
+                              return o['name']?.toString() ?? 'Org $oid';
+                            },
                             onChanged: (val) {
                               setState(() {
                                 _selectedOrgFilter = val;
-                                _selectedCompanyFilter = null; // reset company filter
+                                _selectedCompanyFilter = null;
                               });
                               _loadData();
                             },
@@ -2074,29 +2061,23 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
 
                         return SizedBox(
                           width: 190,
-                          child: DropdownButtonFormField<int?>(
+                          child: AppStandardDropdown<int?>(
                             value: validCompanyValue,
-                            isExpanded: true,
-                            decoration: InputDecoration(
-                              labelText: 'Company',
-                              prefixIcon: const Icon(Icons.domain, size: 16),
-                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                              contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                              isDense: true,
-                            ),
-                            items: [
-                              const DropdownMenuItem<int?>(
-                                value: null,
-                                child: Text('All Companies', overflow: TextOverflow.ellipsis),
-                              ),
-                              ...visibleComps.map((c) {
-                                final cid = c['id'] is int ? c['id'] as int : int.parse(c['id'].toString());
-                                return DropdownMenuItem<int?>(
-                                  value: cid,
-                                  child: Text(c['name']?.toString() ?? 'Company $cid', overflow: TextOverflow.ellipsis),
-                                );
-                              }),
+                            items: <int?>[
+                              null,
+                              ...visibleComps.map((c) => c['id'] is int ? c['id'] as int : int.parse(c['id'].toString())),
                             ],
+                            labelText: 'Company',
+                            hintText: 'All Companies',
+                            prefixIcon: Icons.domain,
+                            itemLabel: (cid) {
+                              if (cid == null) return 'All Companies';
+                              final c = visibleComps.firstWhere(
+                                (item) => (item['id'] is int ? item['id'] as int : int.parse(item['id'].toString())) == cid,
+                                orElse: () => {},
+                              );
+                              return c['name']?.toString() ?? 'Company $cid';
+                            },
                             onChanged: (val) {
                               setState(() => _selectedCompanyFilter = val);
                               _loadData();
@@ -2107,22 +2088,15 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
 
                       // Status Filter
                       SizedBox(
-                        width: 130,
-                        child: DropdownButtonFormField<String>(
+                        width: 145,
+                        child: AppStandardDropdown<String>(
                           value: _selectedStatusFilter,
-                          isExpanded: true,
-                          decoration: InputDecoration(
-                            labelText: 'Status',
-                            prefixIcon: const Icon(Icons.filter_alt, size: 16),
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                            isDense: true,
-                          ),
-                          items: const [
-                            DropdownMenuItem(value: 'All', child: Text('All Status')),
-                            DropdownMenuItem(value: 'Active', child: Text('Active')),
-                            DropdownMenuItem(value: 'Inactive', child: Text('Inactive')),
-                          ],
+                          items: const ['All', 'Active', 'Inactive'],
+                          labelText: 'Status',
+                          hintText: 'All Status',
+                          prefixIcon: Icons.filter_alt,
+                          enableSearch: false,
+                          itemLabel: (v) => v == 'All' ? 'All Status' : v,
                           onChanged: (val) {
                             if (val != null) setState(() => _selectedStatusFilter = val);
                           },

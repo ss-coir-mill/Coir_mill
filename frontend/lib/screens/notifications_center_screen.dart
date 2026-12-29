@@ -1,11 +1,15 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/company_provider.dart';
 import '../services/api_service.dart';
+import '../services/device_permission_service.dart';
 import '../services/format_service.dart';
 import '../services/inapp_notification_service.dart';
+import '../services/local_notification_service.dart';
+import '../widgets/app_standard_dropdown.dart';
 import '../widgets/app_update_dialog.dart';
 import '../widgets/asset_picture_widget.dart';
 import 'admin/company_management_screen.dart';
@@ -24,6 +28,122 @@ import 'inventory_screen.dart';
 class NotificationsCenterScreen extends StatefulWidget {
   const NotificationsCenterScreen({super.key});
 
+  /// Shared RBAC-guarded navigation handler used both by in-app card taps
+  /// and by external Android/Web/Windows notification taps.
+  static Future<void> openNotificationPayload(
+    BuildContext context,
+    Map<String, dynamic> item,
+  ) async {
+    final id = (item['id'] as num?)?.toInt();
+    if (id != null && item['is_read'] != true) {
+      await InAppNotificationFeed.instance.markRead(id, read: true);
+    }
+    if (!context.mounted) return;
+
+    final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+    final nType = (item['notification_type'] ?? '').toString().toLowerCase();
+    final route = (item['target_route'] ?? '').toString().toLowerCase();
+    final reqPerm = item['required_permission']?.toString();
+    final params = item['target_params'] is Map
+        ? Map<String, dynamic>.from(item['target_params'] as Map)
+        : <String, dynamic>{};
+
+    if (nType == 'app_update' || route == 'app.update') {
+      if (kIsWeb) return;
+      await checkAndPromptForAppUpdate(
+        context,
+        forceCheck: true,
+        showUpToDateToast: true,
+      );
+      return;
+    }
+
+    if (reqPerm != null &&
+        reqPerm.trim().isNotEmpty &&
+        !companyProvider.hasSuperAdminAuthority) {
+      final parts = reqPerm.split('.');
+      final mod = parts.first;
+      final act = parts.length > 1 ? parts[1] : 'read';
+      if (!companyProvider.hasPermission(mod, act) &&
+          !companyProvider.hasModuleAccess(mod)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('You do not have permission to open this record.'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+        return;
+      }
+    }
+
+    final targetCompanyId = (item['company_id'] as num?)?.toInt() ??
+        (params['company_id'] as num?)?.toInt();
+    if (targetCompanyId != null &&
+        targetCompanyId > 0 &&
+        companyProvider.currentCompanyId != targetCompanyId) {
+      final match = companyProvider.availableCompanies.firstWhere(
+        (c) => (c['id'] as num?)?.toInt() == targetCompanyId,
+        orElse: () => {},
+      );
+      if (match.isNotEmpty) {
+        final api = Provider.of<ApiService>(context, listen: false);
+        await companyProvider.setActiveCompany(api, match);
+      }
+    }
+    if (!context.mounted) return;
+
+    final int? entityId = (item['entity_id'] as num?)?.toInt() ??
+        (params['asset_id'] as num?)?.toInt();
+
+    Widget? destination;
+    if (route == 'assets.detail' && entityId != null) {
+      destination = AssetDetailScreen(assetId: entityId);
+    } else if (route.startsWith('assets.maintenance')) {
+      destination = const UniversalAssetHomeScreen(initialTabIndex: 1);
+    } else if (route.startsWith('assets.')) {
+      destination = const UniversalAssetHomeScreen(initialTabIndex: 0);
+    } else if (route == 'hr.attendance') {
+      destination = const AttendanceViewScreen();
+    } else if (route == 'hr.payroll') {
+      destination = const HrEmployeesScreen(initialTabIndex: 2);
+    } else if (route == 'hr.job_work') {
+      destination = const HrEmployeesScreen(initialTabIndex: 1);
+    } else if (route.startsWith('hr.')) {
+      destination = const HrEmployeesScreen(initialTabIndex: 0);
+    } else if (route.startsWith('sales.')) {
+      destination = const BillingScreen(initialTabName: 'Sales');
+    } else if (route.startsWith('purchases.')) {
+      destination = const BillingScreen(initialTabName: 'Purchases');
+    } else if (route.startsWith('inventory.')) {
+      destination = const InventoryScreen();
+    } else if (route == 'ledger.periods') {
+      destination = const FinancialPeriodLedgerScreen();
+    } else if (route.startsWith('ledger.')) {
+      destination = const DailyLedgerScreen();
+    } else if (route == 'org.management') {
+      destination = const OrganizationManagementScreen();
+    } else if (route == 'org.companies') {
+      destination = const CompanyManagementScreen();
+    } else if (route == 'org.users') {
+      destination = const UserManagementScreen();
+    } else if (route == 'org.roles') {
+      destination = const RoleManagementScreen();
+    }
+
+    if (destination != null) {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => destination!),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${item['module'] ?? 'Activity'}: ${item['title'] ?? ''}'),
+        ),
+      );
+    }
+  }
+
   @override
   State<NotificationsCenterScreen> createState() =>
       _NotificationsCenterScreenState();
@@ -41,9 +161,10 @@ class _NotificationsCenterScreenState extends State<NotificationsCenterScreen> {
   int _page = 1;
   int _total = 0;
   String? _error;
+  bool _outsideNotifEnabled = true;
 
   String _selectedReadFilter = 'ALL'; // ALL, UNREAD, READ
-  String _selectedType = 'ALL'; // ALL, activity, asset_expiry, app_update
+  String _selectedType = 'ALL'; // ALL, activity, asset_expiry
   String _selectedModule = 'ALL';
   int? _selectedCompanyId;
   int? _selectedActorId;
@@ -54,7 +175,16 @@ class _NotificationsCenterScreenState extends State<NotificationsCenterScreen> {
   @override
   void initState() {
     super.initState();
+    _initNotificationPrefs();
     _loadNotifications(reset: true, syncExpiries: true);
+  }
+
+  Future<void> _initNotificationPrefs() async {
+    final enabled = await LocalNotificationService.instance.isOutsideNotificationsEnabled();
+    await DevicePermissionService.instance.refreshStatuses();
+    if (mounted) {
+      setState(() => _outsideNotifEnabled = enabled);
+    }
   }
 
   @override
@@ -100,6 +230,7 @@ class _NotificationsCenterScreenState extends State<NotificationsCenterScreen> {
       final rawItems = (res['items'] as List<dynamic>? ?? [])
           .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))
+          .where((e) => !kIsWeb || (e['notification_type'] ?? '').toString().toLowerCase() != 'app_update')
           .toList();
 
       final rawModules = (res['available_modules'] as List<dynamic>? ?? [])
@@ -181,127 +312,19 @@ class _NotificationsCenterScreenState extends State<NotificationsCenterScreen> {
   }
 
   Future<void> _handleTapNotification(Map<String, dynamic> item) async {
-    final id = (item['id'] as num?)?.toInt();
-    if (id != null && item['is_read'] != true) {
-      await InAppNotificationFeed.instance.markRead(id, read: true);
-      if (mounted) setState(() => item['is_read'] = true);
+    if (item['is_read'] != true && mounted) {
+      setState(() => item['is_read'] = true);
     }
-    if (!mounted) return;
-
-    final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
-    final nType = (item['notification_type'] ?? '').toString().toLowerCase();
-    final route = (item['target_route'] ?? '').toString().toLowerCase();
-    final reqPerm = item['required_permission']?.toString();
-    final params = item['target_params'] is Map
-        ? Map<String, dynamic>.from(item['target_params'] as Map)
-        : <String, dynamic>{};
-
-    if (nType == 'app_update' || route == 'app.update') {
-      await checkAndPromptForAppUpdate(
-        context,
-        forceCheck: true,
-        showUpToDateToast: true,
-      );
-      return;
-    }
-
-    if (reqPerm != null &&
-        reqPerm.trim().isNotEmpty &&
-        !companyProvider.hasSuperAdminAuthority) {
-      final parts = reqPerm.split('.');
-      final mod = parts.first;
-      final act = parts.length > 1 ? parts[1] : 'read';
-      if (!companyProvider.hasPermission(mod, act) &&
-          !companyProvider.hasModuleAccess(mod)) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('You do not have permission to open this record.'),
-            backgroundColor: Colors.orange,
-          ),
-        );
-        return;
-      }
-    }
-
-    // Switch company context if authorized org/admin clicks a notification from another company
-    final targetCompanyId = (item['company_id'] as num?)?.toInt() ??
-        (params['company_id'] as num?)?.toInt();
-    if (targetCompanyId != null &&
-        targetCompanyId > 0 &&
-        companyProvider.currentCompanyId != targetCompanyId) {
-      final match = companyProvider.availableCompanies.firstWhere(
-        (c) => (c['id'] as num?)?.toInt() == targetCompanyId,
-        orElse: () => {},
-      );
-      if (match.isNotEmpty) {
-        final api = Provider.of<ApiService>(context, listen: false);
-        await companyProvider.setActiveCompany(api, match);
-      }
-    }
-    if (!mounted) return;
-
-    final int? entityId = (item['entity_id'] as num?)?.toInt() ??
-        (params['asset_id'] as num?)?.toInt();
-
-    Widget? destination;
-    if (route == 'assets.detail' && entityId != null) {
-      destination = AssetDetailScreen(assetId: entityId);
-    } else if (route.startsWith('assets.maintenance')) {
-      destination = const UniversalAssetHomeScreen(initialTabIndex: 1);
-    } else if (route.startsWith('assets.')) {
-      destination = const UniversalAssetHomeScreen(initialTabIndex: 0);
-    } else if (route == 'hr.attendance') {
-      destination = const AttendanceViewScreen();
-    } else if (route == 'hr.payroll') {
-      destination = const HrEmployeesScreen(initialTabIndex: 2);
-    } else if (route == 'hr.job_work') {
-      destination = const HrEmployeesScreen(initialTabIndex: 1);
-    } else if (route.startsWith('hr.')) {
-      destination = const HrEmployeesScreen(initialTabIndex: 0);
-    } else if (route.startsWith('sales.')) {
-      destination = const BillingScreen(initialTabName: 'Sales');
-    } else if (route.startsWith('purchases.')) {
-      destination = const BillingScreen(initialTabName: 'Purchases');
-    } else if (route.startsWith('inventory.')) {
-      destination = const InventoryScreen();
-    } else if (route == 'ledger.periods') {
-      destination = const FinancialPeriodLedgerScreen();
-    } else if (route.startsWith('ledger.')) {
-      destination = const DailyLedgerScreen();
-    } else if (route == 'org.management') {
-      destination = const OrganizationManagementScreen();
-    } else if (route == 'org.companies') {
-      destination = const CompanyManagementScreen();
-    } else if (route == 'org.users') {
-      destination = const UserManagementScreen();
-    } else if (route == 'org.roles') {
-      destination = const RoleManagementScreen();
-    }
-
-    if (destination != null) {
-      Navigator.push(
-        context,
-        MaterialPageRoute(builder: (_) => destination!),
-      );
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('${item['module'] ?? 'Activity'}: ${item['title'] ?? ''}'),
-        ),
-      );
-    }
+    await NotificationsCenterScreen.openNotificationPayload(context, item);
   }
 
-  String _resolvePhotoUrl(String? raw, String baseUrl) {
-    if (raw == null || raw.trim().isEmpty) return '';
+  ImageProvider? _resolveActorAvatarProvider(String? raw, ApiService api) {
+    if (raw == null || raw.trim().isEmpty) return null;
     final trimmed = raw.trim();
-    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-      return trimmed;
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.startsWith('/')) {
+      return api.buildMediaImageProvider(trimmed);
     }
-    if (trimmed.startsWith('/')) {
-      return '$baseUrl$trimmed';
-    }
-    return '$baseUrl/auth/profile-photo/$trimmed';
+    return api.buildMediaImageProvider('/uploads/avatars/$trimmed');
   }
 
   Color _actionBadgeColor(String action, String nType) {
@@ -361,20 +384,24 @@ class _NotificationsCenterScreenState extends State<NotificationsCenterScreen> {
     }
 
     final actorName = (item['actor_name'] ?? 'System').toString();
-    final photoUrl = _resolvePhotoUrl(item['actor_profile_photo']?.toString(), baseUrl);
+    final api = Provider.of<ApiService>(context, listen: false);
+    final rawPic = (item['actor_profile_pic'] ?? item['actor_profile_photo'])?.toString();
+    final imgProvider = _resolveActorAvatarProvider(rawPic, api);
     return CircleAvatar(
       radius: 22,
       backgroundColor: Colors.teal.shade50,
-      backgroundImage: photoUrl.isNotEmpty ? NetworkImage(photoUrl) : null,
-      onBackgroundImageError: photoUrl.isNotEmpty ? (_, __) {} : null,
-      child: photoUrl.isEmpty
-          ? Text(
-              _initials(actorName),
-              style: TextStyle(
-                color: Colors.teal.shade800,
-                fontWeight: FontWeight.bold,
-              ),
-            )
+      backgroundImage: imgProvider,
+      onBackgroundImageError: imgProvider != null ? (_, __) {} : null,
+      child: imgProvider == null
+          ? (actorName.trim().isEmpty || actorName.trim().toLowerCase() == 'system'
+              ? Icon(Icons.person_outline, color: Colors.teal.shade800, size: 22)
+              : Text(
+                  _initials(actorName),
+                  style: TextStyle(
+                    color: Colors.teal.shade800,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ))
           : null,
     );
   }
@@ -404,14 +431,13 @@ class _NotificationsCenterScreenState extends State<NotificationsCenterScreen> {
             companies.length > 1;
     final moduleOptions = <String>{
       'ALL',
-      ..._availableModules,
+      ..._availableModules.where((m) => m != 'System Updates'),
       'HR & Payroll',
       'Sales',
       'Purchases',
       'Inventory & Production',
       'Daily Ledger',
       'Asset Management',
-      'System Updates',
     }.toList();
 
     return Scaffold(
@@ -522,15 +548,110 @@ class _NotificationsCenterScreenState extends State<NotificationsCenterScreen> {
                           _loadNotifications(reset: true);
                         },
                       ),
-                      ChoiceChip(
-                        label: const Text('App Updates'),
-                        selected: _selectedType == 'app_update',
-                        onSelected: (v) {
-                          setState(() => _selectedType = v ? 'app_update' : 'ALL');
-                          _loadNotifications(reset: true);
-                        },
-                      ),
                     ],
+                  ),
+                  const SizedBox(height: 8),
+                  ListenableBuilder(
+                    listenable: DevicePermissionService.instance,
+                    builder: (permCtx, _) {
+                      final permStatus = DevicePermissionService.instance.notifications;
+                      final needsPerm = permStatus == AppDevicePermStatus.notDetermined ||
+                          permStatus == AppDevicePermStatus.denied ||
+                          permStatus == AppDevicePermStatus.permanentlyDenied;
+                      return Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: needsPerm ? Colors.amber.shade50 : Colors.teal.shade50.withValues(alpha: 0.65),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: needsPerm ? Colors.amber.shade300 : Colors.teal.shade200,
+                          ),
+                        ),
+                        child: Wrap(
+                          spacing: 10,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          alignment: WrapAlignment.spaceBetween,
+                          children: [
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  _outsideNotifEnabled && !needsPerm
+                                      ? Icons.notifications_active_outlined
+                                      : Icons.notifications_paused_outlined,
+                                  size: 17,
+                                  color: needsPerm ? Colors.amber.shade900 : Colors.teal.shade800,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  needsPerm
+                                      ? (permStatus == AppDevicePermStatus.permanentlyDenied
+                                          ? 'System alerts blocked (${DevicePermissionService.statusLabel(permStatus)})'
+                                          : 'Allow outside-app alerts')
+                                      : 'Outside-app alerts: ${_outsideNotifEnabled ? "On" : "Paused"}',
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                ),
+                              ],
+                            ),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (needsPerm)
+                                  TextButton(
+                                    style: TextButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                                    ),
+                                    onPressed: () async {
+                                      if (permStatus == AppDevicePermStatus.permanentlyDenied) {
+                                        if (DevicePermissionService.isAndroidRuntime()) {
+                                          await DevicePermissionService.instance.openDeviceAppSettings();
+                                        }
+                                        if (mounted) {
+                                          ScaffoldMessenger.of(context).showSnackBar(
+                                            SnackBar(
+                                              content: Text(LocalNotificationService.permissionGuidanceText()),
+                                              duration: const Duration(seconds: 5),
+                                            ),
+                                          );
+                                        }
+                                      } else {
+                                        final res = await DevicePermissionService.instance.requestPermission('notifications');
+                                        if (mounted && (res == AppDevicePermStatus.denied || res == AppDevicePermStatus.permanentlyDenied)) {
+                                          ScaffoldMessenger.of(context).showSnackBar(
+                                            SnackBar(
+                                              content: Text(LocalNotificationService.permissionGuidanceText()),
+                                              duration: const Duration(seconds: 5),
+                                            ),
+                                          );
+                                        }
+                                      }
+                                    },
+                                    child: Text(
+                                      permStatus == AppDevicePermStatus.permanentlyDenied
+                                          ? (DevicePermissionService.isAndroidRuntime() ? 'Open Settings' : 'How to Enable')
+                                          : 'Enable',
+                                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                                    ),
+                                  ),
+                                Switch.adaptive(
+                                  value: _outsideNotifEnabled,
+                                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  onChanged: (val) async {
+                                    await LocalNotificationService.instance.setOutsideNotificationsEnabled(val);
+                                    if (val && needsPerm && permStatus != AppDevicePermStatus.permanentlyDenied) {
+                                      await DevicePermissionService.instance.requestPermission('notifications');
+                                    }
+                                    if (mounted) setState(() => _outsideNotifEnabled = val);
+                                  },
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      );
+                    },
                   ),
                   if (_filtersExpanded) ...[
                     const SizedBox(height: 10),
@@ -540,25 +661,14 @@ class _NotificationsCenterScreenState extends State<NotificationsCenterScreen> {
                       children: [
                         SizedBox(
                           width: 190,
-                          child: DropdownButtonFormField<String>(
+                          child: AppStandardDropdown<String>(
                             value: moduleOptions.contains(_selectedModule)
                                 ? _selectedModule
                                 : 'ALL',
-                            isExpanded: true,
-                            decoration: const InputDecoration(
-                              labelText: 'Module',
-                              isDense: true,
-                              border: OutlineInputBorder(),
-                            ),
-                            items: moduleOptions
-                                .map((m) => DropdownMenuItem(
-                                      value: m,
-                                      child: Text(
-                                        m == 'ALL' ? 'All Modules' : m,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ))
-                                .toList(),
+                            items: moduleOptions,
+                            labelText: 'Module',
+                            hintText: 'Select Module',
+                            itemLabel: (m) => m == 'ALL' ? 'All Modules' : m,
                             onChanged: (v) {
                               setState(() => _selectedModule = v ?? 'ALL');
                               _loadNotifications(reset: true);
@@ -568,30 +678,24 @@ class _NotificationsCenterScreenState extends State<NotificationsCenterScreen> {
                         if (showCompanyFilter)
                           SizedBox(
                             width: 210,
-                            child: DropdownButtonFormField<int?>(
+                            child: AppStandardDropdown<int?>(
                               value: _selectedCompanyId,
-                              isExpanded: true,
-                              decoration: const InputDecoration(
-                                labelText: 'Company',
-                                isDense: true,
-                                border: OutlineInputBorder(),
-                              ),
-                              items: [
-                                const DropdownMenuItem<int?>(
-                                  value: null,
-                                  child: Text('All Authorized Companies'),
-                                ),
-                                ...companies.map((c) {
-                                  final cid = (c['id'] as num?)?.toInt();
-                                  return DropdownMenuItem<int?>(
-                                    value: cid,
-                                    child: Text(
-                                      c['name']?.toString() ?? 'Company $cid',
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  );
-                                }),
+                              items: <int?>[
+                                null,
+                                ...companies
+                                    .map((c) => (c['id'] as num?)?.toInt())
+                                    .whereType<int>(),
                               ],
+                              labelText: 'Company',
+                              hintText: 'All Authorized Companies',
+                              itemLabel: (cid) {
+                                if (cid == null) return 'All Authorized Companies';
+                                final match = companies.firstWhere(
+                                  (c) => (c['id'] as num?)?.toInt() == cid,
+                                  orElse: () => {},
+                                );
+                                return match['name']?.toString() ?? 'Company $cid';
+                              },
                               onChanged: (v) {
                                 setState(() => _selectedCompanyId = v);
                                 _loadNotifications(reset: true);
@@ -601,30 +705,24 @@ class _NotificationsCenterScreenState extends State<NotificationsCenterScreen> {
                         if (_availableActors.isNotEmpty)
                           SizedBox(
                             width: 185,
-                            child: DropdownButtonFormField<int?>(
+                            child: AppStandardDropdown<int?>(
                               value: _selectedActorId,
-                              isExpanded: true,
-                              decoration: const InputDecoration(
-                                labelText: 'Performed By',
-                                isDense: true,
-                                border: OutlineInputBorder(),
-                              ),
-                              items: [
-                                const DropdownMenuItem<int?>(
-                                  value: null,
-                                  child: Text('Any User'),
-                                ),
-                                ..._availableActors.map((a) {
-                                  final aid = (a['id'] as num?)?.toInt();
-                                  return DropdownMenuItem<int?>(
-                                    value: aid,
-                                    child: Text(
-                                      a['name']?.toString() ?? 'User $aid',
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  );
-                                }),
+                              items: <int?>[
+                                null,
+                                ..._availableActors
+                                    .map((a) => (a['id'] as num?)?.toInt())
+                                    .whereType<int>(),
                               ],
+                              labelText: 'Performed By',
+                              hintText: 'Any User',
+                              itemLabel: (aid) {
+                                if (aid == null) return 'Any User';
+                                final match = _availableActors.firstWhere(
+                                  (a) => (a['id'] as num?)?.toInt() == aid,
+                                  orElse: () => {},
+                                );
+                                return match['name']?.toString() ?? 'User $aid';
+                              },
                               onChanged: (v) {
                                 setState(() => _selectedActorId = v);
                                 _loadNotifications(reset: true);
@@ -935,7 +1033,7 @@ class _NotificationsCenterScreenState extends State<NotificationsCenterScreen> {
                                                       ),
                                                   ],
                                                 ),
-                                                if (nType == 'app_update') ...[
+                                                if (!kIsWeb && nType == 'app_update') ...[
                                                   const SizedBox(height: 8),
                                                   FilledButton.icon(
                                                     icon: const Icon(Icons.system_update, size: 16),

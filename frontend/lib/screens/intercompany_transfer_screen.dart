@@ -7,6 +7,7 @@ import '../providers/company_provider.dart';
 import '../services/api_service.dart';
 import '../services/format_service.dart';
 import '../services/transaction_service.dart';
+import '../widgets/app_standard_dropdown.dart';
 import '../widgets/custom_scaffold.dart';
 import '../widgets/form_validation_helper.dart';
 import '../widgets/payment_splits_editor.dart';
@@ -736,36 +737,28 @@ class _IntercompanyTransferScreenState
                                     ),
                                   )
                                 else
-                                  DropdownButtonFormField<int>(
+                                  AppStandardDropdown<int>(
                                     key: const Key('ict_target_company_dropdown'),
-                                    initialValue: _selectedTargetCompanyId,
-                                    isExpanded: true,
-                                    decoration: appInputDecoration(
-                                      label: 'To Company (Same Organization)',
-                                      required: true,
-                                      hintText: 'Select destination company',
-                                      prefixIcon: const Icon(Icons.business),
-                                    ),
-                                    items: _targetCompanies.map((c) {
-                                      final id = (c['id'] as num?)?.toInt();
-                                      final name =
-                                          (c['name'] ?? 'Company').toString();
-                                      final code = (c['code'] ?? '').toString();
-                                      final isSelf =
-                                          c['is_current_company'] == true;
-                                      final baseName = code.isNotEmpty
-                                          ? '$name ($code)'
-                                          : name;
-                                      return DropdownMenuItem<int>(
-                                        value: id,
-                                        child: Text(
-                                          isSelf
-                                              ? '$baseName (This Company)'
-                                              : baseName,
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
+                                    value: _selectedTargetCompanyId,
+                                    items: _targetCompanies
+                                        .map((c) => (c['id'] as num?)?.toInt())
+                                        .whereType<int>()
+                                        .toList(),
+                                    labelText: 'To Company (Same Organization)',
+                                    hintText: 'Select destination company',
+                                    isRequired: true,
+                                    prefixIcon: Icons.business,
+                                    itemLabel: (id) {
+                                      final c = _targetCompanies.firstWhere(
+                                        (item) => (item['id'] as num?)?.toInt() == id,
+                                        orElse: () => {},
                                       );
-                                    }).toList(),
+                                      final name = (c['name'] ?? 'Company').toString();
+                                      final code = (c['code'] ?? '').toString();
+                                      final isSelf = c['is_current_company'] == true;
+                                      final baseName = code.isNotEmpty ? '$name ($code)' : name;
+                                      return isSelf ? '$baseName (This Company)' : baseName;
+                                    },
                                     onChanged: (val) => setState(() {
                                       _selectedTargetCompanyId = val;
                                       _syncTargetCompanyAccounts(val);

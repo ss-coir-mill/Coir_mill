@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../providers/company_provider.dart';
 import '../services/api_service.dart';
 import '../services/format_service.dart';
+import '../widgets/app_standard_dropdown.dart';
 import '../widgets/form_validation_helper.dart';
 
 class FinancialPeriodLedgerScreen extends StatefulWidget {
@@ -297,19 +298,25 @@ class _FinancialPeriodLedgerScreenState
                       validator: (v) => AppValidators.requiredText(v, 'Period Name'),
                     ),
                     const SizedBox(height: 12),
-                    DropdownButtonFormField<int>(
+                    AppStandardDropdown<int>(
                       value: fyMonth,
-                      isExpanded: true,
-                      decoration: appInputDecoration(
-                        label: 'Financial Year Start Month',
-                        required: true,
-                      ),
-                      items: const [
-                        DropdownMenuItem(value: 4, child: Text('April – March (India FY)', overflow: TextOverflow.ellipsis)),
-                        DropdownMenuItem(value: 1, child: Text('January – December (Calendar)', overflow: TextOverflow.ellipsis)),
-                        DropdownMenuItem(value: 7, child: Text('July – June', overflow: TextOverflow.ellipsis)),
-                        DropdownMenuItem(value: 10, child: Text('October – September', overflow: TextOverflow.ellipsis)),
-                      ],
+                      items: const [4, 1, 7, 10],
+                      labelText: 'Financial Year Start Month',
+                      hintText: 'Select Financial Year Start Month',
+                      isRequired: true,
+                      enableSearch: false,
+                      itemLabel: (m) {
+                        switch (m) {
+                          case 1:
+                            return 'January – December (Calendar)';
+                          case 7:
+                            return 'July – June';
+                          case 10:
+                            return 'October – September';
+                          default:
+                            return 'April – March (India FY)';
+                        }
+                      },
                       onChanged: (val) async {
                         if (val == null) return;
                         try {
@@ -534,43 +541,35 @@ class _FinancialPeriodLedgerScreenState
                       ),
                     ),
                     const SizedBox(height: 10),
-                    DropdownButtonFormField<String>(
+                    AppStandardDropdown<String>(
                       value: direction,
-                      isExpanded: true,
-                      decoration: appInputDecoration(
-                        label: 'Balance Direction',
-                        required: true,
-                      ),
-                      items: [
-                        DropdownMenuItem(
-                          value: 'debit',
-                          child: Text(
-                            _entityType == 'vendor'
-                                ? 'Debit (Vendor Advance / Receivable)'
-                                : (_entityType == 'client'
-                                    ? 'Debit (Receivable from Client)'
-                                    : (_entityType == 'employee_advance'
-                                        ? 'Debit (Advance Recoverable)'
-                                        : (_entityType == 'other_party'
-                                            ? 'Debit (Receivable from Party)'
-                                            : 'Debit (Available Balance)'))),
-                          ),
-                        ),
-                        DropdownMenuItem(
-                          value: 'credit',
-                          child: Text(
-                            _entityType == 'vendor'
-                                ? 'Credit (Payable to Vendor)'
-                                : (_entityType == 'client'
-                                    ? 'Credit (Client Advance / Payable)'
-                                    : (_entityType == 'employee_advance'
-                                        ? 'Credit (Owed to Employee)'
-                                        : (_entityType == 'other_party'
-                                            ? 'Credit (Payable to Party)'
-                                            : 'Credit (Overdrawn / Negative)'))),
-                          ),
-                        ),
-                      ],
+                      items: const ['debit', 'credit'],
+                      labelText: 'Balance Direction',
+                      hintText: 'Select Balance Direction',
+                      isRequired: true,
+                      enableSearch: false,
+                      itemLabel: (d) {
+                        if (d == 'debit') {
+                          return _entityType == 'vendor'
+                              ? 'Debit (Vendor Advance / Receivable)'
+                              : (_entityType == 'client'
+                                  ? 'Debit (Receivable from Client)'
+                                  : (_entityType == 'employee_advance'
+                                      ? 'Debit (Advance Recoverable)'
+                                      : (_entityType == 'other_party'
+                                          ? 'Debit (Receivable from Party)'
+                                          : 'Debit (Available Balance)')));
+                        }
+                        return _entityType == 'vendor'
+                            ? 'Credit (Payable to Vendor)'
+                            : (_entityType == 'client'
+                                ? 'Credit (Client Advance / Payable)'
+                                : (_entityType == 'employee_advance'
+                                    ? 'Credit (Owed to Employee)'
+                                    : (_entityType == 'other_party'
+                                        ? 'Credit (Payable to Party)'
+                                        : 'Credit (Overdrawn / Negative)')));
+                      },
                       validator: (v) => AppValidators.requiredDropdown(v, 'Balance Direction'),
                       onChanged: (v) {
                         if (v != null) {
@@ -1135,27 +1134,21 @@ class _FinancialPeriodLedgerScreenState
                       minWidth: 180,
                       maxWidth: (MediaQuery.sizeOf(context).width - 24).clamp(180.0, 280.0),
                     ),
-                    child: DropdownButtonFormField<int>(
+                    child: AppStandardDropdown<int>(
                       value: _effectiveCompanyId,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Company',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
                       items: _selectableCompanies
-                          .map(
-                            (c) => DropdownMenuItem<int>(
-                              value: c['id'] is int ? c['id'] as int : int.tryParse(c['id']?.toString() ?? ''),
-                              child: Text(
-                                (c['name'] ?? c['company_name'] ?? 'Company #${c['id']}').toString(),
-                                overflow: TextOverflow.ellipsis,
-                                maxLines: 1,
-                              ),
-                            ),
-                          )
-                          .where((item) => item.value != null)
+                          .map((c) => c['id'] is int ? c['id'] as int : int.tryParse(c['id']?.toString() ?? ''))
+                          .whereType<int>()
                           .toList(),
+                      labelText: 'Company',
+                      hintText: 'Select Company',
+                      itemLabel: (cid) {
+                        final match = _selectableCompanies.firstWhere(
+                          (c) => (c['id'] is int ? c['id'] as int : int.tryParse(c['id']?.toString() ?? '')) == cid,
+                          orElse: () => {},
+                        );
+                        return (match['name'] ?? match['company_name'] ?? 'Company #$cid').toString();
+                      },
                       onChanged: (val) {
                         if (val == null || val == _effectiveCompanyId) return;
                         setState(() {
@@ -1180,26 +1173,19 @@ class _FinancialPeriodLedgerScreenState
                       minWidth: 200,
                       maxWidth: (MediaQuery.sizeOf(context).width - 24).clamp(200.0, 340.0),
                     ),
-                    child: DropdownButtonFormField<int>(
+                    child: AppStandardDropdown<int>(
                       value: _selectedPeriodId,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Financial Period',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                      items: _periods
-                          .map(
-                            (p) => DropdownMenuItem<int>(
-                              value: p['id'] as int,
-                              child: Text(
-                                '${p['name']} (${FormatService.formatDate(p['start_date'])} – ${FormatService.formatDate(p['end_date'])}) [${p['status']}]',
-                                overflow: TextOverflow.ellipsis,
-                                maxLines: 1,
-                              ),
-                            ),
-                          )
-                          .toList(),
+                      items: _periods.map((p) => p['id'] as int).toList(),
+                      labelText: 'Financial Period',
+                      hintText: 'Select Financial Period',
+                      itemLabel: (pid) {
+                        final p = _periods.firstWhere(
+                          (item) => item['id'] == pid,
+                          orElse: () => {},
+                        );
+                        if (p.isEmpty) return 'Period #$pid';
+                        return '${p['name']} (${FormatService.formatDate(p['start_date'])} – ${FormatService.formatDate(p['end_date'])}) [${p['status']}]';
+                      },
                       onChanged: (val) {
                         if (val == null) return;
                         setState(() {

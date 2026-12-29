@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../../services/api_service.dart';
 import '../../services/format_service.dart';
 import '../../providers/company_provider.dart';
+import '../../widgets/app_standard_dropdown.dart';
 import '../../widgets/custom_scaffold.dart';
 
 class UserRoleAssignmentScreen extends StatefulWidget {
@@ -439,24 +440,27 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                     const Text('Select User *',
                         style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                     const SizedBox(height: 4),
-                    DropdownButtonFormField<int>(
-                      value: selectedUserId,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        prefixIcon: Icon(Icons.person, color: Colors.teal),
-                        border: OutlineInputBorder(),
-                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                      ),
-                      items: visibleUsers.map((u) {
-                        final uid = u['id'] is int ? u['id'] as int : int.parse(u['id'].toString());
+                    AppStandardDropdown<int>(
+                      value: visibleUsers.any((u) => (u['id'] is int ? u['id'] as int : int.parse(u['id'].toString())) == selectedUserId)
+                          ? selectedUserId
+                          : null,
+                      items: visibleUsers
+                          .map((u) => u['id'] is int ? u['id'] as int : int.parse(u['id'].toString()))
+                          .toList(),
+                      labelText: 'Select User',
+                      hintText: 'Choose User',
+                      isRequired: true,
+                      enabled: !isEdit,
+                      prefixIcon: Icons.person,
+                      itemLabel: (uid) {
+                        final u = visibleUsers.firstWhere(
+                          (e) => (e['id'] is int ? e['id'] as int : int.parse(e['id'].toString())) == uid,
+                          orElse: () => <String, dynamic>{},
+                        );
                         final uname = u['username']?.toString() ?? 'User #$uid';
                         final fullName = u['name']?.toString() ?? '';
-                        final label = fullName.isNotEmpty ? '$fullName (@$uname)' : uname;
-                        return DropdownMenuItem<int>(
-                          value: uid,
-                          child: Text(label, overflow: TextOverflow.ellipsis),
-                        );
-                      }).toList(),
+                        return fullName.isNotEmpty ? '$fullName (@$uname)' : uname;
+                      },
                       onChanged: isEdit
                           ? null
                           : (val) {
@@ -465,7 +469,6 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                                 allowedCompanies = companiesForUser(val);
                                 final uOrg = orgIdForUser(val);
                                 final uRoles = rolesForCompanyAndOrg(null, uOrg);
-                                // If selected role is not valid for new user's org, reset it
                                 if (selectedRoleId != null && !uRoles.any((r) =>
                                     (r['id'] is int ? r['id'] : int.tryParse(r['id'].toString())) == selectedRoleId)) {
                                   selectedRoleId = null;
@@ -513,57 +516,32 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                           (r['id'] is int ? r['id'] as int : int.tryParse(r['id'].toString())) == selectedRoleId)
                           ? selectedRoleId
                           : null;
-                      return DropdownButtonFormField<int>(
+                      return AppStandardDropdown<int>(
                         value: validRoleId,
-                        isExpanded: true,
-                        hint: const Text('Select a role...', style: TextStyle(color: Colors.grey)),
-                        decoration: const InputDecoration(
-                          prefixIcon: Icon(Icons.shield, color: Colors.teal),
-                          border: OutlineInputBorder(),
-                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                        ),
-                        items: filteredRoles.map((r) {
-                          final rid = r['id'] is int ? r['id'] as int : int.parse(r['id'].toString());
-                          final rname = r['name']?.toString() ?? 'Role #$rid';
-                          final rscope = (r['scope'] ?? '').toString().toLowerCase();
-                          final isSys = rscope == 'system' || rscope == 'global';
-                          final isOrg = rscope == 'organisation' || rscope == 'organization';
-                          final badgeText = isSys ? 'System' : (isOrg ? 'Org Level' : 'Company');
-                          final badgeBg = isSys ? Colors.purple.shade50 : (isOrg ? Colors.indigo.shade50 : Colors.teal.shade50);
-                          final badgeBorder = isSys ? Colors.purple.shade200 : (isOrg ? Colors.indigo.shade200 : Colors.teal.shade200);
-                          final badgeFg = isSys ? Colors.purple.shade800 : (isOrg ? Colors.indigo.shade800 : Colors.teal.shade800);
-                          final icon = isSys ? Icons.public : (isOrg ? Icons.corporate_fare : Icons.domain);
-
-                          return DropdownMenuItem<int>(
-                            value: rid,
-                            child: Row(
-                              children: [
-                                Icon(icon, size: 16, color: badgeFg),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    rname,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    color: badgeBg,
-                                    borderRadius: BorderRadius.circular(4),
-                                    border: Border.all(color: badgeBorder, width: 0.8),
-                                  ),
-                                  child: Text(
-                                    badgeText,
-                                    style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: badgeFg),
-                                  ),
-                                ),
-                              ],
-                            ),
+                        items: filteredRoles
+                            .map((r) => r['id'] is int ? r['id'] as int : int.parse(r['id'].toString()))
+                            .toList(),
+                        labelText: 'Assign Role',
+                        hintText: 'Select a role',
+                        isRequired: true,
+                        prefixIcon: Icons.shield,
+                        itemLabel: (rid) {
+                          final r = filteredRoles.firstWhere(
+                            (e) => (e['id'] is int ? e['id'] as int : int.parse(e['id'].toString())) == rid,
+                            orElse: () => <String, dynamic>{},
                           );
-                        }).toList(),
+                          return r['name']?.toString() ?? 'Role #$rid';
+                        },
+                        itemSubtitle: (rid) {
+                          final r = filteredRoles.firstWhere(
+                            (e) => (e['id'] is int ? e['id'] as int : int.parse(e['id'].toString())) == rid,
+                            orElse: () => <String, dynamic>{},
+                          );
+                          final rscope = (r['scope'] ?? '').toString().toLowerCase();
+                          if (rscope == 'system' || rscope == 'global') return 'System Level';
+                          if (rscope == 'organisation' || rscope == 'organization') return 'Org Level';
+                          return 'Company Level';
+                        },
                         onChanged: (val) {
                           setDlgState(() {
                             selectedRoleId = val;
@@ -728,26 +706,26 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                                         ? allowedCompanies.first['id'] as int
                                         : int.tryParse(allowedCompanies.first['id'].toString()))
                                     : null);
-                            return DropdownButtonFormField<int>(
+                            return AppStandardDropdown<int>(
                               value: validCompId,
-                            isExpanded: true,
-                            decoration: const InputDecoration(
-                              prefixIcon: Icon(Icons.domain, color: Colors.teal),
-                              border: OutlineInputBorder(),
-                              contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                            ),
-                            items: allowedCompanies.map((c) {
-                              final cid = c['id'] is int ? c['id'] as int : int.parse(c['id'].toString());
-                              final cname = c['name']?.toString() ?? c['company_name']?.toString() ?? 'Company #$cid';
-                              return DropdownMenuItem<int>(
-                                value: cid,
-                                child: Text(cname, overflow: TextOverflow.ellipsis),
-                              );
-                            }).toList(),
-                            onChanged: isEdit
-                                ? null
-                                : (val) => setDlgState(() => selectedCompanyId = val),
-                          );
+                              items: allowedCompanies
+                                  .map((c) => c['id'] is int ? c['id'] as int : int.parse(c['id'].toString()))
+                                  .toList(),
+                              labelText: 'Company Scope',
+                              hintText: 'Select Company',
+                              enabled: !isEdit,
+                              prefixIcon: Icons.domain,
+                              itemLabel: (cid) {
+                                final c = allowedCompanies.firstWhere(
+                                  (e) => (e['id'] is int ? e['id'] as int : int.parse(e['id'].toString())) == cid,
+                                  orElse: () => <String, dynamic>{},
+                                );
+                                return c['name']?.toString() ?? c['company_name']?.toString() ?? 'Company #$cid';
+                              },
+                              onChanged: isEdit
+                                  ? null
+                                  : (val) => setDlgState(() => selectedCompanyId = val),
+                            );
                         }),
                           if (selectedCompanyId != null) ...[
                             const SizedBox(height: 4),
@@ -1314,31 +1292,22 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                                       (u['id'] is int ? u['id'] : int.tryParse(u['id'].toString())) == _filterUserId)
                                       ? _filterUserId
                                       : null;
-                                  return DropdownButtonFormField<int?>(
+                                  return AppStandardDropdown<int?>(
                                     value: validUId,
-                                    isExpanded: true,
-                                    decoration: InputDecoration(
-                                      labelText: 'Filter User',
-                                      isDense: true,
-                                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                                      filled: true,
-                                      fillColor: Colors.white,
-                                    ),
-                                    items: [
-                                      const DropdownMenuItem<int?>(
-                                        value: null,
-                                        child: Text('All Users', style: TextStyle(fontWeight: FontWeight.bold)),
-                                      ),
-                                      ...visibleUsers.map((u) {
-                                        final uid = u['id'] is int ? u['id'] as int : int.parse(u['id'].toString());
-                                        final uname = u['username']?.toString() ?? 'User #$uid';
-                                        return DropdownMenuItem<int?>(
-                                          value: uid,
-                                          child: Text(uname, overflow: TextOverflow.ellipsis),
-                                        );
-                                      }).toList(),
+                                    items: <int?>[
+                                      null,
+                                      ...visibleUsers.map((u) => u['id'] is int ? u['id'] as int : int.parse(u['id'].toString())),
                                     ],
+                                    labelText: 'Filter User',
+                                    hintText: 'All Users',
+                                    itemLabel: (uid) {
+                                      if (uid == null) return 'All Users';
+                                      final u = visibleUsers.firstWhere(
+                                        (e) => (e['id'] is int ? e['id'] as int : int.parse(e['id'].toString())) == uid,
+                                        orElse: () => <String, dynamic>{},
+                                      );
+                                      return u['username']?.toString() ?? 'User #$uid';
+                                    },
                                     onChanged: (val) => setState(() => _filterUserId = val),
                                   );
                                 }),
@@ -1351,31 +1320,22 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                                       (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) == _filterCompanyId)
                                       ? _filterCompanyId
                                       : null;
-                                  return DropdownButtonFormField<int?>(
+                                  return AppStandardDropdown<int?>(
                                     value: validCId,
-                                    isExpanded: true,
-                                    decoration: InputDecoration(
-                                      labelText: 'Filter Company',
-                                      isDense: true,
-                                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                                      filled: true,
-                                      fillColor: Colors.white,
-                                    ),
-                                    items: [
-                                      const DropdownMenuItem<int?>(
-                                        value: null,
-                                        child: Text('All Companies', style: TextStyle(fontWeight: FontWeight.bold)),
-                                      ),
-                                      ..._companies.map((c) {
-                                        final cid = c['id'] is int ? c['id'] as int : int.parse(c['id'].toString());
-                                        final cname = c['name']?.toString() ?? c['company_name']?.toString() ?? 'Company #$cid';
-                                        return DropdownMenuItem<int?>(
-                                          value: cid,
-                                          child: Text(cname, overflow: TextOverflow.ellipsis),
-                                        );
-                                      }).toList(),
+                                    items: <int?>[
+                                      null,
+                                      ..._companies.map((c) => c['id'] is int ? c['id'] as int : int.parse(c['id'].toString())),
                                     ],
+                                    labelText: 'Filter Company',
+                                    hintText: 'All Companies',
+                                    itemLabel: (cid) {
+                                      if (cid == null) return 'All Companies';
+                                      final c = _companies.firstWhere(
+                                        (e) => (e['id'] is int ? e['id'] as int : int.parse(e['id'].toString())) == cid,
+                                        orElse: () => <String, dynamic>{},
+                                      );
+                                      return c['name']?.toString() ?? c['company_name']?.toString() ?? 'Company #$cid';
+                                    },
                                     onChanged: (val) => setState(() => _filterCompanyId = val),
                                   );
                                 }),

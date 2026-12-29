@@ -2,6 +2,7 @@ import 'maintenance_form_screen.dart';
 import '../../widgets/maintenance_payment_dialog.dart';
 import '../../widgets/maintenance_document_dialog.dart';
 import '../../widgets/document_capture_helper.dart';
+import '../../widgets/app_standard_dropdown.dart';
 import '../../widgets/asset_picture_widget.dart';
 import '../../widgets/expiry_notifications_panel.dart';
 import '../../widgets/remark_display.dart';
@@ -27,7 +28,18 @@ import 'asset_detail_screen.dart';
 /// 3. Overview (Executive Asset & Maintenance KPIs)
 class UniversalAssetHomeScreen extends StatefulWidget {
   final int initialTabIndex;
-  const UniversalAssetHomeScreen({super.key, this.initialTabIndex = 0});
+  final AssetService? assetService;
+  final AssetConfigService? configService;
+  final AssetMaintenanceService? maintenanceService;
+  final AssetReportService? reportService;
+  const UniversalAssetHomeScreen({
+    super.key,
+    this.initialTabIndex = 0,
+    this.assetService,
+    this.configService,
+    this.maintenanceService,
+    this.reportService,
+  });
 
   @override
   State<UniversalAssetHomeScreen> createState() => _UniversalAssetHomeScreenState();
@@ -36,9 +48,11 @@ class UniversalAssetHomeScreen extends StatefulWidget {
 class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
-  final AssetService _assetService = AssetService();
-  final AssetConfigService _configService = AssetConfigService();
-  final AssetReportService _reportService = AssetReportService();
+  late final AssetService _assetService = widget.assetService ?? AssetService();
+  late final AssetConfigService _configService = widget.configService ?? AssetConfigService();
+  late final AssetMaintenanceService _maintenanceService =
+      widget.maintenanceService ?? AssetMaintenanceService();
+  late final AssetReportService _reportService = widget.reportService ?? AssetReportService();
   final NumberFormat _currencyFormat =
       NumberFormat.currency(locale: 'en_IN', symbol: '\u20B9', decimalDigits: 0);
 
@@ -921,24 +935,33 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                         'Disposed',
                       ];
                       final safeStatus = statusOptions.contains(_selectedStatus) ? _selectedStatus : 'All';
-                      final catDrop = DropdownButtonFormField<int?>(
-                        initialValue: _selectedTypeId,
-                        isExpanded: true,
-                        decoration: const InputDecoration(labelText: 'Category', isDense: true, border: OutlineInputBorder()),
-                        items: [
-                          const DropdownMenuItem<int?>(value: null, child: Text('All Categories')),
-                          ..._assetTypes.map((t) => DropdownMenuItem<int?>(value: t['id'] as int, child: Text(t['name'] ?? '', overflow: TextOverflow.ellipsis))),
+                      final catDrop = AppStandardDropdown<int?>(
+                        value: _selectedTypeId,
+                        items: <int?>[
+                          null,
+                          ..._assetTypes.map((t) => t['id'] as int),
                         ],
+                        labelText: 'Category',
+                        hintText: 'All Categories',
+                        itemLabel: (tid) {
+                          if (tid == null) return 'All Categories';
+                          final t = _assetTypes.firstWhere(
+                            (item) => item['id'] == tid,
+                            orElse: () => <String, dynamic>{},
+                          );
+                          return (t['name'] ?? 'Category #$tid').toString();
+                        },
                         onChanged: (v) {
                           setState(() => _selectedTypeId = v);
                           _loadAllData();
                         },
                       );
-                      final statDrop = DropdownButtonFormField<String>(
+                      final statDrop = AppStandardDropdown<String>(
                         value: safeStatus,
-                        isExpanded: true,
-                        decoration: const InputDecoration(labelText: 'Status', isDense: true, border: OutlineInputBorder()),
-                        items: statusOptions.map((s) => DropdownMenuItem(value: s, child: Text(s, overflow: TextOverflow.ellipsis))).toList(),
+                        items: statusOptions,
+                        labelText: 'Status',
+                        hintText: 'Select Status',
+                        enableSearch: false,
                         onChanged: (v) {
                           setState(() => _selectedStatus = v ?? 'All');
                           _loadAllData();
@@ -1005,7 +1028,7 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                 : RefreshIndicator(
                     onRefresh: _loadAllData,
                     child: ListView.builder(
-                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 88),
+                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
                       itemCount: _assets.length,
                       itemBuilder: (ctx, idx) {
                         final asset = _assets[idx];
@@ -1177,21 +1200,6 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
           ),
         ],
       ),
-      floatingActionButton: Builder(builder: (fabCtx) {
-        final cp = Provider.of<CompanyProvider>(fabCtx);
-        final canCreateAsset = !cp.isReadOnly && (cp.hasSuperAdminAuthority || cp.isCompanyAdmin || cp.hasPermission('assets.registry', 'create') || cp.hasPermission('assets', 'create') || cp.hasPermission('assets', 'manage'));
-        if (!canCreateAsset) return const SizedBox.shrink();
-        return FloatingActionButton.extended(
-          backgroundColor: Colors.teal.shade700,
-          foregroundColor: Colors.white,
-          icon: const Icon(Icons.add),
-          label: const Text('Add Asset'),
-          onPressed: () async {
-            final res = await Navigator.push(context, MaterialPageRoute(builder: (_) => const AssetFormScreen()));
-            if (res == true) _loadAllData();
-          },
-        );
-      }),
     );
   }
 
@@ -1332,18 +1340,23 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                   LayoutBuilder(
                   builder: (context, constraints) {
                     final isNarrow = constraints.maxWidth < 600;
-                    final categoryDropdown = DropdownButtonFormField<int?>(
+                    final categoryDropdown = AppStandardDropdown<int?>(
                       key: const Key('maint_category_filter'),
-                      initialValue: _maintSelectedTypeId,
-                      isExpanded: true,
-                      decoration: const InputDecoration(labelText: 'Category', isDense: true, border: OutlineInputBorder()),
-                      items: [
-                        const DropdownMenuItem<int?>(value: null, child: Text('All Categories')),
-                        ..._assetTypes.map((t) => DropdownMenuItem<int?>(
-                              value: t['id'] as int,
-                              child: Text((t['name'] ?? '').toString(), overflow: TextOverflow.ellipsis),
-                            )),
+                      value: _maintSelectedTypeId,
+                      items: <int?>[
+                        null,
+                        ..._assetTypes.map((t) => t['id'] as int),
                       ],
+                      labelText: 'Category',
+                      hintText: 'All Categories',
+                      itemLabel: (tid) {
+                        if (tid == null) return 'All Categories';
+                        final t = _assetTypes.firstWhere(
+                          (item) => item['id'] == tid,
+                          orElse: () => <String, dynamic>{},
+                        );
+                        return (t['name'] ?? 'Category #$tid').toString();
+                      },
                       onChanged: (v) {
                         setState(() {
                           _maintSelectedTypeId = v;
@@ -1355,31 +1368,36 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                     final filteredAssetsForMaint = _maintSelectedTypeId == null
                         ? _assets
                         : _assets.where((a) => a['asset_type_id'] == _maintSelectedTypeId).toList();
-                    final assetDropdown = DropdownButtonFormField<int?>(
+                    final assetDropdown = AppStandardDropdown<int?>(
                       key: const Key('maint_asset_filter'),
-                      initialValue: filteredAssetsForMaint.any((a) => a['id'] == _maintSelectedAssetId) ? _maintSelectedAssetId : null,
-                      isExpanded: true,
-                      decoration: const InputDecoration(labelText: 'Filter Asset', isDense: true, border: OutlineInputBorder()),
-                      items: [
-                        const DropdownMenuItem<int?>(value: null, child: Text('All Assets')),
-                        ...filteredAssetsForMaint.map((a) => DropdownMenuItem<int?>(
-                              value: a['id'] as int,
-                              child: Text('${a['name']} (${a['asset_code']})', overflow: TextOverflow.ellipsis),
-                            )),
+                      value: filteredAssetsForMaint.any((a) => a['id'] == _maintSelectedAssetId) ? _maintSelectedAssetId : null,
+                      items: <int?>[
+                        null,
+                        ...filteredAssetsForMaint.map((a) => a['id'] as int),
                       ],
+                      labelText: 'Filter Asset',
+                      hintText: 'All Assets',
+                      itemLabel: (aid) {
+                        if (aid == null) return 'All Assets';
+                        final a = filteredAssetsForMaint.firstWhere(
+                          (item) => item['id'] == aid,
+                          orElse: () => <String, dynamic>{},
+                        );
+                        if (a.isEmpty) return 'Asset #$aid';
+                        return '${a['name']} (${a['asset_code']})';
+                      },
                       onChanged: (v) {
                         setState(() => _maintSelectedAssetId = v);
                         _loadAllData();
                       },
                     );
-                    final statusDropdown = DropdownButtonFormField<String>(
+                    final statusDropdown = AppStandardDropdown<String>(
                       key: const Key('maint_status_filter'),
-                      initialValue: _maintStatusFilter,
-                      isExpanded: true,
-                      decoration: const InputDecoration(labelText: 'Status', isDense: true, border: OutlineInputBorder()),
-                      items: ['All', 'Scheduled', 'In Progress', 'Completed', 'Cancelled']
-                          .map((s) => DropdownMenuItem(value: s, child: Text(s, overflow: TextOverflow.ellipsis)))
-                          .toList(),
+                      value: _maintStatusFilter,
+                      items: const ['All', 'Scheduled', 'In Progress', 'Completed', 'Cancelled'],
+                      labelText: 'Status',
+                      hintText: 'Select Status',
+                      enableSearch: false,
                       onChanged: (v) {
                         setState(() => _maintStatusFilter = v ?? 'All');
                         _loadAllData();

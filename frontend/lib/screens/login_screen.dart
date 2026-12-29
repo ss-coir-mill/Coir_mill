@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:http/http.dart' as http;
@@ -8,8 +9,9 @@ import '../providers/company_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'company_select_screen.dart';
 import 'dashboard_screen.dart';
-import 'organization_dashboard_screen.dart';
+import 'organization_home_screen.dart';
 import 'admin/super_admin_landing_screen.dart';
+import '../widgets/download_app_dialog.dart';
 import '../widgets/form_validation_helper.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -185,7 +187,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 (matchedOrg['name'] ?? 'Organization').toString(),
               );
             }
-            nextScreen = OrganizationDashboardScreen(initialOrganisationId: oid);
+            nextScreen = OrganizationHomeScreen(initialOrganisationId: oid);
           } else {
             nextScreen = const CompanySelectScreen(isFirstLogin: true);
           }
@@ -722,6 +724,24 @@ class _LoginScreenState extends State<LoginScreen> {
                             ),
                           ),
                         ),
+                        if (kIsWeb) ...[
+                          const SizedBox(height: 10),
+                          OutlinedButton.icon(
+                            key: const Key('login_download_app_btn'),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: const Color(0xFF0D6E5B),
+                              side: const BorderSide(color: Color(0xFF0D6E5B)),
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            onPressed: () => DownloadAppDialog.show(context),
+                            icon: const Icon(Icons.download_for_offline_outlined, size: 18),
+                            label: const Text(
+                              'Download Application (Android APK)',
+                              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),

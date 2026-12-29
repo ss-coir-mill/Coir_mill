@@ -83,7 +83,7 @@ class _FakeRolePermApiService extends ApiService {
       ];
 
   @override
-  Future<List<dynamic>> getUsers({int? companyId, int? organisationId}) async => const [];
+  Future<List<dynamic>> getUsers({int? companyId, int? organisationId, int limit = 200}) async => const [];
 
   @override
   Future<List<Map<String, dynamic>>> fetchUserRoleAssignments({int? companyId, int? userId}) async => const [];

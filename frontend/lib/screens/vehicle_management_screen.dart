@@ -5,6 +5,7 @@ import '../services/api_service.dart';
 import '../services/format_service.dart';
 import '../services/sync_service.dart';
 import '../services/pdf_invoice_service.dart';
+import '../widgets/app_standard_dropdown.dart';
 import '../widgets/custom_scaffold.dart';
 import '../widgets/styled_tab_bar.dart';
 import '../widgets/asset_dialogs.dart';
@@ -428,40 +429,38 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
                       onChanged: (val) => setState(() => _vehicleSearch = val),
                     ),
                   ),
-                  DropdownButton<String>(
-                    value: _vehicleTypes.contains(_vehicleTypeFilter)
-                        ? _vehicleTypeFilter
-                        : 'All',
-                    items: _vehicleTypes
-                        .map((t) => DropdownMenuItem(value: t, child: Text(t)))
-                        .toList(),
-                    onChanged: (val) =>
-                        setState(() => _vehicleTypeFilter = val ?? 'All'),
+                  SizedBox(
+                    width: 175,
+                    child: AppStandardDropdown<String>(
+                      value: _vehicleTypes.contains(_vehicleTypeFilter)
+                          ? _vehicleTypeFilter
+                          : 'All',
+                      items: _vehicleTypes,
+                      labelText: 'Vehicle Type',
+                      hintText: 'All Types',
+                      onChanged: (val) =>
+                          setState(() => _vehicleTypeFilter = val ?? 'All'),
+                    ),
                   ),
-                  DropdownButton<String>(
-                    value:
-                        const [
-                          'All',
-                          'Active',
-                          'In Maintenance',
-                          'Inactive',
-                        ].contains(_vehicleStatusFilter)
-                        ? _vehicleStatusFilter
-                        : 'All',
-                    items: const [
-                      DropdownMenuItem(value: 'All', child: Text("All Status")),
-                      DropdownMenuItem(value: 'Active', child: Text("Active")),
-                      DropdownMenuItem(
-                        value: 'In Maintenance',
-                        child: Text("In Maintenance"),
-                      ),
-                      DropdownMenuItem(
-                        value: 'Inactive',
-                        child: Text("Inactive"),
-                      ),
-                    ],
-                    onChanged: (val) =>
-                        setState(() => _vehicleStatusFilter = val ?? 'All'),
+                  SizedBox(
+                    width: 175,
+                    child: AppStandardDropdown<String>(
+                      value: const [
+                        'All',
+                        'Active',
+                        'In Maintenance',
+                        'Inactive',
+                      ].contains(_vehicleStatusFilter)
+                          ? _vehicleStatusFilter
+                          : 'All',
+                      items: const ['All', 'Active', 'In Maintenance', 'Inactive'],
+                      labelText: 'Status',
+                      hintText: 'All Status',
+                      enableSearch: false,
+                      itemLabel: (s) => s == 'All' ? 'All Status' : s,
+                      onChanged: (val) =>
+                          setState(() => _vehicleStatusFilter = val ?? 'All'),
+                    ),
                   ),
                   ElevatedButton.icon(
                     onPressed: () async {
@@ -954,20 +953,19 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
                       onChanged: (val) => setState(() => _expenseSearch = val),
                     ),
                   ),
-                  DropdownButton<String>(
-                    value: _vehicleOptionsMap.containsKey(_expenseVehicleFilter)
-                        ? _expenseVehicleFilter
-                        : 'All',
-                    items: _vehicleOptionsMap.entries
-                        .map(
-                          (e) => DropdownMenuItem(
-                            value: e.key,
-                            child: Text(e.value),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (val) =>
-                        setState(() => _expenseVehicleFilter = val ?? 'All'),
+                  SizedBox(
+                    width: 200,
+                    child: AppStandardDropdown<String>(
+                      value: _vehicleOptionsMap.containsKey(_expenseVehicleFilter)
+                          ? _expenseVehicleFilter
+                          : 'All',
+                      items: _vehicleOptionsMap.keys.toList(),
+                      labelText: 'Vehicle',
+                      hintText: 'All Vehicles',
+                      itemLabel: (k) => _vehicleOptionsMap[k] ?? k,
+                      onChanged: (val) =>
+                          setState(() => _expenseVehicleFilter = val ?? 'All'),
+                    ),
                   ),
                   ElevatedButton.icon(
                     onPressed: () async {
@@ -1186,127 +1184,124 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
                       "To: ${_reportEndDate != null ? FormatService.formatDate(_reportEndDate) : 'End'}",
                     ),
                   ),
-                  DropdownButton<String>(
-                    value: _vehicleOptionsMap.containsKey(_reportVehicleFilter)
-                        ? _reportVehicleFilter
-                        : 'All',
-                    items: _vehicleOptionsMap.entries
-                        .map(
-                          (e) => DropdownMenuItem(
-                            value: e.key,
-                            child: Text(e.value),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (val) {
-                      setState(() => _reportVehicleFilter = val ?? 'All');
-                      _loadReportData();
-                    },
-                  ),
-                  DropdownButton<String>(
-                    value: _reportVehicleTypeFilter,
-                    items: [
-                      const DropdownMenuItem(
-                        value: 'All',
-                        child: Text("All Vehicle Types"),
-                      ),
-                      ...SparePartsCatalog.vehicleTypes.map(
-                        (t) => DropdownMenuItem(value: t, child: Text(t)),
-                      ),
-                    ],
-                    onChanged: (val) {
-                      setState(() {
-                        _reportVehicleTypeFilter = val ?? 'All';
-                        _reportSparePartCategory = 'All';
-                        _reportSparePart = 'All';
-                      });
-                      _loadReportData();
-                    },
-                  ),
-                  DropdownButton<String>(
-                    value: _reportCategories.contains(_reportSparePartCategory)
-                        ? _reportSparePartCategory
-                        : 'All',
-                    items: _reportCategories
-                        .map(
-                          (c) => DropdownMenuItem(
-                            value: c,
-                            child: Text(c == 'All' ? 'All Part Categories' : c),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (val) {
-                      setState(() {
-                        _reportSparePartCategory = val ?? 'All';
-                        _reportSparePart = 'All';
-                      });
-                      _loadReportData();
-                    },
-                  ),
-                  DropdownButton<String>(
-                    value: _reportSparePartsList.contains(_reportSparePart)
-                        ? _reportSparePart
-                        : 'All',
-                    items: _reportSparePartsList
-                        .map(
-                          (p) => DropdownMenuItem(
-                            value: p,
-                            child: Text(p == 'All' ? 'All Spare Parts' : p),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (val) {
-                      setState(() => _reportSparePart = val ?? 'All');
-                      _loadReportData();
-                    },
-                  ),
-                  DropdownButton<String>(
-                    value: _reportExpenseTypeFilter,
-                    items: _vehicleExpenseTypes
-                        .map((t) => DropdownMenuItem(value: t, child: Text(t)))
-                        .toList(),
-                    onChanged: (val) {
-                      setState(() => _reportExpenseTypeFilter = val ?? 'All');
-                      _loadReportData();
-                    },
-                  ),
-                  DropdownButton<String>(
-                    value:
-                        _reportMaintenanceTypes.contains(_reportMaintenanceType)
-                        ? _reportMaintenanceType
-                        : 'All',
-                    items: _reportMaintenanceTypes
-                        .map(
-                          (m) => DropdownMenuItem(
-                            value: m,
-                            child: Text(
-                              m == 'All' ? 'All Maintenance Types' : m,
-                            ),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (val) {
-                      setState(() => _reportMaintenanceType = val ?? 'All');
-                      _loadReportData();
-                    },
-                  ),
-                  if (_reportVendorsList.length > 1)
-                    DropdownButton<String>(
-                      value: _reportVendorsList.contains(_reportVendor)
-                          ? _reportVendor
+                  SizedBox(
+                    width: 200,
+                    child: AppStandardDropdown<String>(
+                      value: _vehicleOptionsMap.containsKey(_reportVehicleFilter)
+                          ? _reportVehicleFilter
                           : 'All',
-                      items: _reportVendorsList
-                          .map(
-                            (v) => DropdownMenuItem(
-                              value: v,
-                              child: Text(v == 'All' ? 'All Vendors' : v),
-                            ),
-                          )
-                          .toList(),
+                      items: _vehicleOptionsMap.keys.toList(),
+                      labelText: 'Vehicle',
+                      hintText: 'All Vehicles',
+                      itemLabel: (k) => _vehicleOptionsMap[k] ?? k,
                       onChanged: (val) {
-                        setState(() => _reportVendor = val ?? 'All');
+                        setState(() => _reportVehicleFilter = val ?? 'All');
                         _loadReportData();
                       },
+                    ),
+                  ),
+                  SizedBox(
+                    width: 190,
+                    child: AppStandardDropdown<String>(
+                      value: _reportVehicleTypeFilter == 'All' || SparePartsCatalog.vehicleTypes.contains(_reportVehicleTypeFilter)
+                          ? _reportVehicleTypeFilter
+                          : 'All',
+                      items: ['All', ...SparePartsCatalog.vehicleTypes],
+                      labelText: 'Vehicle Type',
+                      hintText: 'All Vehicle Types',
+                      itemLabel: (t) => t == 'All' ? 'All Vehicle Types' : t,
+                      onChanged: (val) {
+                        setState(() {
+                          _reportVehicleTypeFilter = val ?? 'All';
+                          _reportSparePartCategory = 'All';
+                          _reportSparePart = 'All';
+                        });
+                        _loadReportData();
+                      },
+                    ),
+                  ),
+                  SizedBox(
+                    width: 190,
+                    child: AppStandardDropdown<String>(
+                      value: _reportCategories.contains(_reportSparePartCategory)
+                          ? _reportSparePartCategory
+                          : 'All',
+                      items: _reportCategories,
+                      labelText: 'Part Category',
+                      hintText: 'All Part Categories',
+                      itemLabel: (c) => c == 'All' ? 'All Part Categories' : c,
+                      onChanged: (val) {
+                        setState(() {
+                          _reportSparePartCategory = val ?? 'All';
+                          _reportSparePart = 'All';
+                        });
+                        _loadReportData();
+                      },
+                    ),
+                  ),
+                  SizedBox(
+                    width: 190,
+                    child: AppStandardDropdown<String>(
+                      value: _reportSparePartsList.contains(_reportSparePart)
+                          ? _reportSparePart
+                          : 'All',
+                      items: _reportSparePartsList,
+                      labelText: 'Spare Part',
+                      hintText: 'All Spare Parts',
+                      itemLabel: (p) => p == 'All' ? 'All Spare Parts' : p,
+                      onChanged: (val) {
+                        setState(() => _reportSparePart = val ?? 'All');
+                        _loadReportData();
+                      },
+                    ),
+                  ),
+                  SizedBox(
+                    width: 190,
+                    child: AppStandardDropdown<String>(
+                      value: _vehicleExpenseTypes.contains(_reportExpenseTypeFilter)
+                          ? _reportExpenseTypeFilter
+                          : 'All',
+                      items: _vehicleExpenseTypes,
+                      labelText: 'Expense Type',
+                      hintText: 'All Expense Types',
+                      onChanged: (val) {
+                        setState(() => _reportExpenseTypeFilter = val ?? 'All');
+                        _loadReportData();
+                      },
+                    ),
+                  ),
+                  SizedBox(
+                    width: 195,
+                    child: AppStandardDropdown<String>(
+                      value: _reportMaintenanceTypes.contains(_reportMaintenanceType)
+                          ? _reportMaintenanceType
+                          : 'All',
+                      items: _reportMaintenanceTypes,
+                      labelText: 'Maintenance Type',
+                      hintText: 'All Maintenance Types',
+                      itemLabel: (m) => m == 'All' ? 'All Maintenance Types' : m,
+                      onChanged: (val) {
+                        setState(() => _reportMaintenanceType = val ?? 'All');
+                        _loadReportData();
+                      },
+                    ),
+                  ),
+                  if (_reportVendorsList.length > 1)
+                    SizedBox(
+                      width: 190,
+                      child: AppStandardDropdown<String>(
+                        value: _reportVendorsList.contains(_reportVendor)
+                            ? _reportVendor
+                            : 'All',
+                        items: _reportVendorsList,
+                        labelText: 'Vendor',
+                        hintText: 'All Vendors',
+                        itemLabel: (v) => v == 'All' ? 'All Vendors' : v,
+                        onChanged: (val) {
+                          setState(() => _reportVendor = val ?? 'All');
+                          _loadReportData();
+                        },
+                      ),
                     ),
                   ElevatedButton.icon(
                     onPressed: _loadReportData,

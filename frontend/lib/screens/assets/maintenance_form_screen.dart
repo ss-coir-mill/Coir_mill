@@ -10,6 +10,7 @@ import '../../services/format_service.dart';
 import '../../services/transaction_service.dart';
 import '../../services/api_service.dart';
 import '../../services/sync_service.dart';
+import '../../widgets/app_standard_dropdown.dart';
 import '../../widgets/form_validation_helper.dart';
 import '../../widgets/maintenance_payment_dialog.dart';
 
@@ -1080,16 +1081,13 @@ class _MaintenanceFormScreenState extends State<MaintenanceFormScreen> {
       }
       return Padding(
         padding: const EdgeInsets.only(bottom: 8),
-        child: DropdownButtonFormField<String>(
+        child: AppStandardDropdown<String>(
           key: ValueKey('maint_dd_${_selectedAssetId}_$fCode'),
-          initialValue: (curStr != null && opts.contains(curStr)) ? curStr : null,
-          isExpanded: true,
-          decoration: InputDecoration(
-            labelText: label,
-            isDense: true,
-            border: const OutlineInputBorder(),
-          ),
-          items: opts.map((o) => DropdownMenuItem<String>(value: o, child: Text(o, overflow: TextOverflow.ellipsis))).toList(),
+          value: (curStr != null && opts.contains(curStr)) ? curStr : null,
+          items: opts,
+          labelText: fName + unit,
+          isRequired: isReq,
+          isDense: true,
           validator: isReq ? (v) => v == null || v.isEmpty ? '$fName is required' : null : null,
           onChanged: (val) {
             setState(() {
@@ -1344,18 +1342,31 @@ class _MaintenanceFormScreenState extends State<MaintenanceFormScreen> {
           child: LayoutBuilder(
             builder: (ctx, constraints) {
               final isNarrow = constraints.maxWidth < 460;
-              final cancelBtn = OutlinedButton.icon(
+              final cancelBtn = FilledButton.tonalIcon(
                 onPressed: _isSaving ? null : () => Navigator.of(context).maybePop(false),
                 icon: const Icon(Icons.close, size: 18),
-                label: const Text('Cancel'),
-                style: OutlinedButton.styleFrom(
+                label: const Text('Cancel', style: TextStyle(fontWeight: FontWeight.w600)),
+                style: FilledButton.styleFrom(
+                  backgroundColor: Theme.of(context).brightness == Brightness.dark
+                      ? Colors.red.shade900.withValues(alpha: 0.35)
+                      : Colors.red.shade50,
+                  foregroundColor: Theme.of(context).brightness == Brightness.dark
+                      ? Colors.red.shade200
+                      : Colors.red.shade700,
+                  side: BorderSide(
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? Colors.red.shade700
+                        : Colors.red.shade200,
+                  ),
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                 ),
               );
               final saveBtn = maintEnabled
                   ? FilledButton.icon(
                       style: FilledButton.styleFrom(
                         backgroundColor: Colors.teal.shade700,
+                        foregroundColor: Colors.white,
                         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                       ),
@@ -1441,15 +1452,22 @@ class _MaintenanceFormScreenState extends State<MaintenanceFormScreen> {
                                 }
                                 final effectiveAssetValue = seenIds.contains(_selectedAssetId) ? _selectedAssetId : null;
 
-                                return DropdownButtonFormField<int>(
+                                return AppStandardDropdown<int>(
                                   value: effectiveAssetValue,
-                                  isExpanded: true,
-                                  decoration: appInputDecoration(
-                                    label: 'Select Registered Asset',
-                                    required: true,
-                                    hintText: 'Choose asset',
-                                  ),
-                                  items: uniqueAssetItems,
+                                  items: seenIds.toList(),
+                                  labelText: 'Select Registered Asset',
+                                  hintText: 'Choose Asset',
+                                  isRequired: true,
+                                  enabled: widget.preselectedAssetId == null,
+                                  itemLabel: (id) {
+                                    final a = _assets.firstWhere(
+                                      (e) => (e['id'] is int ? e['id'] : int.tryParse(e['id']?.toString() ?? '')) == id,
+                                      orElse: () => <String, dynamic>{},
+                                    );
+                                    final name = a['name']?.toString() ?? 'Unnamed Asset';
+                                    final code = a['asset_code']?.toString() ?? 'No Code';
+                                    return '$name ($code)';
+                                  },
                                   onChanged: widget.preselectedAssetId != null ? null : _onAssetChanged,
                                   validator: (v) => AppValidators.requiredDropdown(v, 'Asset'),
                                 );
@@ -1559,18 +1577,19 @@ class _MaintenanceFormScreenState extends State<MaintenanceFormScreen> {
                                     ),
                                     validator: (v) => AppValidators.requiredText(v, 'Maintenance Code'),
                                   );
-                                  final statusField = DropdownButtonFormField<String>(
-                                    value: _status,
-                                    isExpanded: true,
-                                    decoration: const InputDecoration(labelText: 'Status', isDense: true, border: OutlineInputBorder()),
-                                    items: _statuses.map((s) => DropdownMenuItem(value: s, child: Text(s, overflow: TextOverflow.ellipsis))).toList(),
+                                  final statusField = AppStandardDropdown<String>(
+                                    value: _statuses.contains(_status) ? _status : _statuses.first,
+                                    items: _statuses,
+                                    labelText: 'Status',
+                                    hintText: 'Select Status',
                                     onChanged: (v) => setState(() => _status = v ?? 'Scheduled'),
                                   );
-                                  final priorityField = DropdownButtonFormField<String>(
-                                    value: _priority,
-                                    isExpanded: true,
-                                    decoration: const InputDecoration(labelText: 'Priority', isDense: true, border: OutlineInputBorder()),
-                                    items: _priorities.map((p) => DropdownMenuItem(value: p, child: Text(p, overflow: TextOverflow.ellipsis))).toList(),
+                                  final priorityField = AppStandardDropdown<String>(
+                                    value: _priorities.contains(_priority) ? _priority : _priorities.first,
+                                    items: _priorities,
+                                    labelText: 'Priority',
+                                    hintText: 'Select Priority',
+                                    enableSearch: false,
                                     onChanged: (v) => setState(() => _priority = v ?? 'Medium'),
                                   );
                                   if (hasCatFields) {
@@ -1602,11 +1621,11 @@ class _MaintenanceFormScreenState extends State<MaintenanceFormScreen> {
                                       children: [
                                         codeField,
                                         const SizedBox(height: 8),
-                                        DropdownButtonFormField<String>(
-                                          value: _maintType,
-                                          isExpanded: true,
-                                          decoration: const InputDecoration(labelText: 'Type', isDense: true, border: OutlineInputBorder()),
-                                          items: _maintTypes.map((t) => DropdownMenuItem(value: t, child: Text(t, overflow: TextOverflow.ellipsis))).toList(),
+                                        AppStandardDropdown<String>(
+                                          value: _maintTypes.contains(_maintType) ? _maintType : _maintTypes.first,
+                                          items: _maintTypes,
+                                          labelText: 'Type',
+                                          hintText: 'Select Type',
                                           onChanged: (v) => setState(() => _maintType = v ?? 'Periodic Service'),
                                         ),
                                         const SizedBox(height: 8),
@@ -1620,11 +1639,11 @@ class _MaintenanceFormScreenState extends State<MaintenanceFormScreen> {
                                       const SizedBox(width: 8),
                                       Expanded(
                                         flex: 3,
-                                        child: DropdownButtonFormField<String>(
-                                          value: _maintType,
-                                          isExpanded: true,
-                                          decoration: const InputDecoration(labelText: 'Type', isDense: true, border: OutlineInputBorder()),
-                                          items: _maintTypes.map((t) => DropdownMenuItem(value: t, child: Text(t, overflow: TextOverflow.ellipsis))).toList(),
+                                        child: AppStandardDropdown<String>(
+                                          value: _maintTypes.contains(_maintType) ? _maintType : _maintTypes.first,
+                                          items: _maintTypes,
+                                          labelText: 'Type',
+                                          hintText: 'Select Type',
                                           onChanged: (v) => setState(() => _maintType = v ?? 'Periodic Service'),
                                         ),
                                       ),
@@ -1656,11 +1675,12 @@ class _MaintenanceFormScreenState extends State<MaintenanceFormScreen> {
                                       ),
                                       const SizedBox(width: 8),
                                       Expanded(
-                                        child: DropdownButtonFormField<String>(
-                                          value: _priority,
-                                          isExpanded: true,
-                                          decoration: const InputDecoration(labelText: 'Priority', isDense: true, border: OutlineInputBorder()),
-                                          items: _priorities.map((p) => DropdownMenuItem(value: p, child: Text(p, overflow: TextOverflow.ellipsis))).toList(),
+                                        child: AppStandardDropdown<String>(
+                                          value: _priorities.contains(_priority) ? _priority : _priorities.first,
+                                          items: _priorities,
+                                          labelText: 'Priority',
+                                          hintText: 'Select Priority',
+                                          enableSearch: false,
                                           onChanged: (v) => setState(() => _priority = v ?? 'Medium'),
                                         ),
                                       ),
@@ -1893,11 +1913,13 @@ class _MaintenanceFormScreenState extends State<MaintenanceFormScreen> {
                                             Row(
                                               children: [
                                                 Expanded(
-                                                  child: DropdownButtonFormField<String>(
-                                                    value: s['type'],
-                                                    isExpanded: true,
-                                                    decoration: const InputDecoration(labelText: 'Type', isDense: true, border: OutlineInputBorder()),
-                                                    items: _serviceItemTypes.map((t) => DropdownMenuItem(value: t, child: Text(t, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)))).toList(),
+                                                  child: AppStandardDropdown<String>(
+                                                    value: _serviceItemTypes.contains(s['type']?.toString())
+                                                        ? s['type']?.toString()
+                                                        : _serviceItemTypes.first,
+                                                    items: _serviceItemTypes,
+                                                    labelText: 'Type',
+                                                    hintText: 'Select Type',
                                                     onChanged: (v) => setState(() => s['type'] = v ?? 'Spare Part'),
                                                   ),
                                                 ),
@@ -2065,11 +2087,13 @@ class _MaintenanceFormScreenState extends State<MaintenanceFormScreen> {
                                             Row(
                                               children: [
                                                 Expanded(
-                                                  child: DropdownButtonFormField<String>(
-                                                    value: p['type'],
-                                                    isExpanded: true,
-                                                    decoration: const InputDecoration(labelText: 'Type', isDense: true, border: OutlineInputBorder()),
-                                                    items: _particularTypes.map((t) => DropdownMenuItem(value: t, child: Text(t, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)))).toList(),
+                                                  child: AppStandardDropdown<String>(
+                                                    value: _particularTypes.contains(p['type']?.toString())
+                                                        ? p['type']?.toString()
+                                                        : _particularTypes.first,
+                                                    items: _particularTypes,
+                                                    labelText: 'Type',
+                                                    hintText: 'Select Type',
                                                     onChanged: (v) => setState(() => p['type'] = v ?? 'Transport'),
                                                   ),
                                                 ),
@@ -2433,26 +2457,23 @@ class _MaintenanceFormScreenState extends State<MaintenanceFormScreen> {
                                         ? _selectedPaymentAccount
                                         : (uniqueAccounts.isNotEmpty ? uniqueAccounts.first['name']?.toString() : null);
 
-                                    return DropdownButtonFormField<String>(
-                                      initialValue: selectedAccValue,
-                                      isExpanded: true,
-                                      decoration: const InputDecoration(
-                                        labelText: 'Paid From Account *',
-                                        isDense: true,
-                                        border: OutlineInputBorder(),
-                                        prefixIcon: Icon(Icons.account_balance, size: 18),
-                                      ),
-                                      items: uniqueAccounts.map((acc) {
-                                        final name = acc['name']?.toString() ?? 'Account';
-                                        return DropdownMenuItem<String>(
-                                          value: name,
-                                          child: Text(
-                                            TransactionService.formatAccountLabel(acc),
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(fontSize: 12),
-                                          ),
+                                    return AppStandardDropdown<String>(
+                                      value: selectedAccValue,
+                                      items: uniqueAccounts
+                                          .map((acc) => acc['name']?.toString() ?? '')
+                                          .where((n) => n.isNotEmpty)
+                                          .toList(),
+                                      labelText: 'Paid From Account',
+                                      hintText: 'Select Account',
+                                      isRequired: _enteredPaymentAmount > 0,
+                                      prefixIcon: Icons.account_balance,
+                                      itemLabel: (name) {
+                                        final acc = uniqueAccounts.firstWhere(
+                                          (a) => (a['name']?.toString() ?? '') == name,
+                                          orElse: () => <String, dynamic>{},
                                         );
-                                      }).toList(),
+                                        return acc.isNotEmpty ? TransactionService.formatAccountLabel(acc) : name;
+                                      },
                                       onChanged: (v) => setState(() => _selectedPaymentAccount = v),
                                       validator: (v) => _enteredPaymentAmount > 0 && (v == null || v.isEmpty) ? 'Required when amount is paid' : null,
                                     );
@@ -2477,21 +2498,22 @@ class _MaintenanceFormScreenState extends State<MaintenanceFormScreen> {
                                     return Row(
                                       children: [
                                         Expanded(
-                                          child: DropdownButtonFormField<String>(
+                                          child: AppStandardDropdown<String>(
                                             value: effectivePayMode,
-                                            isExpanded: true,
-                                            decoration: const InputDecoration(labelText: 'Payment Mode', isDense: true, border: OutlineInputBorder()),
-                                            items: uniqueModes.map((m) => DropdownMenuItem(value: m, child: Text(m, style: const TextStyle(fontSize: 11)))).toList(),
+                                            items: uniqueModes,
+                                            labelText: 'Payment Mode',
+                                            hintText: 'Select Mode',
                                             onChanged: (v) => setState(() => _payMode = v ?? 'Bank Transfer'),
                                           ),
                                         ),
                                         const SizedBox(width: 8),
                                         Expanded(
-                                          child: DropdownButtonFormField<String>(
+                                          child: AppStandardDropdown<String>(
                                             value: effectivePayType,
-                                            isExpanded: true,
-                                            decoration: const InputDecoration(labelText: 'Payment Type', isDense: true, border: OutlineInputBorder()),
-                                            items: payTypeOptions.map((t) => DropdownMenuItem(value: t, child: Text(t, style: const TextStyle(fontSize: 11)))).toList(),
+                                            items: payTypeOptions,
+                                            labelText: 'Payment Type',
+                                            hintText: 'Select Payment Type',
+                                            enableSearch: false,
                                             onChanged: (v) => setState(() => _payType = v ?? 'Part Payment'),
                                           ),
                                         ),

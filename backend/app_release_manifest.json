@@ -1,8 +1,8 @@
 {
-  "latest_version": "1.0.23",
-  "build_number": 24,
-  "tag": "v1.0.23",
-  "release_notes": "Added Asset Picture configurable field type with upload/camera/preview/download and fallback icons; redesigned centralized Notification Center with real-time bell, RBAC/hierarchy scoping, activity diffs, expiry intervals, and Web notifications; added role-based System/Organization/Company dashboards with remembered company routing; added first-login Device Permissions onboarding & Settings screen.",
+  "latest_version": "1.0.25",
+  "build_number": 26,
+  "tag": "v1.0.25",
+  "release_notes": "Added Notification Action Configuration under Format & Appearance with strict RBAC and Company/Organization/System scoping; expanded Role Permission Tree without overwriting existing grants; persisted all media & documents in MariaDB blobs with zoomable View & Download; added Employee Profile Pictures, Daily Ledger General Transaction document attachments, and responsive Daily Ledger top Balance header; fixed live WebRTC/native Camera Capture and existing Asset Picture toggle; standardized AppStandardDropdown across all screens; added cache-busted Web auto-reload and Login/Drawer APK download links.",
   "update_source": "hostinger_local",
   "local_apk_path": "/opt/ssms/releases/apk/SSMS_Account_Manager.apk",
   "apk_url": "",

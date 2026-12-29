@@ -67,6 +67,7 @@ class EmployeeBase(BaseModel):
     aadhaar_number: Optional[str] = None
     employee_type: Optional[str] = "Company Employee"
     is_active: Optional[bool] = True
+    profile_pic: Optional[str] = None
 
 class Employee(EmployeeBase):
     id: int
@@ -94,6 +95,7 @@ class EmployeeUpdate(BaseModel):
     aadhaar_number: Optional[str] = None
     employee_type: Optional[str] = None
     is_active: Optional[bool] = None
+    profile_pic: Optional[str] = None
 
 
 class UnitConfigBase(BaseModel):

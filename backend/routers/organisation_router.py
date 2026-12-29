@@ -3,7 +3,7 @@ import json
 import datetime
 from typing import List, Optional, Dict, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Header, status, Body, UploadFile, File, Response
+from fastapi import APIRouter, Depends, HTTPException, Header, Query, status, Body, UploadFile, File, Response
 
 from sqlalchemy import text, inspect, or_
 
@@ -955,24 +955,45 @@ async def upload_organisation_logo(
 @router.get("/organizations/logo/{filename}")
 def get_organisation_logo(
     filename: str,
+    download: int = Query(0),
     reg_db: Session = Depends(get_registry_db),
 ):
-    """Streams persisted organisation logo binary from the registry DB (with disk fallback)."""
+    """Streams persisted organisation logo binary from the registry DB (with non-destructive disk backfill)."""
     safe_name = os.path.basename(filename)
     found = get_media_blob(reg_db, storage_key=safe_name, media_category="org_logo")
     if not found:
         found = get_media_blob(reg_db, storage_key=safe_name)
     if found:
-        data_bytes, media_type, _ = found
+        data_bytes, media_type, orig_name = found
+        dl_name = orig_name or safe_name
+        disp = "attachment" if download else "inline"
         return Response(
             content=data_bytes,
             media_type=media_type,
-            headers={"Cache-Control": "public, max-age=3600"},
+            headers={
+                "Content-Disposition": f'{disp}; filename="{dl_name}"',
+                "Cache-Control": "public, max-age=3600",
+            },
         )
     disk_path = os.path.join("uploads", "logos", safe_name)
     if os.path.isfile(disk_path):
+        try:
+            with open(disk_path, "rb") as fh:
+                raw_bytes = fh.read()
+            if raw_bytes:
+                upsert_media_blob(
+                    reg_db,
+                    media_category="org_logo",
+                    storage_key=safe_name,
+                    original_filename=safe_name,
+                    content_type=None,
+                    blob_data=raw_bytes,
+                )
+                reg_db.commit()
+        except Exception:
+            pass
         from fastapi.responses import FileResponse
-        return FileResponse(disk_path)
+        return FileResponse(disk_path, filename=safe_name if download else None)
     raise HTTPException(status_code=404, detail="Organisation logo not found")
 
 

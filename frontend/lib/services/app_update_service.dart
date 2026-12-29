@@ -261,8 +261,8 @@ class ApkInstallResult {
 
 class AppUpdateService {
   static const MethodChannel _channel = MethodChannel('com.ssms.accountmanager/app_updater');
-  static const String fallbackVersionName = '1.0.23';
-  static const int fallbackBuildNumber = 24;
+  static const String fallbackVersionName = '1.0.25';
+  static const int fallbackBuildNumber = 26;
 
   /// Holds the latest available update (or `null` when up to date / not checked).
   static final ValueNotifier<AppUpdateInfo?> availableUpdate = ValueNotifier<AppUpdateInfo?>(null);
@@ -381,6 +381,53 @@ class AppUpdateService {
   /// Reloads Flutter Web cleanly after clearing stale service worker caches.
   static Future<bool> applyWebReloadUpdate() async {
     return await reloadWebClientNow();
+  }
+
+  static bool _webAutoReloadScheduled = false;
+
+  /// Silently checks `/version.json` with cache-busting headers on Flutter Web.
+  /// When a newer frontend build is deployed and no forms have unsaved changes,
+  /// triggers an automatic clean reload without showing Android-style Update prompts.
+  static Future<bool> checkAndApplyWebAutoUpdateIfNeeded({
+    http.Client? client,
+    bool? isWebOverride,
+    Future<bool> Function()? reloadOverride,
+  }) async {
+    final isWeb = isWebOverride ?? kIsWeb;
+    if (!isWeb || _webAutoReloadScheduled || hasUnsavedWork) return false;
+    final httpClient = client ?? http.Client();
+    try {
+      final webUri = Uri.base.resolve('version.json?cb=${DateTime.now().millisecondsSinceEpoch}');
+      final res = await httpClient.get(
+        webUri,
+        headers: const {
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          'Pragma': 'no-cache',
+        },
+      ).timeout(const Duration(seconds: 10));
+      if (res.statusCode != 200) return false;
+      final webJson = jsonDecode(res.body);
+      if (webJson is! Map<String, dynamic>) return false;
+      final wVer = (webJson['version'] ?? '').toString().trim().replaceFirst(RegExp(r'^[vV]'), '');
+      final wBuild = int.tryParse('${webJson['build_number'] ?? ''}');
+      if (wVer.isEmpty) return false;
+      final installed = await getInstalledVersion();
+      final isNewer = isNewerVersion(
+        latestVersion: wVer,
+        currentVersion: installed.versionName,
+        latestBuild: (wBuild != null && wBuild > 0) ? wBuild : null,
+        currentBuild: installed.versionCode,
+      );
+      if (!isNewer || hasUnsavedWork) return false;
+      _webAutoReloadScheduled = true;
+      return await (reloadOverride ?? applyWebReloadUpdate)();
+    } catch (_) {
+      return false;
+    } finally {
+      if (client == null) {
+        httpClient.close();
+      }
+    }
   }
 
   /// Parses dotted semantic version numbers (e.g. `1.0.8` -> `[1, 0, 8]`).

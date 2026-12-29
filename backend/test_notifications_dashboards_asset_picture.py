@@ -103,20 +103,24 @@ def trakly_env(tmp_path):
 
         # Permissions
         perms = [
-            models.Permission(id=1, module="assets", screen="assets", action="view", page_name="Assets", scope="company"),
-            models.Permission(id=2, module="assets", screen="assets", action="create", page_name="Assets", scope="company"),
-            models.Permission(id=3, module="assets", screen="assets", action="edit", page_name="Assets", scope="company"),
-            models.Permission(id=4, module="settings.assets", screen="config", action="manage", page_name="Asset Config", scope="company"),
-            models.Permission(id=5, module="assets.config", screen="config", action="view", page_name="Asset Config", scope="company"),
-            models.Permission(id=6, module="assets.config", screen="config", action="manage", page_name="Asset Config", scope="company"),
-            models.Permission(id=7, module="hr", screen="hr", action="view", page_name="HR", scope="company"),
-            models.Permission(id=8, module="hr", screen="hr", action="create", page_name="HR", scope="company"),
-            models.Permission(id=9, module="sales", screen="sales", action="view", page_name="Sales", scope="company"),
-            models.Permission(id=10, module="inventory", screen="inventory", action="view", page_name="Inventory", scope="company"),
-            models.Permission(id=11, module="ledger", screen="ledger", action="view", page_name="Daily Ledger", scope="company"),
+            models.Permission(id=1, permission_code="assets.view", module="assets", screen="assets", action="view", page_name="Assets", scope="company"),
+            models.Permission(id=2, permission_code="assets.create", module="assets", screen="assets", action="create", page_name="Assets", scope="company"),
+            models.Permission(id=3, permission_code="assets.edit", module="assets", screen="assets", action="edit", page_name="Assets", scope="company"),
+            models.Permission(id=4, permission_code="settings.assets.manage", module="settings.assets", screen="config", action="manage", page_name="Asset Config", scope="company"),
+            models.Permission(id=5, permission_code="assets.config.view", module="assets.config", screen="config", action="view", page_name="Asset Config", scope="company"),
+            models.Permission(id=6, permission_code="assets.config.manage", module="assets.config", screen="config", action="manage", page_name="Asset Config", scope="company"),
+            models.Permission(id=7, permission_code="hr.view", module="hr", screen="hr", action="view", page_name="HR", scope="company"),
+            models.Permission(id=8, permission_code="hr.create", module="hr", screen="hr", action="create", page_name="HR", scope="company"),
+            models.Permission(id=9, permission_code="sales.view", module="sales", screen="sales", action="view", page_name="Sales", scope="company"),
+            models.Permission(id=10, permission_code="inventory.view", module="inventory", screen="inventory", action="view", page_name="Inventory", scope="company"),
+            models.Permission(id=11, permission_code="ledger.view", module="ledger", screen="ledger", action="view", page_name="Daily Ledger", scope="company"),
+            models.Permission(id=12, permission_code="hr.employees.edit", module="hr.employees", screen="employees", action="edit", page_name="Employees", scope="company"),
+            models.Permission(id=13, permission_code="ledger.create", module="ledger", screen="ledger", action="create", page_name="Daily Ledger", scope="company"),
+            models.Permission(id=14, permission_code="ledger.update", module="ledger", screen="ledger", action="update", page_name="Daily Ledger", scope="company"),
+            models.Permission(id=15, permission_code="ledger.read", module="ledger", screen="ledger", action="read", page_name="Daily Ledger", scope="company"),
         ]
         db.add_all(perms)
-        for pid in range(1, 12):
+        for pid in range(1, 16):
             db.add(models.RolePermission(role_id=10, permission_id=pid))
             db.add(models.RolePermission(role_id=11, permission_id=pid))
         db.add(models.RolePermission(role_id=12, permission_id=9))  # SalesStaff ONLY has sales.view
@@ -341,3 +345,339 @@ def test_role_based_dashboard_summaries_and_rbac_isolation(trakly_env):
     assert r_sys.status_code == 200, r_sys.text
     assert r_sys.json()["total_organisations"] == 2
     assert r_sys.json()["total_companies"] == 3
+
+
+def test_notification_actor_profile_pic_existing_asset_picture_employee_avatar_and_ledger_attachment(trakly_env):
+    db = trakly_env
+
+    # 1. Notification resolves live User.profile_pic and omits app_update from available_types
+    mgr = db.query(models.User).filter(models.User.id == 3).first()
+    mgr.profile_pic = "/auth/profile/picture/avatar_3_live.png"
+    db.commit()
+    InAppNotificationService.emit_record_activity(
+        db,
+        actor=mgr,
+        module="HR & Payroll",
+        section="Employees",
+        action="Updated",
+        entity_type="employees",
+        entity_id=101,
+        entity_name="Ravi",
+        company_id=1,
+        organisation_id=10,
+        required_permission="hr.view",
+        commit=True,
+    )
+    r_notif = client.get("/api/v1/inapp-notifications", headers=_hdr("comp1_mgr", 1))
+    assert r_notif.status_code == 200, r_notif.text
+    notif_body = r_notif.json()
+    assert "app_update" not in notif_body.get("available_types", [])
+    ravi_notif = next(it for it in notif_body["items"] if "Ravi" in (it.get("title") or ""))
+    assert ravi_notif["actor_profile_pic"] == "/auth/profile/picture/avatar_3_live.png"
+
+    # 2. Existing asset created BEFORE Asset Picture was added to category still gets has_asset_picture=True
+    r_cat = client.post(
+        "/api/v1/asset-config/categories/unified-create",
+        headers=_hdr("admin", 1),
+        json={
+            "name": "Baling Press Old",
+            "code": "BALER",
+            "category": "Machinery",
+            "icon": "precision_manufacturing",
+            "scope": "organization",
+            "fields": [
+                {"field_name": "Capacity", "field_code": "cap_t", "field_type": "number", "unit": "T", "target": "asset"},
+            ],
+            "document_requirements": [],
+        },
+    )
+    assert r_cat.status_code == 201, r_cat.text
+    cat_id = r_cat.json()["id"]
+    r_old_schema = client.get(f"/api/v1/asset-config/types/{cat_id}/schema", headers=_hdr("admin", 1))
+    assert r_old_schema.status_code == 200
+    assert r_old_schema.json()["has_asset_picture"] is False
+    old_ver = r_old_schema.json()["version_number"]
+
+    # Admin enables Asset Picture later on live category -> version_id=old_ver MUST still report has_asset_picture=True
+    from models_assets import AssetFieldDefinition
+    db.add(
+        AssetFieldDefinition(
+            asset_type_id=cat_id,
+            company_id=1,
+            scope="organization",
+            field_name="Asset Picture",
+            field_code="asset_picture",
+            field_type="asset_picture",
+            is_required=False,
+            target="asset",
+            is_active=True,
+        )
+    )
+    db.commit()
+    r_snap_after = client.get(
+        f"/api/v1/asset-config/types/{cat_id}/schema?version_id={old_ver}",
+        headers=_hdr("admin", 1),
+    )
+    assert r_snap_after.status_code == 200, r_snap_after.text
+    assert r_snap_after.json()["has_asset_picture"] is True
+
+    # 3. Employee Profile Picture CRUD + Download + Delete + Tenant isolation
+    png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4"
+    r_emp_bad = client.post(
+        "/hr/employees/101/profile-picture",
+        headers=_hdr("comp1_mgr", 1),
+        files={"file": ("bad.exe", b"MZ1234", "application/octet-stream")},
+    )
+    assert r_emp_bad.status_code == 400
+
+    r_emp_up = client.post(
+        "/hr/employees/101/profile-picture",
+        headers=_hdr("comp1_mgr", 1),
+        files={"file": ("ravi_photo.png", png_bytes, "image/png")},
+    )
+    assert r_emp_up.status_code == 200, r_emp_up.text
+    emp_pic_url = r_emp_up.json()["profile_pic"]
+    assert emp_pic_url.startswith("/hr/employees/101/profile-picture/emp_1_101_")
+
+    r_emp_get = client.get(f"{emp_pic_url}?download=1", headers=_hdr("comp1_mgr", 1))
+    assert r_emp_get.status_code == 200
+    assert r_emp_get.content == png_bytes
+    assert "attachment;" in r_emp_get.headers.get("content-disposition", "")
+
+    # Cross-company upload blocked
+    r_emp_cross = client.post(
+        "/hr/employees/102/profile-picture",
+        headers=_hdr("comp1_mgr", 1),
+        files={"file": ("ravi.png", png_bytes, "image/png")},
+    )
+    assert r_emp_cross.status_code == 404
+
+    r_emp_del = client.delete("/hr/employees/101/profile-picture", headers=_hdr("comp1_mgr", 1))
+    assert r_emp_del.status_code == 200
+    assert r_emp_del.json()["profile_pic"] is None
+
+    # 4. Daily Ledger General Transaction Attachment upload, save, list, download & company isolation
+    pdf_bytes = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF"
+    r_att_bad = client.post(
+        "/ledger/transactions/upload-attachment",
+        headers=_hdr("comp1_mgr", 1),
+        files={"file": ("script.sh", b"echo hi", "text/x-sh")},
+    )
+    assert r_att_bad.status_code == 400
+
+    r_att_up = client.post(
+        "/ledger/transactions/upload-attachment",
+        headers=_hdr("comp1_mgr", 1),
+        files={"file": ("bill_receipt.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert r_att_up.status_code == 200, r_att_up.text
+    att_path = r_att_up.json()["attachment_path"]
+    assert att_path.startswith("/ledger/transactions/attachments/ledger_c1_")
+
+    r_txn = client.post(
+        "/ledger/multi-transactions",
+        headers=_hdr("comp1_mgr", 1),
+        json={
+            "txn_date": "2026-12-29",
+            "txn_type": "Debit",
+            "module": "General",
+            "category": "Repairs & Upkeep",
+            "detail": "Motor rewind bill",
+            "amount": 500.0,
+            "attachment_path": att_path,
+            "payment_splits": [
+                {"payment_account_id": 301, "payment_account": "Cash In Hand", "amount": 500.0, "payment_mode": "Cash"}
+            ],
+        },
+    )
+    assert r_txn.status_code == 200, r_txn.text
+    assert r_txn.json()["transactions"][0]["attachment_path"] == att_path
+
+    r_att_dl = client.get(f"{att_path}?download=1", headers=_hdr("comp1_mgr", 1))
+    assert r_att_dl.status_code == 200
+    assert r_att_dl.content == pdf_bytes
+    assert "attachment;" in r_att_dl.headers.get("content-disposition", "")
+
+    # Company 2 user cannot read Company 1 ledger attachment
+    r_att_forb = client.get(f"{att_path}", headers=_hdr("org_admin", 2))
+    assert r_att_forb.status_code in (403, 404)
+
+
+def test_notification_action_configuration_enforcement_rbac_permission_tree_and_media_backfill(trakly_env, tmp_path):
+    db = trakly_env
+    import permission_registry
+    from models_assets import AssetType, UniversalAsset, UniversalAssetDocument
+    from services.media_storage_service import backfill_disk_media_to_db, get_media_blob
+
+    # 1. Verify Role Permission Tree sync preserves existing grants and registers all new permissions cleanly
+    sync_stats = permission_registry.sync_permissions(db)
+    val = permission_registry.validate_permissions(db)
+    assert val["is_valid"] is True, f"Missing permissions: {val['missing_from_database']}"
+    db_codes = {p.permission_code for p in db.query(models.Permission).all()}
+    expected_new = {
+        "settings.notification_config.view",
+        "settings.notification_config.manage",
+        "notifications.view",
+        "notifications.mark_read",
+        "notifications.manage",
+        "hr.employees.photo.view",
+        "hr.employees.photo.upload",
+        "lookup.employee_type.view",
+        "lookup.employee_type.create",
+        "lookup.employee_type.edit",
+        "lookup.employee_type.status",
+        "assets.picture.view",
+        "assets.picture.upload",
+        "assets.config.picture",
+        "ledger.vouchers.document.view",
+        "ledger.vouchers.document.upload",
+        "settings.organisation.logo.view",
+        "settings.organisation.logo.upload",
+        "system.dashboard.org.view",
+        "system.dashboard.org.select_company",
+        "app.download",
+    }
+    assert expected_new.issubset(db_codes)
+    # Existing SalesStaff manual grant (sales.view only) MUST remain intact and NOT get admin/manage perms
+    sales_role_pids = {
+        rp.permission_id for rp in db.query(models.RolePermission).filter(models.RolePermission.role_id == 12).all()
+    }
+    sales_codes = {
+        p.permission_code for p in db.query(models.Permission).filter(models.Permission.id.in_(sales_role_pids)).all()
+    }
+    assert "sales.view" in sales_codes
+    assert "settings.notification_config.manage" not in sales_codes
+
+    # 2. Unauthorized user blocked from Notification Configuration GET/PUT
+    r_unauth_get = client.get(
+        "/api/v1/inapp-notifications/action-config?scope=company&company_id=2",
+        headers=_hdr("comp2_sales", 2),
+    )
+    assert r_unauth_get.status_code == 403
+
+    r_low_sys = client.put(
+        "/api/v1/inapp-notifications/action-config",
+        headers=_hdr("comp1_mgr", 1),
+        json={"scope": "system", "items": [{"action_key": "hr.employees.create", "enabled": False}]},
+    )
+    assert r_low_sys.status_code == 403
+
+    r_cross_comp = client.put(
+        "/api/v1/inapp-notifications/action-config",
+        headers=_hdr("comp1_mgr", 1),
+        json={"scope": "company", "company_id": 2, "items": [{"action_key": "hr.employees.create", "enabled": False}]},
+    )
+    assert r_cross_comp.status_code == 403
+
+    # Grant Manager preferences.manage (or settings.notification_config.manage) -> can manage Company 1 config
+    p_notif_cfg = db.query(models.Permission).filter(
+        models.Permission.permission_code == "settings.notification_config.manage"
+    ).first()
+    db.add(models.RolePermission(role_id=11, permission_id=p_notif_cfg.id))
+    db.commit()
+    invalidate_permissions_cache()
+
+    r_cfg_get = client.get(
+        "/api/v1/inapp-notifications/action-config?scope=company&company_id=1",
+        headers=_hdr("comp1_mgr", 1),
+    )
+    assert r_cfg_get.status_code == 200, r_cfg_get.text
+    assert any(it["action_key"] == "hr.employees.create" and it["enabled"] is True for it in r_cfg_get.json()["items"])
+
+    # 3. Disable hr.employees.create, assets.expiry_reminder, and system.app_update
+    r_cfg_put = client.put(
+        "/api/v1/inapp-notifications/action-config",
+        headers=_hdr("comp1_mgr", 1),
+        json={
+            "scope": "company",
+            "company_id": 1,
+            "items": [
+                {"action_key": "hr.employees.create", "enabled": False},
+                {"action_key": "assets.expiry_reminder", "enabled": False},
+            ],
+        },
+    )
+    assert r_cfg_put.status_code == 200, r_cfg_put.text
+
+    # Emit disabled business action -> MUST NOT create notification
+    mgr_user = db.query(models.User).filter(models.User.id == 3).first()
+    suppressed = InAppNotificationService.emit_record_activity(
+        db,
+        actor=mgr_user,
+        module="HR & Payroll",
+        section="Employees",
+        action="Created",
+        entity_type="employees",
+        entity_id=777,
+        entity_name="Silent Worker",
+        company_id=1,
+        organisation_id=10,
+        required_permission="hr.view",
+        commit=True,
+    )
+    assert suppressed is None
+
+    # Asset expiry reminder disabled -> sync creates 0 rows
+    at = AssetType(id=81, company_id=1, name="Boiler", code="BLR", category="Machinery", icon="bolt", scope="company", is_active=True)
+    db.add(at)
+    db.flush()
+    db.add(UniversalAsset(id=801, asset_uuid=str(uuid.uuid4()), company_id=1, organization_id=10, asset_type_id=81, asset_code="BLR-1", name="Boiler 1", status="Active", is_active=True))
+    db.flush()
+    db.add(UniversalAssetDocument(
+        id=802, company_id=1, asset_id=801, document_category="Safety", title="Boiler Cert",
+        file_name="cert.pdf", file_size=64, mime_type="application/pdf", version_number=1,
+        is_current_version=True, is_active=True,
+        expiry_date=datetime.datetime.combine(datetime.date.today() + datetime.timedelta(days=5), datetime.time.min),
+    ))
+    db.commit()
+    assert InAppNotificationService.sync_asset_expiry_notifications(db, 1, force=True) == 0
+
+    # Mandatory security alert MUST ALWAYS emit even when other notifications are disabled
+    sec_notif = InAppNotificationService.emit(
+        db,
+        title="Password Changed",
+        message="Security alert: password was updated.",
+        module="Security",
+        section="Credentials",
+        action="Updated",
+        notification_type="security_mandatory",
+        company_id=1,
+        organisation_id=10,
+        actor=mgr_user,
+        commit=True,
+    )
+    assert sec_notif is not None
+
+    # Re-enable hr.employees.create -> immediate effect without restart
+    client.put(
+        "/api/v1/inapp-notifications/action-config",
+        headers=_hdr("comp1_mgr", 1),
+        json={"scope": "company", "company_id": 1, "items": [{"action_key": "hr.employees.create", "enabled": True}]},
+    )
+    re_enabled = InAppNotificationService.emit_record_activity(
+        db,
+        actor=mgr_user,
+        module="HR & Payroll",
+        section="Employees",
+        action="Created",
+        entity_type="employees",
+        entity_id=778,
+        entity_name="Active Worker",
+        company_id=1,
+        organisation_id=10,
+        required_permission="hr.view",
+        commit=True,
+    )
+    assert re_enabled is not None
+
+    # 4. Safe non-destructive disk media backfill into DB
+    upload_root = tmp_path / "uploads"
+    (upload_root / "logos").mkdir(parents=True, exist_ok=True)
+    legacy_logo = upload_root / "logos" / "legacy_org_99.png"
+    legacy_bytes = b"\x89PNG\r\n\x1a\nLEGACY"
+    legacy_logo.write_bytes(legacy_bytes)
+    bf_stats = backfill_disk_media_to_db(db, base_upload_dir=str(upload_root))
+    assert bf_stats["migrated"] == 1
+    assert legacy_logo.exists()  # Disk file NOT deleted
+    stored = get_media_blob(db, storage_key="legacy_org_99.png", media_category="org_logo")
+    assert stored is not None and stored[0] == legacy_bytes

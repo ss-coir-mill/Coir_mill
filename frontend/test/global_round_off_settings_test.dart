@@ -92,6 +92,8 @@ class _FakeRoundConfigApi extends ApiService {
     double newPaidAmount,
     String date, {
     String? paymentAccount,
+    String? paymentMode,
+    List<Map<String, dynamic>>? paymentSplits,
     int? accountId,
     bool forcePaidWhenZeroBalance = false,
     String? remarks,
@@ -347,6 +349,10 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Round-Off Settings'), findsOneWidget);
+      await tester.ensureVisible(find.text('Round-Off Settings'));
+      await tester.tap(find.text('Round-Off Settings'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const ValueKey('round_off_mode_round_off_conversion_rate')));
       expect(find.byKey(const ValueKey('round_off_mode_round_off_conversion_rate')), findsOneWidget);
       expect(find.byKey(const ValueKey('round_off_mode_round_off_permission_deduction')), findsOneWidget);
       expect(find.byKey(const ValueKey('round_off_mode_round_off_final_net_salary')), findsOneWidget);
@@ -362,6 +368,8 @@ void main() {
       expect(find.byKey(const ValueKey('round_off_preview_round_off_conversion_rate')), findsOneWidget);
 
       // Save Format Settings
+      await tester.ensureVisible(find.text('Save Format Settings'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Save Format Settings'));
       await tester.pumpAndSettle();
       expect(api.lastSavedGlobal, isNotNull);
@@ -646,7 +654,7 @@ void main() {
       // Mode=none must show "Round-Off: None", NOT "Auto-rounded"
       expect(find.textContaining('Round-Off: None'), findsOneWidget);
       expect(find.textContaining('Auto-rounded'), findsNothing);
-      final TextField netField = tester.widget(find.byKey(const Key('payslip_final_net_salary_field')));
+      final TextFormField netField = tester.widget(find.byKey(const Key('payslip_final_net_salary_field')));
       // Raw perm 33 with mode=none -> 1000 - 33 = 967!
       expect(netField.controller?.text, '967');
     });

@@ -419,6 +419,10 @@ void main() {
     await tester.tap(find.text('Add Employee'));
     await tester.pumpAndSettle();
 
+    // Designation placeholder shows ONLY "Select Designation" without overlapping "Search or select"
+    expect(find.text('Select Designation'), findsOneWidget);
+    expect(find.textContaining('Search or select designation'), findsNothing);
+
     // Fill initial employee fields before adding a new designation
     await tester.enterText(find.widgetWithText(TextFormField, 'Name *'), 'Ramesh Kumar');
     await tester.enterText(find.widgetWithText(TextFormField, 'Phone'), '9876543210');
@@ -538,6 +542,104 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Coir Spinner'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('6. Add Employee Type searchable dropdown adds new Employee Type via Settings & Config, preserves form & respects RBAC', (tester) async {
+    final api = _HrLookupFakeApi();
+    await tester.pumpWidget(
+      _wrapWithProviders(const Scaffold(body: EmployeesTab()), api: api),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Add Employee'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.widgetWithText(TextFormField, 'Name *'), 'Kavitha Devi');
+    await tester.enterText(find.widgetWithText(TextFormField, 'Phone'), '9123456780');
+
+    // Open searchable Employee Type picker -> shows + Add Employee Type
+    await tester.ensureVisible(find.byKey(const Key('emp_add_type_dropdown')));
+    await tester.tap(find.byKey(const Key('emp_add_type_dropdown')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Select Employee Type'), findsOneWidget);
+    expect(find.byKey(const Key('searchable_lookup_add_employee_type')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('searchable_lookup_add_employee_type')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Employee Type Configuration'), findsOneWidget);
+    await tester.enterText(find.byType(TextFormField).first, 'Night Shift Crew');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    // Auto-selected in Add Employee form & entered form fields preserved
+    expect(find.text('Night Shift Crew'), findsWidgets);
+    expect(find.text('Kavitha Devi'), findsOneWidget);
+    expect(find.text('9123456780'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Close Add Employee dialog before checking ReadOnly RBAC gating
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+
+    // Unmount and mount with ReadOnly CompanyProvider -> + Add Employee Type must be hidden
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+
+    final readOnlyCp = CompanyProvider()
+      ..isGlobalAdmin = false
+      ..currentCompanyId = 1
+      ..companyName = 'SS Coir Mill'
+      ..currentRole = 'ReadOnly';
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<ApiService>.value(value: api),
+          ChangeNotifierProvider<CompanyProvider>.value(value: readOnlyCp),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(body: EmployeesTab()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Open Employee Info via direct detail screen to confirm RBAC hides add button
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<ApiService>.value(value: api),
+          ChangeNotifierProvider<CompanyProvider>.value(value: readOnlyCp),
+        ],
+        child: MaterialApp(
+          home: EmployeeDetailScreen(
+            employee: const {
+              'id': 11,
+              'name': 'Viewer Only',
+              'designation': 'Spinner',
+              'wage_type': 'Daily',
+              'wage_rate': 500.0,
+              'daily_working_hours': 8.0,
+              'employee_type': 'Company Employee',
+              'is_active': true,
+            },
+            onEmployeeUpdated: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Employee Info'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('emp_edit_type_dropdown')));
+    await tester.tap(find.byKey(const Key('emp_edit_type_dropdown')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('searchable_lookup_add_employee_type')), findsNothing);
+    await tester.tap(find.byIcon(Icons.close));
+    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
 }

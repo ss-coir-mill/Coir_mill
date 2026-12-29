@@ -386,6 +386,7 @@ class Employee(Base):
     aadhaar_number = Column(String(255), nullable=True)
     employee_type = Column(String(100), default="Company Employee", nullable=True)
     is_active = Column(Boolean, default=True, nullable=True)
+    profile_pic = Column(String(255), nullable=True)
 
 class UnitConfig(Base):
     __tablename__ = "unit_configs"
@@ -1613,6 +1614,22 @@ class InAppNotificationWatermark(Base):
 
     user_id = Column(Integer, primary_key=True)
     mark_all_read_before = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+
+class NotificationActionConfig(Base):
+    __tablename__ = 'notification_action_configs'
+    __table_args__ = (
+        Index('ix_notif_act_cfg_lookup', 'scope', 'organisation_id', 'company_id', 'action_key'),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    scope = Column(String(20), nullable=False, default='company', index=True)  # system, organisation, company
+    organisation_id = Column(Integer, nullable=True, index=True)
+    company_id = Column(Integer, nullable=True, index=True)
+    action_key = Column(String(120), nullable=False, index=True)
+    enabled = Column(Boolean, nullable=False, default=True)
+    updated_by = Column(Integer, nullable=True)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
 
 

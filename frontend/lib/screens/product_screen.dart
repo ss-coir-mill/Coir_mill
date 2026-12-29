@@ -4,6 +4,7 @@ import '../services/api_service.dart';
 import '../services/calculation_service.dart';
 import '../services/format_service.dart';
 import '../providers/company_provider.dart';
+import '../widgets/app_standard_dropdown.dart';
 import '../widgets/custom_scaffold.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
 import '../widgets/form_validation_helper.dart';
@@ -520,30 +521,23 @@ class _ProductScreenState extends State<ProductScreen> {
                 ),
                 if (typeSubTypes.isNotEmpty) ...[
                   const SizedBox(height: 12),
-                  DropdownButtonFormField<int?>(
+                  AppStandardDropdown<int?>(
                     key: const Key('product_subtype_dropdown'),
-                    initialValue: effectiveSubType,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: "Sub-Type",
-                      border: OutlineInputBorder(),
-                    ),
-                    items: [
-                      const DropdownMenuItem<int?>(
-                        value: null,
-                        child: Text("None"),
-                      ),
-                      ...typeSubTypes.map((st) {
-                        final sid = _toInt(st['id']);
-                        return DropdownMenuItem<int?>(
-                          value: sid,
-                          child: Text(
-                            (st['name'] ?? '').toString(),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        );
-                      }),
+                    value: effectiveSubType,
+                    items: <int?>[
+                      null,
+                      ...typeSubTypes.map((st) => _toInt(st['id'])),
                     ],
+                    labelText: 'Sub-Type',
+                    hintText: 'Select Sub-Type',
+                    itemLabel: (sid) {
+                      if (sid == null) return 'None';
+                      final match = typeSubTypes.firstWhere(
+                        (st) => _toInt(st['id']) == sid,
+                        orElse: () => {},
+                      );
+                      return (match['name'] ?? '').toString();
+                    },
                     onChanged: (val) {
                       setDialogState(() => selectedSubType = val);
                     },

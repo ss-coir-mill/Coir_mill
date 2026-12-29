@@ -16,6 +16,13 @@ Future<void> checkAndPromptForAppUpdate(
   bool forceCheck = false,
   bool showUpToDateToast = false,
 }) async {
+  if (kIsWeb) {
+    final isSuperAdmin = _safeCompanyProvider(context)?.hasSuperAdminAuthority == true;
+    await AppUpdateService.checkAndApplyWebAutoUpdateIfNeeded();
+    if (!forceCheck || !isSuperAdmin) {
+      return;
+    }
+  }
   if (!forceCheck && AppUpdateService.hasUnsavedWork) {
     return;
   }
@@ -68,6 +75,9 @@ class AppUpdateBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (kIsWeb) {
+      return const SizedBox.shrink();
+    }
     return ValueListenableBuilder<AppUpdateInfo?>(
       valueListenable: AppUpdateService.availableUpdate,
       builder: (context, update, _) {

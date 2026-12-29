@@ -137,3 +137,57 @@ def delete_media_blob(
     db.delete(row)
     db.flush()
     return True
+
+
+def backfill_disk_media_to_db(db: Session, base_upload_dir: str = "uploads") -> dict[str, int]:
+    """Safely migrates legacy disk files into `stored_media_blobs` without overwriting existing DB blobs or deleting disk files."""
+    import os
+    ensure_media_table(db)
+    stats = {"scanned": 0, "migrated": 0, "skipped_existing": 0}
+    folder_category_map = {
+        os.path.join(base_upload_dir, "avatars"): "avatar",
+        os.path.join(base_upload_dir, "logos"): "org_logo",
+        os.path.join(base_upload_dir, "company_logos"): "company_logo",
+        os.path.join(base_upload_dir, "employee_avatars"): "employee_avatar",
+        os.path.join(base_upload_dir, "ledger_attachments"): "ledger_attachment",
+        os.path.join(base_upload_dir, "documents"): "document",
+    }
+    for root_dir, category in folder_category_map.items():
+        if not os.path.isdir(root_dir):
+            continue
+        for walk_root, _, files in os.walk(root_dir):
+            for fname in files:
+                fpath = os.path.join(walk_root, fname)
+                if not os.path.isfile(fpath):
+                    continue
+                stats["scanned"] += 1
+                existing = (
+                    db.query(models.StoredMediaBlob.id)
+                    .filter(
+                        models.StoredMediaBlob.storage_key == fname,
+                        models.StoredMediaBlob.media_category == category,
+                    )
+                    .first()
+                )
+                if existing:
+                    stats["skipped_existing"] += 1
+                    continue
+                try:
+                    with open(fpath, "rb") as fh:
+                        raw_bytes = fh.read()
+                    if not raw_bytes or len(raw_bytes) > MAX_MEDIA_BYTES:
+                        continue
+                    upsert_media_blob(
+                        db,
+                        media_category=category,
+                        storage_key=fname,
+                        original_filename=fname,
+                        content_type=None,
+                        blob_data=raw_bytes,
+                    )
+                    stats["migrated"] += 1
+                except Exception:
+                    pass
+    if stats["migrated"] > 0:
+        db.commit()
+    return stats

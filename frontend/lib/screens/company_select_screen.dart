@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import '../services/api_service.dart';
 import '../services/sync_service.dart';
 import '../providers/company_provider.dart';
+import '../widgets/app_standard_dropdown.dart';
 import 'dashboard_screen.dart';
 import 'login_screen.dart';
 import 'admin/organization_management_screen.dart';
@@ -757,23 +758,24 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
                                 const SizedBox(width: 12),
                                 const Text("Organisation: ", style: TextStyle(fontWeight: FontWeight.bold)),
                                 Expanded(
-                                  child: DropdownButton<int?>(
-                                    value: _selectedOrgId,
-                                    isExpanded: true,
-                                    underline: const SizedBox.shrink(),
-                                    items: [
-                                      if (isVerifiedSystemSuperAdmin)
-                                        const DropdownMenuItem<int?>(
-                                          value: null,
-                                          child: Text("All Organisations", overflow: TextOverflow.ellipsis),
-                                        ),
-                                      ...orgs.map((o) {
-                                        return DropdownMenuItem<int?>(
-                                          value: o['id'] as int,
-                                          child: Text(o['name']?.toString() ?? '', overflow: TextOverflow.ellipsis),
-                                        );
-                                      }),
+                                  child: AppStandardDropdown<int?>(
+                                    value: (_selectedOrgId == null || orgs.any((o) => o['id'] == _selectedOrgId))
+                                        ? _selectedOrgId
+                                        : null,
+                                    items: <int?>[
+                                      if (isVerifiedSystemSuperAdmin) null,
+                                      ...orgs.map((o) => o['id'] as int),
                                     ],
+                                    labelText: 'Organisation',
+                                    hintText: 'All Organisations',
+                                    itemLabel: (id) {
+                                      if (id == null) return 'All Organisations';
+                                      final m = orgs.firstWhere(
+                                        (o) => o['id'] == id,
+                                        orElse: () => <String, dynamic>{},
+                                      );
+                                      return m['name']?.toString() ?? 'Org #$id';
+                                    },
                                     onChanged: (val) {
                                       setState(() => _selectedOrgId = val);
                                     },

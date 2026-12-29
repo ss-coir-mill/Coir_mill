@@ -1323,6 +1323,26 @@ MASTER_PERMISSIONS: List[PermissionDef] = [
         scope="company",
     ),
     PermissionDef(
+        code="settings.notification_config.view",
+        name="View Notification Action Configuration",
+        module="settings",
+        screen="Format & Appearance",
+        tab_name="Notification Configuration",
+        action="view",
+        description="View module/action notification enable and disable settings.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="settings.notification_config.manage",
+        name="Manage Notification Action Configuration",
+        module="settings",
+        screen="Format & Appearance",
+        tab_name="Notification Configuration",
+        action="manage",
+        description="Enable or disable notifications per module, section, action, expiry reminder, and app update.",
+        scope="company",
+    ),
+    PermissionDef(
         code="settings.round_off.view",
         name="View Round-Off Settings",
         module="settings",
@@ -1714,6 +1734,198 @@ MASTER_PERMISSIONS: List[PermissionDef] = [
         description="Restore database state from an encrypted backup snapshot (Strictly SuperAdmin).",
         scope="system",
     ),
+
+    # ── Group 10: Notifications, Media View/Upload, Employee Types & Dashboards ──
+    PermissionDef(
+        code="notifications.view",
+        name="View Notifications Center & Alerts",
+        module="system",
+        screen="Notifications",
+        tab_name="Notifications Center",
+        action="view",
+        description="View in-app and external notifications within authorized company and module scope.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="notifications.mark_read",
+        name="Mark Notifications Read / Unread",
+        module="system",
+        screen="Notifications",
+        tab_name="Notifications Center",
+        action="manage",
+        description="Mark individual or all notifications as read/unread.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="notifications.manage",
+        name="Manage & Dismiss Notifications",
+        module="system",
+        screen="Notifications",
+        tab_name="Notifications Center",
+        action="manage",
+        description="Manage outside-app push preferences, delete/dismiss notifications, and configure expiry reminder triggers.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="hr.employees.photo.view",
+        name="View & Download Employee Profile Picture",
+        module="hr",
+        screen="Employees",
+        tab_name="Employee Info",
+        action="view",
+        description="View and download employee profile pictures in full-screen viewer.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="hr.employees.photo.upload",
+        name="Upload / Replace / Remove Employee Profile Picture",
+        module="hr",
+        screen="Employees",
+        tab_name="Employee Info",
+        action="edit",
+        description="Upload, capture, replace, or remove employee profile pictures.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="lookup.employee_type.view",
+        name="View Employee Types Configuration",
+        module="settings",
+        screen="HR & Payroll",
+        tab_name="Employee Types",
+        action="view",
+        description="View Employee Type lookup options and collapsible employee groups.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="lookup.employee_type.create",
+        name="Add Employee Type (+ Add Option)",
+        module="settings",
+        screen="HR & Payroll",
+        tab_name="Employee Types",
+        action="create",
+        description="Create Employee Types and use '+ Add Employee Type' from Employee and Payroll dropdowns.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="lookup.employee_type.edit",
+        name="Edit Employee Type",
+        module="settings",
+        screen="HR & Payroll",
+        tab_name="Employee Types",
+        action="edit",
+        description="Edit existing custom Employee Type names and labels.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="lookup.employee_type.status",
+        name="Activate / Deactivate Employee Type",
+        module="settings",
+        screen="HR & Payroll",
+        tab_name="Employee Types",
+        action="manage",
+        description="Toggle Active or Inactive status on Employee Types.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="assets.picture.view",
+        name="View & Download Asset Picture",
+        module="assets",
+        screen="Asset List",
+        tab_name="Asset Details",
+        action="view",
+        description="View and download primary Asset Pictures.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="assets.picture.upload",
+        name="Upload / Replace / Remove Asset Picture",
+        module="assets",
+        screen="Asset List",
+        tab_name="Asset Details",
+        action="edit",
+        description="Capture, upload, replace, or remove Asset Pictures.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="assets.config.picture",
+        name="Configure Asset Picture in Asset Categories",
+        module="assets",
+        screen="Asset Configuration",
+        tab_name="Asset Categories",
+        action="manage",
+        description="Enable or configure Asset Picture fields inside Asset Category templates.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="ledger.vouchers.document.view",
+        name="View & Download General Transaction Documents",
+        module="ledger",
+        screen="Daily Ledger",
+        tab_name="Transaction Details",
+        action="view",
+        description="View and download supporting PDF and image documents on Daily Ledger General Transactions.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="ledger.vouchers.document.upload",
+        name="Upload / Replace Transaction Supporting Documents",
+        module="ledger",
+        screen="Daily Ledger",
+        tab_name="General Transaction",
+        action="create",
+        description="Upload, capture, replace, or remove supporting documents on General Transactions.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="settings.organisation.logo.view",
+        name="View & Download Organization Logo",
+        module="settings",
+        screen="Organization",
+        tab_name="Organization Profile",
+        action="view",
+        description="View and download organization logo images.",
+        scope="organisation",
+    ),
+    PermissionDef(
+        code="settings.organisation.logo.upload",
+        name="Upload / Replace Organization Logo",
+        module="settings",
+        screen="Organization",
+        tab_name="Organization Profile",
+        action="manage",
+        description="Upload or replace organization branding logos.",
+        scope="organisation",
+    ),
+    PermissionDef(
+        code="system.dashboard.org.view",
+        name="View Organization Dashboard",
+        module="system",
+        screen="Dashboard",
+        tab_name="Organization Dashboard",
+        action="view",
+        description="Access multi-company Organization Dashboard summary and financial/operational charts.",
+        scope="organisation",
+    ),
+    PermissionDef(
+        code="system.dashboard.org.select_company",
+        name="Select Company in Organization Dashboard",
+        module="system",
+        screen="Dashboard",
+        tab_name="Organization Dashboard",
+        action="manage",
+        description="Drill down from Organization Dashboard to switch and open individual Company Dashboards.",
+        scope="organisation",
+    ),
+    PermissionDef(
+        code="app.download",
+        name="Download Trakly Application (Android APK)",
+        module="system",
+        screen="Dashboard",
+        tab_name="Download Application",
+        action="view",
+        description="Access the Download Application option to fetch the latest Android APK package.",
+        scope="company",
+    ),
 ]
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1730,37 +1942,37 @@ ROLE_PRESETS: Dict[str, Dict[str, any]] = {
         "name": "CEO",
         "scope": "organisation",
         "description": "Enterprise owner with executive visibility across all operating companies and financial approvals.",
-        "permissions": ['hr.employees.view', 'hr.employees.reports.view', 'hr.attendance.view', 'hr.advances.view', 'hr.payroll.view', 'hr.payroll.disburse', 'purchases.vendors.view', 'purchases.orders.view', 'purchases.invoices.view', 'purchases.payments.disburse', 'sales.customers.view', 'sales.invoices.view', 'sales.receipts.collect', 'inventory.stock.view', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.valuation.view', 'production.logs.view', 'production.reports.view', 'assets.registry.view', 'assets.registry.view_details', 'assets.config.view', 'assets.lookup.view', 'assets.maintenance.view', 'assets.maintenance.pay', 'assets.documents.view', 'assets.overview.view', 'assets.reminders.view', 'assets.expiry_notifications.view', 'assets.reports.export', 'ledger.daily.view', 'ledger.vouchers.view', 'ledger.vouchers.create', 'ledger.accounts.view', 'ledger.accounts.create', 'ledger.accounts.manage', 'ledger.accounts.set_default', 'ledger.accounts.delete', 'ledger.transfers.create', 'ledger.intercompany.transfer', 'ledger.reconciliation.perform', 'ledger.balance.recalculate', 'ledger.reports.export', 'ledger.periods.view', 'ledger.periods.manage', 'ledger.periods.close', 'ledger.periods.reopen', 'settings.organisation.view', 'settings.organisation.manage', 'settings.companies.view', 'settings.companies.create', 'settings.companies.manage', 'settings.users.view', 'settings.roles.view', 'settings.roles.manage', 'settings.lookups.view', 'settings.lookups.manage', 'settings.preferences.view', 'settings.preferences.manage', 'settings.round_off.view', 'settings.round_off.manage', 'lookup.job_type.view', 'lookup.job_type.create', 'lookup.job_type.edit', 'lookup.job_type.status', 'lookup.job_type.delete', 'lookup.payment_account_type.view', 'lookup.payment_account_type.create', 'lookup.payment_account_type.edit', 'lookup.payment_account_type.status', 'lookup.payment_account_type.delete', 'lookup.payment_mode.view', 'lookup.payment_mode.create', 'lookup.payment_mode.edit', 'lookup.payment_mode.status', 'lookup.payment_mode.delete', 'lookup.general_expense_category.view', 'lookup.general_expense_category.create', 'lookup.general_expense_category.edit', 'lookup.general_expense_category.status', 'lookup.general_expense_category.delete', 'lookup.general_income_category.view', 'lookup.general_income_category.create', 'lookup.general_income_category.edit', 'lookup.general_income_category.status', 'lookup.general_income_category.delete', 'system.dashboard.view', 'system.reports.view', 'system.reports.export', 'system.audit.view', 'system.audit.export', 'system.recycle_bin.view', 'system.recycle_bin.restore', 'system.recycle_bin.reverse', 'system.database.backup'],
+        "permissions": ['hr.employees.view', 'hr.employees.photo.view', 'hr.employees.reports.view', 'hr.attendance.view', 'hr.advances.view', 'hr.payroll.view', 'hr.payroll.disburse', 'purchases.vendors.view', 'purchases.orders.view', 'purchases.invoices.view', 'purchases.payments.disburse', 'sales.customers.view', 'sales.invoices.view', 'sales.receipts.collect', 'inventory.stock.view', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.valuation.view', 'production.logs.view', 'production.reports.view', 'assets.registry.view', 'assets.registry.view_details', 'assets.picture.view', 'assets.config.view', 'assets.lookup.view', 'assets.maintenance.view', 'assets.maintenance.pay', 'assets.documents.view', 'assets.overview.view', 'assets.reminders.view', 'assets.expiry_notifications.view', 'assets.reports.export', 'ledger.daily.view', 'ledger.vouchers.view', 'ledger.vouchers.document.view', 'ledger.vouchers.create', 'ledger.vouchers.document.upload', 'ledger.accounts.view', 'ledger.accounts.create', 'ledger.accounts.manage', 'ledger.accounts.set_default', 'ledger.accounts.delete', 'ledger.transfers.create', 'ledger.intercompany.transfer', 'ledger.reconciliation.perform', 'ledger.balance.recalculate', 'ledger.reports.export', 'ledger.periods.view', 'ledger.periods.manage', 'ledger.periods.close', 'ledger.periods.reopen', 'settings.organisation.view', 'settings.organisation.logo.view', 'settings.organisation.logo.upload', 'settings.organisation.manage', 'settings.companies.view', 'settings.companies.create', 'settings.companies.manage', 'settings.users.view', 'settings.roles.view', 'settings.roles.manage', 'settings.lookups.view', 'settings.lookups.manage', 'settings.preferences.view', 'settings.preferences.manage', 'settings.notification_config.view', 'settings.notification_config.manage', 'settings.round_off.view', 'settings.round_off.manage', 'lookup.employee_type.view', 'lookup.employee_type.create', 'lookup.employee_type.edit', 'lookup.employee_type.status', 'lookup.job_type.view', 'lookup.job_type.create', 'lookup.job_type.edit', 'lookup.job_type.status', 'lookup.job_type.delete', 'lookup.payment_account_type.view', 'lookup.payment_account_type.create', 'lookup.payment_account_type.edit', 'lookup.payment_account_type.status', 'lookup.payment_account_type.delete', 'lookup.payment_mode.view', 'lookup.payment_mode.create', 'lookup.payment_mode.edit', 'lookup.payment_mode.status', 'lookup.payment_mode.delete', 'lookup.general_expense_category.view', 'lookup.general_expense_category.create', 'lookup.general_expense_category.edit', 'lookup.general_expense_category.status', 'lookup.general_expense_category.delete', 'lookup.general_income_category.view', 'lookup.general_income_category.create', 'lookup.general_income_category.edit', 'lookup.general_income_category.status', 'lookup.general_income_category.delete', 'system.dashboard.view', 'system.dashboard.org.view', 'system.dashboard.org.select_company', 'notifications.view', 'notifications.mark_read', 'notifications.manage', 'app.download', 'system.reports.view', 'system.reports.export', 'system.audit.view', 'system.audit.export', 'system.recycle_bin.view', 'system.recycle_bin.restore', 'system.recycle_bin.reverse', 'system.database.backup'],
     },
     "admin": {
         "name": "Admin",
         "scope": "company",
         "description": "General manager with complete operational control over a single operating company or facility.",
-        "permissions": ['hr.employees.view', 'hr.employees.create', 'hr.employees.edit', 'hr.employees.configure_compensation', 'hr.employees.override_conversion_rate', 'hr.employees.reports.view', 'hr.attendance.view', 'hr.attendance.mark', 'hr.attendance.permission_entry', 'hr.attendance.adjust_salary', 'hr.holidays.view', 'hr.holidays.create', 'hr.holidays.edit', 'hr.holidays.delete', 'hr.job_work.view', 'hr.job_work.create', 'hr.job_work.edit', 'hr.job_work.delete', 'hr.advances.view', 'hr.advances.create', 'hr.advances.disburse', 'hr.advances.delete', 'hr.payroll.view', 'hr.payroll.calculate', 'hr.payroll.disburse', 'hr.payroll.delete', 'hr.payroll.clear', 'purchases.vendors.view', 'purchases.vendors.create', 'purchases.vendors.edit', 'purchases.vendors.delete', 'purchases.orders.view', 'purchases.orders.create', 'purchases.orders.edit', 'purchases.orders.cancel', 'purchases.invoices.view', 'purchases.invoices.create', 'purchases.invoices.edit', 'purchases.invoices.delete', 'purchases.payments.disburse', 'sales.customers.view', 'sales.customers.create', 'sales.customers.edit', 'sales.customers.delete', 'sales.invoices.view', 'sales.invoices.create', 'sales.invoices.edit', 'sales.invoices.cancel', 'sales.receipts.collect', 'inventory.stock.view', 'inventory.items.manage', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.adjustments.create', 'inventory.transfers.manage', 'inventory.valuation.view', 'production.logs.view', 'production.logs.create', 'production.logs.edit', 'production.logs.delete', 'production.reports.view', 'assets.registry.view', 'assets.registry.create', 'assets.registry.edit', 'assets.registry.view_details', 'assets.config.view', 'assets.config.create', 'assets.config.manage', 'assets.config.status', 'assets.config.delete', 'assets.lookup.view', 'assets.lookup.create', 'assets.lookup.edit', 'assets.lookup.status', 'assets.maintenance.view', 'assets.maintenance.create', 'assets.maintenance.edit', 'assets.maintenance.delete', 'assets.maintenance.pay', 'assets.documents.view', 'assets.documents.upload', 'assets.documents.delete', 'assets.overview.view', 'assets.reminders.view', 'assets.expiry_notifications.view', 'assets.reports.export', 'ledger.daily.view', 'ledger.vouchers.view', 'ledger.vouchers.create', 'ledger.vouchers.edit', 'ledger.vouchers.reverse', 'ledger.accounts.view', 'ledger.accounts.create', 'ledger.accounts.manage', 'ledger.accounts.set_default', 'ledger.accounts.delete', 'ledger.transfers.create', 'ledger.intercompany.transfer', 'ledger.reconciliation.perform', 'ledger.reports.export', 'ledger.periods.view', 'ledger.periods.manage', 'ledger.periods.close', 'ledger.periods.reopen', 'settings.companies.view', 'settings.companies.manage', 'settings.users.view', 'settings.users.create', 'settings.users.edit', 'settings.users.assign_role', 'settings.roles.view', 'settings.roles.manage', 'settings.lookups.view', 'settings.lookups.manage', 'settings.preferences.view', 'settings.preferences.manage', 'settings.round_off.view', 'settings.round_off.manage', 'lookup.job_type.view', 'lookup.job_type.create', 'lookup.job_type.edit', 'lookup.job_type.status', 'lookup.job_type.delete', 'lookup.payment_account_type.view', 'lookup.payment_account_type.create', 'lookup.payment_account_type.edit', 'lookup.payment_account_type.status', 'lookup.payment_account_type.delete', 'lookup.payment_mode.view', 'lookup.payment_mode.create', 'lookup.payment_mode.edit', 'lookup.payment_mode.status', 'lookup.payment_mode.delete', 'lookup.general_expense_category.view', 'lookup.general_expense_category.create', 'lookup.general_expense_category.edit', 'lookup.general_expense_category.status', 'lookup.general_expense_category.delete', 'lookup.general_income_category.view', 'lookup.general_income_category.create', 'lookup.general_income_category.edit', 'lookup.general_income_category.status', 'lookup.general_income_category.delete', 'system.dashboard.view', 'system.reports.view', 'system.reports.export', 'system.audit.view', 'system.recycle_bin.view', 'system.recycle_bin.restore', 'system.recycle_bin.reverse'],
+        "permissions": ['hr.employees.view', 'hr.employees.photo.view', 'hr.employees.create', 'hr.employees.edit', 'hr.employees.photo.upload', 'hr.employees.configure_compensation', 'hr.employees.override_conversion_rate', 'hr.employees.reports.view', 'hr.attendance.view', 'hr.attendance.mark', 'hr.attendance.permission_entry', 'hr.attendance.adjust_salary', 'hr.holidays.view', 'hr.holidays.create', 'hr.holidays.edit', 'hr.holidays.delete', 'hr.job_work.view', 'hr.job_work.create', 'hr.job_work.edit', 'hr.job_work.delete', 'hr.advances.view', 'hr.advances.create', 'hr.advances.disburse', 'hr.advances.delete', 'hr.payroll.view', 'hr.payroll.calculate', 'hr.payroll.disburse', 'hr.payroll.delete', 'hr.payroll.clear', 'purchases.vendors.view', 'purchases.vendors.create', 'purchases.vendors.edit', 'purchases.vendors.delete', 'purchases.orders.view', 'purchases.orders.create', 'purchases.orders.edit', 'purchases.orders.cancel', 'purchases.invoices.view', 'purchases.invoices.create', 'purchases.invoices.edit', 'purchases.invoices.delete', 'purchases.payments.disburse', 'sales.customers.view', 'sales.customers.create', 'sales.customers.edit', 'sales.customers.delete', 'sales.invoices.view', 'sales.invoices.create', 'sales.invoices.edit', 'sales.invoices.cancel', 'sales.receipts.collect', 'inventory.stock.view', 'inventory.items.manage', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.adjustments.create', 'inventory.transfers.manage', 'inventory.valuation.view', 'production.logs.view', 'production.logs.create', 'production.logs.edit', 'production.logs.delete', 'production.reports.view', 'assets.registry.view', 'assets.registry.create', 'assets.registry.edit', 'assets.registry.view_details', 'assets.picture.view', 'assets.picture.upload', 'assets.config.view', 'assets.config.create', 'assets.config.manage', 'assets.config.picture', 'assets.config.status', 'assets.config.delete', 'assets.lookup.view', 'assets.lookup.create', 'assets.lookup.edit', 'assets.lookup.status', 'assets.maintenance.view', 'assets.maintenance.create', 'assets.maintenance.edit', 'assets.maintenance.delete', 'assets.maintenance.pay', 'assets.documents.view', 'assets.documents.upload', 'assets.documents.delete', 'assets.overview.view', 'assets.reminders.view', 'assets.expiry_notifications.view', 'assets.reports.export', 'ledger.daily.view', 'ledger.vouchers.view', 'ledger.vouchers.document.view', 'ledger.vouchers.create', 'ledger.vouchers.document.upload', 'ledger.vouchers.edit', 'ledger.vouchers.reverse', 'ledger.accounts.view', 'ledger.accounts.create', 'ledger.accounts.manage', 'ledger.accounts.set_default', 'ledger.accounts.delete', 'ledger.transfers.create', 'ledger.intercompany.transfer', 'ledger.reconciliation.perform', 'ledger.reports.export', 'ledger.periods.view', 'ledger.periods.manage', 'ledger.periods.close', 'ledger.periods.reopen', 'settings.companies.view', 'settings.companies.manage', 'settings.users.view', 'settings.users.create', 'settings.users.edit', 'settings.users.assign_role', 'settings.roles.view', 'settings.roles.manage', 'settings.lookups.view', 'settings.lookups.manage', 'settings.preferences.view', 'settings.preferences.manage', 'settings.notification_config.view', 'settings.notification_config.manage', 'settings.round_off.view', 'settings.round_off.manage', 'lookup.employee_type.view', 'lookup.employee_type.create', 'lookup.employee_type.edit', 'lookup.employee_type.status', 'lookup.job_type.view', 'lookup.job_type.create', 'lookup.job_type.edit', 'lookup.job_type.status', 'lookup.job_type.delete', 'lookup.payment_account_type.view', 'lookup.payment_account_type.create', 'lookup.payment_account_type.edit', 'lookup.payment_account_type.status', 'lookup.payment_account_type.delete', 'lookup.payment_mode.view', 'lookup.payment_mode.create', 'lookup.payment_mode.edit', 'lookup.payment_mode.status', 'lookup.payment_mode.delete', 'lookup.general_expense_category.view', 'lookup.general_expense_category.create', 'lookup.general_expense_category.edit', 'lookup.general_expense_category.status', 'lookup.general_expense_category.delete', 'lookup.general_income_category.view', 'lookup.general_income_category.create', 'lookup.general_income_category.edit', 'lookup.general_income_category.status', 'lookup.general_income_category.delete', 'system.dashboard.view', 'notifications.view', 'notifications.mark_read', 'notifications.manage', 'app.download', 'system.reports.view', 'system.reports.export', 'system.audit.view', 'system.recycle_bin.view', 'system.recycle_bin.restore', 'system.recycle_bin.reverse'],
     },
     "accountant": {
         "name": "Accountant",
         "scope": "company",
         "description": "Chief cashier managing liquidity, vouchers, Daily Ledger, supplier payments, and payroll disbursement.",
-        "permissions": ['hr.employees.view', 'hr.employees.reports.view', 'hr.advances.view', 'hr.advances.disburse', 'hr.payroll.view', 'hr.payroll.calculate', 'hr.payroll.disburse', 'purchases.vendors.view', 'purchases.orders.view', 'purchases.invoices.view', 'purchases.payments.disburse', 'sales.customers.view', 'sales.invoices.view', 'sales.receipts.collect', 'inventory.stock.view', 'inventory.valuation.view', 'assets.registry.view', 'assets.registry.view_details', 'assets.maintenance.view', 'assets.maintenance.pay', 'assets.overview.view', 'assets.reminders.view', 'assets.expiry_notifications.view', 'ledger.daily.view', 'ledger.vouchers.view', 'ledger.vouchers.create', 'ledger.vouchers.edit', 'ledger.vouchers.reverse', 'ledger.accounts.view', 'ledger.accounts.create', 'ledger.accounts.set_default', 'ledger.transfers.create', 'ledger.intercompany.transfer', 'ledger.reconciliation.perform', 'ledger.balance.recalculate', 'ledger.reports.export', 'ledger.periods.view', 'ledger.periods.manage', 'ledger.periods.close', 'settings.lookups.view', 'settings.preferences.view', 'settings.round_off.view', 'system.dashboard.view', 'system.reports.view', 'system.reports.export', 'system.audit.view'],
+        "permissions": ['hr.employees.view', 'hr.employees.photo.view', 'hr.employees.reports.view', 'hr.advances.view', 'hr.advances.disburse', 'hr.payroll.view', 'hr.payroll.calculate', 'hr.payroll.disburse', 'purchases.vendors.view', 'purchases.orders.view', 'purchases.invoices.view', 'purchases.payments.disburse', 'sales.customers.view', 'sales.invoices.view', 'sales.receipts.collect', 'inventory.stock.view', 'inventory.valuation.view', 'assets.registry.view', 'assets.registry.view_details', 'assets.picture.view', 'assets.maintenance.view', 'assets.maintenance.pay', 'assets.overview.view', 'assets.reminders.view', 'assets.expiry_notifications.view', 'ledger.daily.view', 'ledger.vouchers.view', 'ledger.vouchers.document.view', 'ledger.vouchers.create', 'ledger.vouchers.document.upload', 'ledger.vouchers.edit', 'ledger.vouchers.reverse', 'ledger.accounts.view', 'ledger.accounts.create', 'ledger.accounts.set_default', 'ledger.transfers.create', 'ledger.intercompany.transfer', 'ledger.reconciliation.perform', 'ledger.balance.recalculate', 'ledger.reports.export', 'ledger.periods.view', 'ledger.periods.manage', 'ledger.periods.close', 'settings.lookups.view', 'settings.preferences.view', 'settings.notification_config.view', 'settings.round_off.view', 'system.dashboard.view', 'notifications.view', 'notifications.mark_read', 'app.download', 'system.reports.view', 'system.reports.export', 'system.audit.view'],
     },
     "manager": {
         "name": "Manager",
         "scope": "company",
         "description": "Operations director overseeing raw materials, warehouse inventory, sales fulfillment, and plant yield.",
-        "permissions": ['hr.employees.view', 'hr.employees.reports.view', 'hr.attendance.view', 'hr.attendance.mark', 'hr.job_work.view', 'hr.job_work.create', 'hr.job_work.edit', 'hr.advances.view', 'purchases.vendors.view', 'purchases.vendors.create', 'purchases.orders.view', 'purchases.orders.create', 'purchases.orders.edit', 'purchases.invoices.view', 'purchases.invoices.create', 'purchases.invoices.edit', 'sales.customers.view', 'sales.customers.create', 'sales.invoices.view', 'sales.invoices.create', 'sales.invoices.edit', 'inventory.stock.view', 'inventory.items.manage', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.adjustments.create', 'production.logs.view', 'production.logs.create', 'production.logs.edit', 'production.logs.delete', 'production.reports.view', 'assets.registry.view', 'assets.registry.create', 'assets.registry.edit', 'assets.registry.view_details', 'assets.config.view', 'assets.lookup.view', 'assets.maintenance.view', 'assets.maintenance.create', 'assets.maintenance.edit', 'assets.documents.view', 'assets.documents.upload', 'assets.overview.view', 'assets.reminders.view', 'assets.expiry_notifications.view', 'settings.lookups.view', 'settings.preferences.view', 'settings.round_off.view', 'system.dashboard.view', 'system.reports.view', 'system.reports.export'],
+        "permissions": ['hr.employees.view', 'hr.employees.photo.view', 'hr.employees.reports.view', 'hr.attendance.view', 'hr.attendance.mark', 'hr.job_work.view', 'hr.job_work.create', 'hr.job_work.edit', 'hr.advances.view', 'purchases.vendors.view', 'purchases.vendors.create', 'purchases.orders.view', 'purchases.orders.create', 'purchases.orders.edit', 'purchases.invoices.view', 'purchases.invoices.create', 'purchases.invoices.edit', 'sales.customers.view', 'sales.customers.create', 'sales.invoices.view', 'sales.invoices.create', 'sales.invoices.edit', 'inventory.stock.view', 'inventory.items.manage', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.adjustments.create', 'production.logs.view', 'production.logs.create', 'production.logs.edit', 'production.logs.delete', 'production.reports.view', 'assets.registry.view', 'assets.registry.create', 'assets.registry.edit', 'assets.registry.view_details', 'assets.picture.view', 'assets.picture.upload', 'assets.config.view', 'assets.lookup.view', 'assets.maintenance.view', 'assets.maintenance.create', 'assets.maintenance.edit', 'assets.documents.view', 'assets.documents.upload', 'assets.overview.view', 'assets.reminders.view', 'assets.expiry_notifications.view', 'settings.lookups.view', 'settings.preferences.view', 'settings.notification_config.view', 'settings.round_off.view', 'lookup.employee_type.view', 'system.dashboard.view', 'notifications.view', 'notifications.mark_read', 'app.download', 'system.reports.view', 'system.reports.export'],
     },
     "supervisor": {
         "name": "Supervisor",
         "scope": "company",
         "description": "Shop-floor shift foreman logging worker attendance, piece-rate units, batch production, and maintenance tickets.",
-        "permissions": ['hr.employees.view', 'hr.attendance.view', 'hr.attendance.mark', 'hr.job_work.view', 'hr.job_work.create', 'inventory.stock.view', 'production.logs.view', 'production.logs.create', 'production.logs.edit', 'assets.registry.view', 'assets.registry.view_details', 'assets.maintenance.view', 'assets.maintenance.create', 'assets.overview.view', 'assets.reminders.view', 'assets.expiry_notifications.view', 'settings.lookups.view', 'settings.preferences.view', 'settings.round_off.view', 'system.dashboard.view'],
+        "permissions": ['hr.employees.view', 'hr.employees.photo.view', 'hr.attendance.view', 'hr.attendance.mark', 'hr.job_work.view', 'hr.job_work.create', 'inventory.stock.view', 'production.logs.view', 'production.logs.create', 'production.logs.edit', 'assets.registry.view', 'assets.registry.view_details', 'assets.picture.view', 'assets.maintenance.view', 'assets.maintenance.create', 'assets.overview.view', 'assets.reminders.view', 'assets.expiry_notifications.view', 'settings.lookups.view', 'settings.preferences.view', 'settings.round_off.view', 'system.dashboard.view', 'notifications.view', 'notifications.mark_read', 'app.download'],
     },
     "read_only": {
         "name": "ReadOnly",
         "scope": "company",
         "description": "Compliance auditor with view and export authority across all operational and financial books (Zero write access).",
-        "permissions": ['hr.employees.view', 'hr.employees.reports.view', 'hr.attendance.view', 'hr.payroll.view', 'purchases.vendors.view', 'purchases.orders.view', 'purchases.invoices.view', 'sales.customers.view', 'sales.invoices.view', 'inventory.stock.view', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.valuation.view', 'production.logs.view', 'production.reports.view', 'assets.registry.view', 'assets.registry.view_details', 'assets.config.view', 'assets.lookup.view', 'assets.maintenance.view', 'assets.documents.view', 'assets.overview.view', 'assets.reminders.view', 'assets.expiry_notifications.view', 'assets.reports.export', 'ledger.daily.view', 'ledger.vouchers.view', 'ledger.accounts.view', 'ledger.reports.export', 'ledger.periods.view', 'settings.companies.view', 'settings.preferences.view', 'settings.round_off.view', 'lookup.job_type.view', 'lookup.general_expense_category.view', 'lookup.general_income_category.view', 'system.dashboard.view', 'system.reports.view', 'system.reports.export', 'system.audit.view', 'system.audit.export'],
+        "permissions": ['hr.employees.view', 'hr.employees.photo.view', 'hr.employees.reports.view', 'hr.attendance.view', 'hr.payroll.view', 'purchases.vendors.view', 'purchases.orders.view', 'purchases.invoices.view', 'sales.customers.view', 'sales.invoices.view', 'inventory.stock.view', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.valuation.view', 'production.logs.view', 'production.reports.view', 'assets.registry.view', 'assets.registry.view_details', 'assets.picture.view', 'assets.config.view', 'assets.lookup.view', 'assets.maintenance.view', 'assets.documents.view', 'assets.overview.view', 'assets.reminders.view', 'assets.expiry_notifications.view', 'assets.reports.export', 'ledger.daily.view', 'ledger.vouchers.view', 'ledger.vouchers.document.view', 'ledger.accounts.view', 'ledger.reports.export', 'ledger.periods.view', 'settings.companies.view', 'settings.preferences.view', 'settings.notification_config.view', 'settings.round_off.view', 'lookup.employee_type.view', 'lookup.job_type.view', 'lookup.general_expense_category.view', 'lookup.general_income_category.view', 'system.dashboard.view', 'notifications.view', 'app.download', 'system.reports.view', 'system.reports.export', 'system.audit.view', 'system.audit.export'],
     },
     "worker": {
         "name": "Worker",
@@ -1880,19 +2092,58 @@ def sync_permissions(db: Session) -> Dict[str, int]:
             for rp in db.query(models.RolePermission).filter(models.RolePermission.role_id == role.id).all()
         }
         existing_codes = {code_by_perm_id[pid] for pid in existing_pids if pid in code_by_perm_id}
+        is_uninitialized_preset_role = len(existing_pids) == 0
         target_codes = (
             ROLE_PRESETS[preset_key]["permissions"]
-            if preset_key == "super_admin"
+            if (preset_key == "super_admin" or is_uninitialized_preset_role)
             else [c for c in ROLE_PRESETS[preset_key]["permissions"] if c in newly_inserted_codes]
         )
         for code in target_codes:
-            if preset_key != "super_admin":
+            if preset_key != "super_admin" and not is_uninitialized_preset_role:
                 # Child-gate new Round-Off permissions to roles already authorized on Format & Appearance
                 if code == "settings.round_off.manage" and "settings.preferences.manage" not in existing_codes:
                     continue
                 if code == "settings.round_off.view" and not (
                     "settings.preferences.view" in existing_codes or "settings.preferences.manage" in existing_codes
                 ):
+                    continue
+                if code == "settings.notification_config.manage" and "settings.preferences.manage" not in existing_codes:
+                    continue
+                if code == "settings.notification_config.view" and not (
+                    "settings.preferences.view" in existing_codes or "settings.preferences.manage" in existing_codes
+                ):
+                    continue
+                if code == "hr.employees.photo.upload" and not (
+                    "hr.employees.edit" in existing_codes or "hr.employees.create" in existing_codes
+                ):
+                    continue
+                if code == "hr.employees.photo.view" and "hr.employees.view" not in existing_codes:
+                    continue
+                if code == "assets.picture.upload" and "assets.registry.edit" not in existing_codes:
+                    continue
+                if code == "assets.picture.view" and "assets.registry.view" not in existing_codes:
+                    continue
+                if code == "assets.config.picture" and "assets.config.manage" not in existing_codes:
+                    continue
+                if code == "ledger.vouchers.document.upload" and "ledger.vouchers.create" not in existing_codes:
+                    continue
+                if code == "ledger.vouchers.document.view" and not (
+                    "ledger.vouchers.view" in existing_codes or "ledger.daily.view" in existing_codes
+                ):
+                    continue
+                if code == "settings.organisation.logo.upload" and "settings.organisation.manage" not in existing_codes:
+                    continue
+                if code == "settings.organisation.logo.view" and "settings.organisation.view" not in existing_codes:
+                    continue
+                if code in ("system.dashboard.org.view", "system.dashboard.org.select_company") and "system.dashboard.view" not in existing_codes:
+                    continue
+                if code in ("lookup.employee_type.create", "lookup.employee_type.edit", "lookup.employee_type.status") and "settings.lookups.manage" not in existing_codes:
+                    continue
+                if code == "lookup.employee_type.view" and "settings.lookups.view" not in existing_codes:
+                    continue
+                if code == "notifications.manage" and "settings.preferences.manage" not in existing_codes:
+                    continue
+                if code in ("notifications.view", "notifications.mark_read", "app.download") and not existing_codes:
                     continue
                 if code == "lookup.job_type.status" and "lookup.job_type.edit" not in existing_codes:
                     continue

@@ -6,6 +6,7 @@ import '../../services/asset_service.dart';
 import '../../services/asset_config_service.dart';
 import '../../services/format_service.dart';
 import '../../widgets/document_capture_helper.dart';
+import '../../widgets/app_standard_dropdown.dart';
 import '../../widgets/asset_picture_widget.dart';
 import '../../widgets/dynamic_form_renderer.dart';
 import '../../widgets/form_validation_helper.dart';
@@ -1283,14 +1284,31 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
       appBar: AppBar(
         title: Text(_isEdit ? 'Edit Asset: ${widget.asset?['asset_code']}' : 'Add Physical Asset'),
         actions: [
-          TextButton(
-            onPressed: _isLoading ? null : () => Navigator.of(context).maybePop(false),
-            child: const Text('CANCEL', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w600)),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+            child: FilledButton.tonal(
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.red.shade50,
+                foregroundColor: Colors.red.shade800,
+                side: BorderSide(color: Colors.red.shade200),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+              onPressed: _isLoading ? null : () => Navigator.of(context).maybePop(false),
+              child: const Text('CANCEL', style: TextStyle(fontWeight: FontWeight.w700)),
+            ),
           ),
-          TextButton.icon(
-            onPressed: _isLoading ? null : _handleSave,
-            icon: const Icon(Icons.check, color: Colors.white),
-            label: const Text('SAVE', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 8, 8, 8),
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.teal.shade600,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+              onPressed: _isLoading ? null : _handleSave,
+              icon: const Icon(Icons.check, size: 17),
+              label: const Text('SAVE', style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
           ),
         ],
       ),
@@ -1311,17 +1329,30 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
           child: LayoutBuilder(
             builder: (ctx, constraints) {
               final isNarrow = constraints.maxWidth < 460;
-              final cancelBtn = OutlinedButton.icon(
+              final cancelBtn = FilledButton.tonalIcon(
                 onPressed: _isLoading ? null : () => Navigator.of(context).maybePop(false),
                 icon: const Icon(Icons.close, size: 18),
-                label: const Text('Cancel'),
-                style: OutlinedButton.styleFrom(
+                label: const Text('Cancel', style: TextStyle(fontWeight: FontWeight.w600)),
+                style: FilledButton.styleFrom(
+                  backgroundColor: Theme.of(context).brightness == Brightness.dark
+                      ? Colors.red.shade900.withValues(alpha: 0.35)
+                      : Colors.red.shade50,
+                  foregroundColor: Theme.of(context).brightness == Brightness.dark
+                      ? Colors.red.shade200
+                      : Colors.red.shade700,
+                  side: BorderSide(
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? Colors.red.shade700
+                        : Colors.red.shade200,
+                  ),
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                 ),
               );
               final saveBtn = FilledButton.icon(
                 style: FilledButton.styleFrom(
                   backgroundColor: Colors.teal.shade700,
+                  foregroundColor: Colors.white,
                   padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                 ),
@@ -1450,22 +1481,18 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
                                     ),
                                   ),
                                 if (_isCoreFieldEnabled('status'))
-                                  DropdownButtonFormField<String>(
+                                  AppStandardDropdown<String>(
                                     value: _status,
-                                    isExpanded: true,
-                                    decoration: appInputDecoration(
-                                      label: 'Lifecycle Status',
-                                      suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('status'))
-                                          ? const Tooltip(message: 'Mandatory Protected Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))
-                                          : null,
-                                    ),
                                     items: const [
-                                      DropdownMenuItem(value: 'Active', child: Text('Active', overflow: TextOverflow.ellipsis)),
-                                      DropdownMenuItem(value: 'Under Maintenance', child: Text('Under Maintenance', overflow: TextOverflow.ellipsis)),
-                                      DropdownMenuItem(value: 'Breakdown', child: Text('Breakdown', overflow: TextOverflow.ellipsis)),
-                                      DropdownMenuItem(value: 'Decommissioned', child: Text('Decommissioned', overflow: TextOverflow.ellipsis)),
-                                      DropdownMenuItem(value: 'Disposed', child: Text('Disposed', overflow: TextOverflow.ellipsis)),
+                                      'Active',
+                                      'Under Maintenance',
+                                      'Breakdown',
+                                      'Decommissioned',
+                                      'Disposed',
                                     ],
+                                    labelText: 'Lifecycle Status',
+                                    hintText: 'Select Lifecycle Status',
+                                    enableSearch: false,
                                     onChanged: (val) => setState(() => _status = val ?? 'Active'),
                                   ),
                               ];
@@ -1480,23 +1507,15 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
                                     subtitle: 'Choose the asset category and core identification details',
                                   ),
                                   const Divider(height: 20),
-                                  DropdownButtonFormField<Map<String, dynamic>>(
+                                  AppStandardDropdown<Map<String, dynamic>>(
                                     value: _selectedType,
-                                    isExpanded: true,
-                                    decoration: appInputDecoration(
-                                      label: 'Asset Category / Type',
-                                      required: true,
-                                      hintText: 'Select asset category / type',
-                                    ),
-                                    items: _assetTypes.map((t) {
-                                      return DropdownMenuItem(
-                                        value: t,
-                                        child: Text(
-                                          '${t['name']} (${t['category']})',
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      );
-                                    }).toList(),
+                                    items: _assetTypes,
+                                    labelText: 'Asset Category / Type',
+                                    hintText: 'Select asset category / type',
+                                    isRequired: true,
+                                    enabled: !_isEdit,
+                                    itemEquals: (a, b) => a['id'] == b['id'],
+                                    itemLabel: (t) => '${t['name']} (${t['category']})',
                                     onChanged: _isEdit ? null : (val) {
                                       _onTypeChanged(val);
                                       _coordinator.onFormChanged();

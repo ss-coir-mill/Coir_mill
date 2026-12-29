@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../providers/company_provider.dart';
+import '../widgets/app_standard_dropdown.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
 import '../widgets/form_validation_helper.dart';
 import '../services/purchase_invoice_service.dart';
@@ -289,30 +290,27 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                   ],
                 ),
                 const SizedBox(height: 20),
-                DropdownButtonFormField<int?>(
+                AppStandardDropdown<int?>(
                   value: _selectedVendorId,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: "Vendor",
-                    border: OutlineInputBorder(),
-                  ),
-                  items: [
-                    const DropdownMenuItem(
-                      value: null,
-                      child: Text("All Vendors", overflow: TextOverflow.ellipsis),
-                    ),
-                    ..._vendors.map(
-                      (v) => DropdownMenuItem(
-                        value: v['id'] as int?,
-                        child: Text(v['name']?.toString() ?? '', overflow: TextOverflow.ellipsis),
-                      ),
-                    ),
+                  items: <int?>[
+                    null,
+                    ..._vendors.map((v) => v['id'] as int?),
                   ],
+                  labelText: 'Vendor',
+                  hintText: 'All Vendors',
+                  itemLabel: (vid) {
+                    if (vid == null) return 'All Vendors';
+                    final v = _vendors.firstWhere(
+                      (item) => item['id'] == vid,
+                      orElse: () => <String, dynamic>{},
+                    );
+                    return v['name']?.toString() ?? 'Vendor #$vid';
+                  },
                   onChanged: (v) {
-                  setSheetState(() => _selectedVendorId = v);
-                  setState(() => _selectedVendorId = v);
-                },
-              ),
+                    setSheetState(() => _selectedVendorId = v);
+                    setState(() => _selectedVendorId = v);
+                  },
+                ),
               const SizedBox(height: 16),
               OutlinedButton.icon(
                 style: OutlinedButton.styleFrom(
@@ -2844,25 +2842,23 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                   Row(
                     children: [
                       Expanded(
-                        child: DropdownButtonFormField<int>(
+                        child: AppStandardDropdown<int>(
                           value: _selectedVendorId,
-                          isExpanded: true,
-                          decoration: appInputDecoration(
-                            label: 'Vendor',
-                            required: true,
-                            hintText: 'Select vendor',
-                          ),
-                          items: _vendorsList
-                              .map((v) => DropdownMenuItem<int>(
-                                    value: _toInt(v['id']),
-                                    child: Text(
-                                      v['name']?.toString() ?? 'Vendor #${v['id']}',
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ))
-                              .toList(),
-                          onChanged: _saving ? null : (v) => setState(() => _selectedVendorId = v),
+                          items: _vendorsList.map((v) => _toInt(v['id'])).whereType<int>().toList(),
+                          labelText: 'Vendor',
+                          hintText: 'Select vendor',
+                          isRequired: true,
+                          enabled: !_saving,
                           validator: (v) => AppValidators.requiredDropdown(v, 'Vendor'),
+                          itemLabel: (vid) {
+                            for (final v in _vendorsList) {
+                              if (_toInt(v['id']) == vid) {
+                                return v['name']?.toString() ?? 'Vendor #$vid';
+                              }
+                            }
+                            return 'Vendor #$vid';
+                          },
+                          onChanged: _saving ? null : (v) => setState(() => _selectedVendorId = v),
                         ),
                       ),
                       const SizedBox(width: 6),
@@ -2894,25 +2890,23 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                   const SizedBox(height: 10),
                   LayoutBuilder(
                     builder: (ctx, box) {
-                      final empDropdown = DropdownButtonFormField<int>(
+                      final empDropdown = AppStandardDropdown<int>(
                         value: _selectedEmpId,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Handled By *',
-                          isDense: true,
-                          border: OutlineInputBorder(),
-                        ),
-                        items: widget.employees
-                            .map((e) => DropdownMenuItem<int>(
-                                  value: _toInt(e['id']),
-                                  child: Text(
-                                    e['name']?.toString() ?? 'Employee #${e['id']}',
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ))
-                            .toList(),
-                        onChanged: _saving ? null : (v) => setState(() => _selectedEmpId = v),
+                        items: widget.employees.map((e) => _toInt(e['id'])).whereType<int>().toList(),
+                        labelText: 'Handled By',
+                        hintText: 'Select employee',
+                        isRequired: true,
+                        enabled: !_saving,
                         validator: (v) => v == null ? 'Please select an employee' : null,
+                        itemLabel: (eid) {
+                          for (final e in widget.employees) {
+                            if (_toInt(e['id']) == eid) {
+                              return e['name']?.toString() ?? 'Employee #$eid';
+                            }
+                          }
+                          return 'Employee #$eid';
+                        },
+                        onChanged: _saving ? null : (v) => setState(() => _selectedEmpId = v),
                       );
                       final dateField = InkWell(
                         onTap: _saving
@@ -3051,24 +3045,34 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                             ],
                           ),
                           const SizedBox(height: 8),
-                          DropdownButtonFormField<int>(
+                          AppStandardDropdown<int>(
                             key: i == 0
                                 ? const Key('pur_material_dropdown')
                                 : Key('pur_item_${i}_product'),
                             value: productItems.any((d) => d.value == it.productId)
                                 ? it.productId
                                 : null,
-                            isExpanded: true,
-                            decoration: const InputDecoration(
-                              labelText: 'Product *',
-                              isDense: true,
-                              border: OutlineInputBorder(),
-                              contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                            ),
-                            hint: const Text('Select Product'),
-                            items: productItems,
-                            onChanged: _saving ? null : (v) => _onProductSelected(it, v),
+                            items: productItems.map((d) => d.value).whereType<int>().toList(),
+                            labelText: 'Product',
+                            hintText: 'Select Product',
+                            isRequired: true,
+                            enabled: !_saving,
                             validator: (v) => v == null ? 'Please select a material' : null,
+                            itemLabel: (pid) {
+                              for (final p in _candidateMaterials) {
+                                if (_toInt(p['id']) == pid) {
+                                  final su = p['secondary_unit']?.toString().trim() ?? '';
+                                  final pu = p['primary_unit']?.toString().trim() ?? '';
+                                  final unitSummary = CalculationService.hasSecondaryUnit(su) &&
+                                          pu.toLowerCase() != su.toLowerCase()
+                                      ? ' ($pu / $su)'
+                                      : (pu.isNotEmpty ? ' ($pu)' : '');
+                                  return '${CalculationService.formatProductDisplayName(p['name'] ?? 'Product #$pid', product: p)}$unitSummary';
+                                }
+                              }
+                              return 'Product #$pid';
+                            },
+                            onChanged: _saving ? null : (v) => _onProductSelected(it, v),
                           ),
                           Builder(
                             builder: (_) {
@@ -3079,23 +3083,25 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                                   : null;
                               return Padding(
                                 padding: const EdgeInsets.only(top: 10),
-                                child: DropdownButtonFormField<int?>(
+                                child: AppStandardDropdown<int?>(
                                   key: Key('pur_item_${i}_subtype'),
-                                  initialValue: validSub,
-                                  isExpanded: true,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Sub-Type',
-                                    isDense: true,
-                                    border: OutlineInputBorder(),
-                                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                                  ),
-                                  items: [
-                                    const DropdownMenuItem<int?>(value: null, child: Text('None')),
-                                    ...subTypes.map((st) => DropdownMenuItem<int?>(
-                                          value: _toInt(st['id']),
-                                          child: Text((st['name'] ?? '').toString(), overflow: TextOverflow.ellipsis),
-                                        )),
+                                  value: validSub,
+                                  items: <int?>[
+                                    null,
+                                    ...subTypes.map((st) => _toInt(st['id'])),
                                   ],
+                                  labelText: 'Sub-Type',
+                                  hintText: 'None',
+                                  enabled: !_saving,
+                                  itemLabel: (sid) {
+                                    if (sid == null) return 'None';
+                                    for (final st in subTypes) {
+                                      if (_toInt(st['id']) == sid) {
+                                        return (st['name'] ?? '').toString();
+                                      }
+                                    }
+                                    return '';
+                                  },
                                   onChanged: _saving
                                       ? null
                                       : (val) => setState(() {
@@ -3634,14 +3640,12 @@ Future<Map<String, dynamic>?> showQuickVendorFormDialog(
                             onChanged: (v) => b['ifsc'] = v,
                             decoration: const InputDecoration(labelText: 'IFSC'),
                           ),
-                          DropdownButtonFormField<String>(
+                          AppStandardDropdown<String>(
                             value: ['Savings', 'Current'].contains(b['ac_type']) ? b['ac_type'] : 'Savings',
-                            isExpanded: true,
-                            decoration: const InputDecoration(labelText: 'A/C Type'),
-                            items: const [
-                              DropdownMenuItem(value: 'Savings', child: Text('Savings', overflow: TextOverflow.ellipsis)),
-                              DropdownMenuItem(value: 'Current', child: Text('Current', overflow: TextOverflow.ellipsis)),
-                            ],
+                            items: const ['Savings', 'Current'],
+                            labelText: 'A/C Type',
+                            hintText: 'Select A/C Type',
+                            enableSearch: false,
                             onChanged: (v) => setDialogState(() => b['ac_type'] = v ?? 'Savings'),
                           ),
                           TextFormField(

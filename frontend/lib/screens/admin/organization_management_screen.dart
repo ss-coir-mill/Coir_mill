@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../../providers/company_provider.dart';
 import '../../services/api_service.dart';
 import '../../widgets/custom_scaffold.dart';
+import '../../widgets/document_capture_helper.dart';
 import '../../widgets/form_validation_helper.dart';
 
 class OrganizationManagementScreen extends StatefulWidget {
@@ -237,7 +238,18 @@ class OrganizationManagementScreen extends StatefulWidget {
                                 }
                               },
                             ),
-                            if (pickedImageBytes != null || pickedImageFile != null || (!logoRemoved && selectedLogo != null && selectedLogo!.isNotEmpty))
+                            if (pickedImageBytes != null || pickedImageFile != null || (!logoRemoved && selectedLogo != null && selectedLogo!.isNotEmpty)) ...[
+                              OutlinedButton.icon(
+                                key: const Key('org_view_download_logo_btn'),
+                                icon: const Icon(Icons.visibility_outlined, size: 16),
+                                label: const Text('View / Download'),
+                                onPressed: () => _OrganizationManagementScreenState._showOrgLogoViewer(
+                                  ctx,
+                                  title: nameCtrl.text.trim().isNotEmpty ? nameCtrl.text.trim() : 'Organisation Logo',
+                                  previewBytes: pickedImageBytes,
+                                  logoPath: selectedLogo,
+                                ),
+                              ),
                               TextButton.icon(
                                 icon: const Icon(Icons.delete_outline, size: 16, color: Colors.red),
                                 label: const Text('Remove Logo', style: TextStyle(color: Colors.red)),
@@ -251,6 +263,7 @@ class OrganizationManagementScreen extends StatefulWidget {
                                   });
                                 },
                               ),
+                            ],
                           ],
                         ),
                       ],
@@ -638,6 +651,100 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
     }
   }
 
+  static Future<void> _showOrgLogoViewer(
+    BuildContext context, {
+    required String title,
+    Uint8List? previewBytes,
+    String? logoPath,
+  }) async {
+    final api = ApiService();
+    await api.initBaseUrl();
+    final provider = previewBytes != null
+        ? MemoryImage(previewBytes) as ImageProvider
+        : api.buildMediaImageProvider(logoPath);
+    if (provider == null || !context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dlgCtx) => Dialog(
+        insetPadding: const EdgeInsets.all(16),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 520, maxHeight: 560),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+                child: Row(
+                  children: [
+                    const Icon(Icons.corporate_fare, color: Colors.teal),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16), overflow: TextOverflow.ellipsis),
+                    ),
+                    IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(dlgCtx)),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              Flexible(
+                child: Container(
+                  width: double.infinity,
+                  color: Colors.black12,
+                  padding: const EdgeInsets.all(12),
+                  child: InteractiveViewer(
+                    minScale: 0.5,
+                    maxScale: 4.0,
+                    child: Image(
+                      image: provider,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, __, ___) => const Center(child: Text('Unable to display logo')),
+                    ),
+                  ),
+                ),
+              ),
+              const Divider(height: 1),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(onPressed: () => Navigator.pop(dlgCtx), child: const Text('Close')),
+                    const SizedBox(width: 8),
+                    FilledButton.icon(
+                      key: const Key('org_logo_download_btn'),
+                      icon: const Icon(Icons.download, size: 18),
+                      label: const Text('Download Logo'),
+                      onPressed: () async {
+                        try {
+                          final bytes = previewBytes ?? await api.downloadMediaBytes(logoPath!);
+                          final safeName = '${title.replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')}_logo.png';
+                          if (dlgCtx.mounted) {
+                            await DocumentCaptureHelper.saveDocumentBytes(
+                              dlgCtx,
+                              bytes: bytes,
+                              fileName: safeName,
+                              mimeType: 'image/png',
+                            );
+                          }
+                        } catch (e) {
+                          if (dlgCtx.mounted) {
+                            ScaffoldMessenger.of(dlgCtx).showSnackBar(
+                              SnackBar(content: Text('Download failed: $e'), backgroundColor: Colors.red),
+                            );
+                          }
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildOrgLogoAvatar(String? logo, bool isActive) {
     Widget buildPlaceholder() {
       return CircleAvatar(
@@ -860,7 +967,17 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                                         final headerRow = Row(
                                           crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
-                                            _buildOrgLogoAvatar(logo, isActive),
+                                            InkWell(
+                                              borderRadius: BorderRadius.circular(26),
+                                              onTap: (logo != null && logo.trim().isNotEmpty)
+                                                  ? () => _showOrgLogoViewer(
+                                                        context,
+                                                        title: org['name']?.toString() ?? 'Organisation Logo',
+                                                        logoPath: logo,
+                                                      )
+                                                  : null,
+                                              child: _buildOrgLogoAvatar(logo, isActive),
+                                            ),
                                             const SizedBox(width: 14),
                                             Expanded(
                                               child: Column(

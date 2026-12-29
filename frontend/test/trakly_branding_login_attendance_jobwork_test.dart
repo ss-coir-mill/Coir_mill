@@ -12,6 +12,7 @@ import 'package:frontend/screens/hr_screen.dart';
 import 'package:frontend/screens/login_screen.dart';
 import 'package:frontend/services/api_service.dart';
 import 'package:frontend/services/calculation_service.dart';
+import 'package:frontend/widgets/app_standard_dropdown.dart';
 import 'package:frontend/widgets/custom_scaffold.dart';
 
 class _TestBrandingApi extends ApiService {
@@ -193,7 +194,7 @@ void main() {
   });
 
   group('1. Company-Branded Navigation Bar', () {
-    testWidgets('displays company logo, name and page title in right corner and uses clean fallback icon when logo missing', (tester) async {
+    testWidgets('displays company logo, name and page title in left/primary area and uses clean fallback icon when logo missing', (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -231,7 +232,9 @@ void main() {
 
       final brandingFinder = find.byKey(const Key('navbar_company_branding'));
       final brandingRect = tester.getRect(brandingFinder);
-      expect(brandingRect.right, greaterThan(900));
+      final bellRect = tester.getRect(find.byKey(const Key('navbar_notification_bell')));
+      expect(brandingRect.left, lessThan(bellRect.left));
+      expect(brandingRect.left, lessThan(220));
       expect(find.descendant(of: brandingFinder, matching: find.text('Alpha Coir Mill')), findsOneWidget);
       expect(find.descendant(of: brandingFinder, matching: find.text('HR & Payroll')), findsOneWidget);
       expect(find.byKey(const ValueKey('company_logo_img_1_/uploads/alpha.png')), findsOneWidget);
@@ -443,8 +446,8 @@ void main() {
       await tester.pumpAndSettle();
 
       // Default selected Job Type should be Overtime
-      final dropdown = tester.widget<DropdownButtonFormField<String>>(find.byKey(const Key('jw_type_dropdown')));
-      expect(dropdown.initialValue, 'Overtime');
+      final dropdown = tester.widget<AppStandardDropdown<String>>(find.byKey(const Key('jw_type_dropdown')));
+      expect(dropdown.value, 'Overtime');
       expect(find.text('Overtime'), findsOneWidget);
       final remField = tester.widget<TextFormField>(find.byKey(const Key('jw_remarks_field')));
       expect(remField.controller?.text, 'Extra shift work');

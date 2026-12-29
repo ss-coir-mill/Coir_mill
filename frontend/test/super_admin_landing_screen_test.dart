@@ -57,26 +57,29 @@ void main() {
   });
 
   group('SuperAdminLandingScreen Widget Tests', () {
-    testWidgets('Renders Super Admin Command Center, badges, and KPI stats', (WidgetTester tester) async {
+    testWidgets('Renders Super Admin Command Center, badges, and directory launchpad', (WidgetTester tester) async {
       await tester.pumpWidget(createTestWidget());
       await tester.pump(const Duration(milliseconds: 50));
 
       expect(find.text('Super Admin Command Center'), findsOneWidget);
       expect(find.text('GLOBAL SUPER ADMIN'), findsOneWidget);
+      expect(find.text('System Dashboard'), findsWidgets);
       expect(find.text('Organizations'), findsWidgets);
       expect(find.text('Companies'), findsWidgets);
       expect(find.text('System Management & Tools'), findsOneWidget);
-      expect(find.text('Organizations Directory'), findsOneWidget);
-      expect(find.text('Companies Directory'), findsOneWidget);
+      expect(find.text('Organizations Directory'), findsWidgets);
+      expect(find.text('Companies Directory'), findsWidgets);
       expect(find.text('1. Select Organization'), findsNothing);
     });
 
-    testWidgets('Tapping Organizations count box button opens SuperAdminOrganizationsPage', (WidgetTester tester) async {
+    testWidgets('Tapping Organizations launchpad button opens SuperAdminOrganizationsPage', (WidgetTester tester) async {
       await tester.pumpWidget(createTestWidget());
       await tester.pump(const Duration(milliseconds: 50));
 
-      // Tap on Organizations KPI count box
-      await tester.tap(find.text('Tap to view organizations ->'));
+      // Tap on Organizations directory launchpad
+      final orgFinder = find.textContaining('Tap to browse & manage organizations');
+      await tester.ensureVisible(orgFinder);
+      await tester.tap(orgFinder);
       await tester.pumpAndSettle();
 
       expect(find.byType(SuperAdminOrganizationsPage), findsOneWidget);
@@ -93,12 +96,14 @@ void main() {
       expect(find.text('Open Company'), findsOneWidget);
     });
 
-    testWidgets('Tapping Companies count box button opens SuperAdminCompaniesPage', (WidgetTester tester) async {
+    testWidgets('Tapping Companies launchpad button opens SuperAdminCompaniesPage', (WidgetTester tester) async {
       await tester.pumpWidget(createTestWidget());
       await tester.pump(const Duration(milliseconds: 50));
 
-      // Tap on Companies KPI count box
-      await tester.tap(find.textContaining('Tap to view companies'));
+      // Tap on Companies directory launchpad
+      final compFinder = find.textContaining('Tap to browse & open any company');
+      await tester.ensureVisible(compFinder);
+      await tester.tap(compFinder);
       await tester.pumpAndSettle();
 
       expect(find.byType(SuperAdminCompaniesPage), findsOneWidget);
@@ -118,7 +123,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
 
       // Tap on Organizations Directory card
-      await tester.tap(find.text('Organizations Directory'));
+      await tester.tap(find.text('Organizations Directory').first);
       await tester.pumpAndSettle();
 
       expect(find.byType(SuperAdminOrganizationsPage), findsOneWidget);

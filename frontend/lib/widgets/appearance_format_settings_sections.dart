@@ -6,6 +6,7 @@ import '../providers/company_provider.dart';
 import '../services/api_service.dart';
 import '../services/calculation_service.dart';
 import '../services/format_service.dart';
+import '../widgets/app_standard_dropdown.dart';
 
 /// Expanded settings panel covering Data & Currency Format, Appearance (A–E),
 /// Live Preview, Reset to Default, and Global Admin / Organisation sync.
@@ -54,6 +55,15 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
 
   late Map<String, dynamic> _draft;
   DateTime _samplePickedDate = DateTime(2026, 12, 14, 14, 30);
+
+  // Notification Action Configuration state
+  List<Map<String, dynamic>> _notifConfigs = [];
+  List<Map<String, dynamic>> _notifMandatorySecurity = [];
+  bool _notifLoading = false;
+  bool _notifSaving = false;
+  bool _notifDirty = false;
+  String? _notifError;
+  String _notifScope = 'company';
 
   @override
   void initState() {
@@ -169,6 +179,110 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
       }
       _isLoading = false;
     });
+    _loadNotificationConfigs();
+  }
+
+  String _resolveNotificationScope(CompanyProvider company) {
+    if (company.hasSuperAdminAuthority && _applyGlobally) return 'system';
+    if ((company.isOrgAdmin || company.hasSuperAdminAuthority) &&
+        (_selectedOrgId != null && _selectedOrgId! > 0) &&
+        (company.currentCompanyId == null || company.isSystemLevelScope || company.isOrgAdmin)) {
+      return 'organisation';
+    }
+    if (company.currentCompanyId != null && company.currentCompanyId! > 0) {
+      return 'company';
+    }
+    if (_selectedOrgId != null && _selectedOrgId! > 0) return 'organisation';
+    return company.hasSuperAdminAuthority ? 'system' : 'company';
+  }
+
+  Future<void> _loadNotificationConfigs() async {
+    if (!mounted) return;
+    final company = Provider.of<CompanyProvider>(context, listen: false);
+    final api = Provider.of<ApiService>(context, listen: false);
+    final scope = _resolveNotificationScope(company);
+    setState(() {
+      _notifLoading = true;
+      _notifError = null;
+      _notifScope = scope;
+    });
+    try {
+      final res = await api.getNotificationActionConfigs(
+        scope: scope,
+        organisationId: _selectedOrgId,
+        companyId: company.currentCompanyId,
+      );
+      if (!mounted) return;
+      final rawItems = (res?['items'] as List?) ?? [];
+      final rawSec = (res?['mandatory_security'] as List?) ?? [];
+      setState(() {
+        _notifScope = (res?['scope'] ?? scope).toString();
+        _notifConfigs = rawItems
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        _notifMandatorySecurity = rawSec
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        _notifDirty = false;
+        _notifLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _notifLoading = false;
+        _notifError = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  Future<void> _saveNotificationConfigs() async {
+    if (!mounted || _notifConfigs.isEmpty) return;
+    final company = Provider.of<CompanyProvider>(context, listen: false);
+    final api = Provider.of<ApiService>(context, listen: false);
+    setState(() {
+      _notifSaving = true;
+      _notifError = null;
+    });
+    try {
+      final payload = _notifConfigs
+          .map((it) => {
+                'action_key': it['action_key'],
+                'enabled': it['enabled'] == true,
+              })
+          .toList();
+      final res = await api.saveNotificationActionConfigs(
+        scope: _notifScope,
+        organisationId: _selectedOrgId,
+        companyId: company.currentCompanyId,
+        items: payload,
+      );
+      if (!mounted) return;
+      final rawItems = (res?['items'] as List?) ?? [];
+      setState(() {
+        if (rawItems.isNotEmpty) {
+          _notifConfigs = rawItems
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
+        _notifDirty = false;
+        _notifSaving = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Notification settings saved and active immediately.'),
+          backgroundColor: Colors.green.shade700,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _notifSaving = false;
+        _notifError = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
   }
 
   Future<void> _onOrgChanged(int orgId) async {
@@ -195,6 +309,7 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
       if (_livePreviewEnabled) {
         FormatService.instance.startPreview(_draft);
       }
+      _loadNotificationConfigs();
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -684,20 +799,19 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
         ],
 
         if (_orgs.isNotEmpty && !_applyGlobally) ...[
-          DropdownButtonFormField<int>(
-            isExpanded: true,
+          AppStandardDropdown<int>(
             value: _orgs.any((o) => _extractOrgId(o) == _selectedOrgId) ? _selectedOrgId : null,
-            decoration: const InputDecoration(
-              labelText: 'Organisation',
-              prefixIcon: Icon(Icons.corporate_fare),
-              isDense: true,
-            ),
-            items: _orgs
-                .map((org) => DropdownMenuItem<int>(
-                      value: _extractOrgId(org),
-                      child: Text(_orgDisplayName(org), overflow: TextOverflow.ellipsis),
-                    ))
-                .toList(),
+            items: _orgs.map((org) => _extractOrgId(org)).whereType<int>().toList(),
+            labelText: 'Organisation',
+            hintText: 'Select Organisation',
+            prefixIcon: Icons.corporate_fare,
+            itemLabel: (oid) {
+              final org = _orgs.firstWhere(
+                (o) => _extractOrgId(o) == oid,
+                orElse: () => {},
+              );
+              return _orgDisplayName(org);
+            },
             onChanged: (val) {
               if (val != null) _onOrgChanged(val);
             },
@@ -714,54 +828,45 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _responsiveGrid([
-                DropdownButtonFormField<String>(
-                  isExpanded: true,
+                AppStandardDropdown<String>(
                   value: FormatService.supportedDateFormats.containsKey(currentFmt)
                       ? currentFmt
                       : FormatService.defaultDateFormat,
-                  decoration: const InputDecoration(
-                    labelText: 'Date Format',
-                    prefixIcon: Icon(Icons.calendar_month),
-                    isDense: true,
-                  ),
-                  items: FormatService.supportedDateFormats.entries
-                      .map((e) => DropdownMenuItem<String>(
-                            value: e.key,
-                            child: Text(e.value, overflow: TextOverflow.ellipsis),
-                          ))
-                      .toList(),
+                  items: FormatService.supportedDateFormats.keys.toList(),
+                  labelText: 'Date Format',
+                  hintText: 'Select Date Format',
+                  prefixIcon: Icons.calendar_month,
+                  enabled: !lockedByGlobal,
+                  itemLabel: (k) => FormatService.supportedDateFormats[k] ?? k,
                   onChanged: lockedByGlobal ? null : (val) => val != null ? _updateDraft('date_format', val) : null,
                 ),
-                DropdownButtonFormField<String>(
-                  isExpanded: true,
+                AppStandardDropdown<String>(
                   value: FormatService.supportedTimeFormats.contains(_draft['time_format'])
                       ? _draft['time_format']?.toString()
                       : '12h',
-                  decoration: const InputDecoration(
-                    labelText: 'Time Format',
-                    prefixIcon: Icon(Icons.schedule),
-                    isDense: true,
-                  ),
-                  items: const [
-                    DropdownMenuItem(value: '12h', child: Text('12-Hour (02:30 PM)')),
-                    DropdownMenuItem(value: '24h', child: Text('24-Hour (14:30)')),
-                  ],
+                  items: FormatService.supportedTimeFormats,
+                  labelText: 'Time Format',
+                  hintText: 'Select Time Format',
+                  prefixIcon: Icons.schedule,
+                  enableSearch: false,
+                  enabled: !lockedByGlobal,
+                  itemLabel: (v) => v == '24h' ? '24-Hour (14:30)' : '12-Hour (02:30 PM)',
                   onChanged: lockedByGlobal ? null : (val) => val != null ? _updateDraft('time_format', val) : null,
                 ),
-                DropdownButtonFormField<String>(
-                  isExpanded: true,
+                AppStandardDropdown<String>(
                   value: matchedCurrency['code'],
-                  decoration: const InputDecoration(
-                    labelText: 'Currency Symbol & Code',
-                    prefixIcon: Icon(Icons.payments),
-                    isDense: true,
-                  ),
-                  items: FormatService.supportedCurrencies
-                      .map((c) => DropdownMenuItem<String>(
-                            value: c['code'],
-                            child: Text(c['label']!, overflow: TextOverflow.ellipsis),
-                          ))
-                      .toList(),
+                  items: FormatService.supportedCurrencies.map((c) => c['code']!).toList(),
+                  labelText: 'Currency Symbol & Code',
+                  hintText: 'Select Currency',
+                  prefixIcon: Icons.payments,
+                  enabled: !lockedByGlobal,
+                  itemLabel: (code) {
+                    final sel = FormatService.supportedCurrencies.firstWhere(
+                      (c) => c['code'] == code,
+                      orElse: () => {'label': code},
+                    );
+                    return sel['label']!;
+                  },
                   onChanged: lockedByGlobal
                       ? null
                       : (val) {
@@ -777,129 +882,108 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
                           if (_livePreviewEnabled) FormatService.instance.startPreview(_draft);
                         },
                 ),
-                DropdownButtonFormField<String>(
-                  isExpanded: true,
+                AppStandardDropdown<String>(
                   value: FormatService.supportedCurrencyPositions.contains(_draft['currency_position'])
                       ? _draft['currency_position']?.toString()
                       : 'before',
-                  decoration: const InputDecoration(
-                    labelText: 'Currency Position',
-                    prefixIcon: Icon(Icons.swap_horiz),
-                    isDense: true,
-                  ),
-                  items: const [
-                    DropdownMenuItem(value: 'before', child: Text('Before Amount (₹100.00)')),
-                    DropdownMenuItem(value: 'after', child: Text('After Amount (100.00 ₹)')),
-                  ],
+                  items: FormatService.supportedCurrencyPositions,
+                  labelText: 'Currency Position',
+                  hintText: 'Select Currency Position',
+                  prefixIcon: Icons.swap_horiz,
+                  enableSearch: false,
+                  enabled: !lockedByGlobal,
+                  itemLabel: (v) => v == 'after' ? 'After Amount (100.00 ₹)' : 'Before Amount (₹100.00)',
                   onChanged: lockedByGlobal ? null : (val) => val != null ? _updateDraft('currency_position', val) : null,
                 ),
-                DropdownButtonFormField<String>(
-                  isExpanded: true,
+                AppStandardDropdown<String>(
                   value: FormatService.supportedNumberFormats.contains(_draft['number_format'])
                       ? _draft['number_format']?.toString()
                       : 'indian',
-                  decoration: const InputDecoration(
-                    labelText: 'Number Format',
-                    prefixIcon: Icon(Icons.format_list_numbered),
-                    isDense: true,
-                  ),
-                  items: const [
-                    DropdownMenuItem(value: 'indian', child: Text('Indian (1,25,000.00)')),
-                    DropdownMenuItem(value: 'international', child: Text('International (125,000.00)')),
-                  ],
+                  items: FormatService.supportedNumberFormats,
+                  labelText: 'Number Format',
+                  hintText: 'Select Number Format',
+                  prefixIcon: Icons.format_list_numbered,
+                  enableSearch: false,
+                  enabled: !lockedByGlobal,
+                  itemLabel: (v) => v == 'international' ? 'International (125,000.00)' : 'Indian (1,25,000.00)',
                   onChanged: lockedByGlobal ? null : (val) => val != null ? _updateDraft('number_format', val) : null,
                 ),
-                DropdownButtonFormField<int>(
-                  isExpanded: true,
+                AppStandardDropdown<int>(
                   value: (_draft['decimal_precision'] is num)
                       ? (_draft['decimal_precision'] as num).toInt().clamp(0, 6)
                       : 2,
-                  decoration: const InputDecoration(
-                    labelText: 'Decimal Precision',
-                    prefixIcon: Icon(Icons.exposure_plus_2),
-                    isDense: true,
-                  ),
-                  items: [0, 1, 2, 3, 4]
-                      .map((d) => DropdownMenuItem(value: d, child: Text('$d decimal places')))
-                      .toList(),
+                  items: const [0, 1, 2, 3, 4],
+                  labelText: 'Decimal Precision',
+                  hintText: 'Select Decimal Precision',
+                  prefixIcon: Icons.exposure_plus_2,
+                  enableSearch: false,
+                  enabled: !lockedByGlobal,
+                  itemLabel: (d) => '$d decimal places',
                   onChanged: lockedByGlobal ? null : (val) => val != null ? _updateDraft('decimal_precision', val) : null,
                 ),
-                DropdownButtonFormField<String>(
-                  isExpanded: true,
+                AppStandardDropdown<String>(
                   value: FormatService.supportedThousandSeparators.contains(_draft['thousand_separator'])
                       ? _draft['thousand_separator']?.toString()
                       : '',
-                  decoration: const InputDecoration(
-                    labelText: 'Thousand Separator',
-                    prefixIcon: Icon(Icons.space_bar),
-                    isDense: true,
-                  ),
-                  items: const [
-                    DropdownMenuItem(value: '', child: Text('None (1250.00)')),
-                    DropdownMenuItem(value: ',', child: Text('Comma (1,250.00)')),
-                    DropdownMenuItem(value: '.', child: Text('Dot (1.250.00)')),
-                    DropdownMenuItem(value: ' ', child: Text('Space (1 250.00)')),
-                  ],
+                  items: FormatService.supportedThousandSeparators,
+                  labelText: 'Thousand Separator',
+                  hintText: 'Select Separator',
+                  prefixIcon: Icons.space_bar,
+                  enableSearch: false,
+                  enabled: !lockedByGlobal,
+                  itemLabel: (s) {
+                    if (s == ',') return 'Comma (1,250.00)';
+                    if (s == '.') return 'Dot (1.250.00)';
+                    if (s == ' ') return 'Space (1 250.00)';
+                    return 'None (1250.00)';
+                  },
                   onChanged: lockedByGlobal ? null : (val) => val != null ? _updateDraft('thousand_separator', val) : null,
                 ),
-                DropdownButtonFormField<String>(
-                  isExpanded: true,
+                AppStandardDropdown<String>(
                   value: FormatService.supportedNegativeFormats.contains(_draft['negative_number_format'])
                       ? _draft['negative_number_format']?.toString()
                       : '-1,000',
-                  decoration: const InputDecoration(
-                    labelText: 'Negative Number Format',
-                    prefixIcon: Icon(Icons.remove_circle_outline),
-                    isDense: true,
-                  ),
-                  items: FormatService.supportedNegativeFormats
-                      .map((f) => DropdownMenuItem(value: f, child: Text(f)))
-                      .toList(),
+                  items: FormatService.supportedNegativeFormats,
+                  labelText: 'Negative Number Format',
+                  hintText: 'Select Negative Format',
+                  prefixIcon: Icons.remove_circle_outline,
+                  enableSearch: false,
+                  enabled: !lockedByGlobal,
                   onChanged: lockedByGlobal ? null : (val) => val != null ? _updateDraft('negative_number_format', val) : null,
                 ),
-                DropdownButtonFormField<String>(
-                  isExpanded: true,
+                AppStandardDropdown<String>(
                   value: FormatService.supportedWeightUnits.contains(_draft['weight_unit'])
                       ? _draft['weight_unit']?.toString()
                       : 'kg',
-                  decoration: const InputDecoration(
-                    labelText: 'Default Weight Unit',
-                    prefixIcon: Icon(Icons.scale),
-                    isDense: true,
-                  ),
-                  items: FormatService.supportedWeightUnits
-                      .map((u) => DropdownMenuItem(value: u, child: Text(u)))
-                      .toList(),
+                  items: FormatService.supportedWeightUnits,
+                  labelText: 'Default Weight Unit',
+                  hintText: 'Select Weight Unit',
+                  prefixIcon: Icons.scale,
+                  enabled: !lockedByGlobal,
                   onChanged: lockedByGlobal ? null : (val) => val != null ? _updateDraft('weight_unit', val) : null,
                 ),
-                DropdownButtonFormField<String>(
-                  isExpanded: true,
+                AppStandardDropdown<String>(
                   value: FormatService.supportedQuantityUnits.contains(_draft['quantity_unit'])
                       ? _draft['quantity_unit']?.toString()
                       : 'Nos',
-                  decoration: const InputDecoration(
-                    labelText: 'Default Quantity Unit',
-                    prefixIcon: Icon(Icons.inventory_2_outlined),
-                    isDense: true,
-                  ),
-                  items: FormatService.supportedQuantityUnits
-                      .map((u) => DropdownMenuItem(value: u, child: Text(u)))
-                      .toList(),
+                  items: FormatService.supportedQuantityUnits,
+                  labelText: 'Default Quantity Unit',
+                  hintText: 'Select Quantity Unit',
+                  prefixIcon: Icons.inventory_2_outlined,
+                  enabled: !lockedByGlobal,
                   onChanged: lockedByGlobal ? null : (val) => val != null ? _updateDraft('quantity_unit', val) : null,
                 ),
-                DropdownButtonFormField<int>(
-                  isExpanded: true,
+                AppStandardDropdown<int>(
                   value: (_draft['quantity_decimal_precision'] is num)
                       ? (_draft['quantity_decimal_precision'] as num).toInt().clamp(0, 4)
                       : 2,
-                  decoration: const InputDecoration(
-                    labelText: 'Quantity Decimal Precision',
-                    prefixIcon: Icon(Icons.numbers),
-                    isDense: true,
-                  ),
-                  items: [0, 1, 2, 3, 4]
-                      .map((d) => DropdownMenuItem(value: d, child: Text('$d decimal places')))
-                      .toList(),
+                  items: const [0, 1, 2, 3, 4],
+                  labelText: 'Quantity Decimal Precision',
+                  hintText: 'Select Precision',
+                  prefixIcon: Icons.numbers,
+                  enableSearch: false,
+                  enabled: !lockedByGlobal,
+                  itemLabel: (d) => '$d decimal places',
                   onChanged: lockedByGlobal ? null : (val) => val != null ? _updateDraft('quantity_decimal_precision', val) : null,
                 ),
               ]),
@@ -999,48 +1083,47 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
           title: 'A. Font Style',
           icon: Icons.text_fields,
           child: _responsiveGrid([
-            DropdownButtonFormField<String>(
-              isExpanded: true,
+            AppStandardDropdown<String>(
               value: FormatService.supportedFontFamilies.contains(_draft['font_family'])
                   ? _draft['font_family']?.toString()
                   : 'Roboto',
-              decoration: const InputDecoration(labelText: 'Font Family', isDense: true),
-              items: FormatService.supportedFontFamilies
-                  .map((f) => DropdownMenuItem(value: f, child: Text(f)))
-                  .toList(),
+              items: FormatService.supportedFontFamilies,
+              labelText: 'Font Family',
+              hintText: 'Select Font Family',
+              enabled: !lockedByGlobal,
               onChanged: lockedByGlobal ? null : (val) => val != null ? _updateDraft('font_family', val) : null,
             ),
-            DropdownButtonFormField<String>(
-              isExpanded: true,
+            AppStandardDropdown<String>(
               value: FormatService.supportedFontSizes.contains(_draft['font_size'])
                   ? _draft['font_size']?.toString()
                   : 'Medium',
-              decoration: const InputDecoration(labelText: 'Font Size', isDense: true),
-              items: FormatService.supportedFontSizes
-                  .map((f) => DropdownMenuItem(value: f, child: Text(f)))
-                  .toList(),
+              items: FormatService.supportedFontSizes,
+              labelText: 'Font Size',
+              hintText: 'Select Font Size',
+              enableSearch: false,
+              enabled: !lockedByGlobal,
               onChanged: lockedByGlobal ? null : (val) => val != null ? _updateDraft('font_size', val) : null,
             ),
-            DropdownButtonFormField<String>(
-              isExpanded: true,
+            AppStandardDropdown<String>(
               value: FormatService.supportedFontWeights.contains(_draft['font_weight'])
                   ? _draft['font_weight']?.toString()
                   : 'Regular',
-              decoration: const InputDecoration(labelText: 'Font Weight', isDense: true),
-              items: FormatService.supportedFontWeights
-                  .map((f) => DropdownMenuItem(value: f, child: Text(f)))
-                  .toList(),
+              items: FormatService.supportedFontWeights,
+              labelText: 'Font Weight',
+              hintText: 'Select Font Weight',
+              enableSearch: false,
+              enabled: !lockedByGlobal,
               onChanged: lockedByGlobal ? null : (val) => val != null ? _updateDraft('font_weight', val) : null,
             ),
-            DropdownButtonFormField<String>(
-              isExpanded: true,
+            AppStandardDropdown<String>(
               value: FormatService.supportedFontStyles.contains(_draft['font_style'])
                   ? _draft['font_style']?.toString()
                   : 'Normal',
-              decoration: const InputDecoration(labelText: 'Font Style', isDense: true),
-              items: FormatService.supportedFontStyles
-                  .map((f) => DropdownMenuItem(value: f, child: Text(f)))
-                  .toList(),
+              items: FormatService.supportedFontStyles,
+              labelText: 'Font Style',
+              hintText: 'Select Font Style',
+              enableSearch: false,
+              enabled: !lockedByGlobal,
               onChanged: lockedByGlobal ? null : (val) => val != null ? _updateDraft('font_style', val) : null,
             ),
           ]),
@@ -1082,37 +1165,37 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _responsiveGrid([
-                DropdownButtonFormField<String>(
-                  isExpanded: true,
+                AppStandardDropdown<String>(
                   value: FormatService.supportedTableDensities.contains(_draft['table_density'])
                       ? _draft['table_density']?.toString()
                       : 'Comfortable',
-                  decoration: const InputDecoration(labelText: 'Table Density', isDense: true),
-                  items: FormatService.supportedTableDensities
-                      .map((d) => DropdownMenuItem(value: d, child: Text(d)))
-                      .toList(),
+                  items: FormatService.supportedTableDensities,
+                  labelText: 'Table Density',
+                  hintText: 'Select Table Density',
+                  enableSearch: false,
+                  enabled: !lockedByGlobal,
                   onChanged: lockedByGlobal ? null : (val) => val != null ? _updateDraft('table_density', val) : null,
                 ),
-                DropdownButtonFormField<String>(
-                  isExpanded: true,
+                AppStandardDropdown<String>(
                   value: FormatService.supportedSizes.contains(_draft['button_size'])
                       ? _draft['button_size']?.toString()
                       : 'Medium',
-                  decoration: const InputDecoration(labelText: 'Button Size', isDense: true),
-                  items: FormatService.supportedSizes
-                      .map((s) => DropdownMenuItem(value: s, child: Text(s)))
-                      .toList(),
+                  items: FormatService.supportedSizes,
+                  labelText: 'Button Size',
+                  hintText: 'Select Button Size',
+                  enableSearch: false,
+                  enabled: !lockedByGlobal,
                   onChanged: lockedByGlobal ? null : (val) => val != null ? _updateDraft('button_size', val) : null,
                 ),
-                DropdownButtonFormField<String>(
-                  isExpanded: true,
+                AppStandardDropdown<String>(
                   value: FormatService.supportedSizes.contains(_draft['input_field_size'])
                       ? _draft['input_field_size']?.toString()
                       : 'Medium',
-                  decoration: const InputDecoration(labelText: 'Input Field Size', isDense: true),
-                  items: FormatService.supportedSizes
-                      .map((s) => DropdownMenuItem(value: s, child: Text(s)))
-                      .toList(),
+                  items: FormatService.supportedSizes,
+                  labelText: 'Input Field Size',
+                  hintText: 'Select Input Field Size',
+                  enableSearch: false,
+                  enabled: !lockedByGlobal,
                   onChanged: lockedByGlobal ? null : (val) => val != null ? _updateDraft('input_field_size', val) : null,
                 ),
               ]),
@@ -1252,12 +1335,288 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
             ),
           ),
         ),
+        const SizedBox(height: 12),
+        _buildNotificationConfigSection(context, company, isSysAdmin),
           ],
         );
         return viewportConstraints.hasBoundedHeight
             ? SingleChildScrollView(child: content)
             : content;
       },
+    );
+  }
+
+  Widget _buildNotificationConfigSection(
+    BuildContext context,
+    CompanyProvider company,
+    bool isSysAdmin,
+  ) {
+    final canViewNotifCfg = isSysAdmin ||
+        company.hasPermission('settings.notification_config', 'view') ||
+        company.hasPermission('settings.notification_config', 'manage') ||
+        company.hasPermission('settings.preferences', 'view') ||
+        company.hasPermission('settings.preferences', 'manage');
+    if (!canViewNotifCfg) {
+      return const SizedBox.shrink();
+    }
+
+    final canManageNotifCfg = isSysAdmin ||
+        company.hasPermission('settings.notification_config', 'manage') ||
+        (!company.hasPermission('settings.notification_config', 'view') &&
+            company.hasPermission('settings.preferences', 'manage'));
+
+    // Group items by module
+    final Map<String, List<Map<String, dynamic>>> grouped = {};
+    for (final it in _notifConfigs) {
+      final mod = (it['module'] ?? 'General').toString();
+      grouped.putIfAbsent(mod, () => []).add(it);
+    }
+    final allEnabled = _notifConfigs.isNotEmpty &&
+        _notifConfigs.every((it) => it['enabled'] == true);
+    final scopeLabel = _notifScope == 'system'
+        ? 'System Defaults'
+        : (_notifScope == 'organisation' ? 'Organization Scope' : 'Company Scope');
+
+    return KeyedSubtree(
+      key: const Key('format_notification_config_section'),
+      child: _SettingsSectionCard(
+        title: 'Notification Configuration',
+        icon: Icons.notifications_active_outlined,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Chip(
+                  avatar: const Icon(Icons.layers_outlined, size: 15),
+                  label: Text(scopeLabel, style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+                  visualDensity: VisualDensity.compact,
+                ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    if (canManageNotifCfg) ...[
+                      OutlinedButton.icon(
+                        key: const Key('notif_cfg_select_all_btn'),
+                        onPressed: _notifConfigs.isEmpty || _notifSaving
+                            ? null
+                            : () {
+                                setState(() {
+                                  for (final it in _notifConfigs) {
+                                    it['enabled'] = !allEnabled;
+                                  }
+                                  _notifDirty = true;
+                                });
+                              },
+                        icon: Icon(allEnabled ? Icons.deselect : Icons.select_all, size: 16),
+                        label: Text(allEnabled ? 'Deselect All' : 'Select All'),
+                      ),
+                      FilledButton.icon(
+                        key: const Key('notif_cfg_save_btn'),
+                        style: FilledButton.styleFrom(backgroundColor: Colors.teal.shade700),
+                        onPressed: (!_notifDirty || _notifSaving) ? null : _saveNotificationConfigs,
+                        icon: _notifSaving
+                            ? const SizedBox(
+                                width: 15,
+                                height: 15,
+                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                              )
+                            : const Icon(Icons.save_outlined, size: 16),
+                        label: Text(_notifSaving ? 'Saving...' : 'Save Notifications'),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Choose which business actions trigger in-app & external push notifications. Changes apply immediately on save.',
+              style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+            ),
+            if (!canManageNotifCfg) ...[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.amber.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.amber.shade300),
+                ),
+                child: const Text(
+                  'Read-only access: your role allows viewing Notification Configuration without editing it.',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+                ),
+              ),
+            ],
+            if (_notifError != null) ...[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.red.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.red.shade200),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.error_outline, size: 16, color: Colors.red),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _notifError!,
+                        style: TextStyle(fontSize: 12, color: Colors.red.shade800),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: _loadNotificationConfigs,
+                      child: const Text('Retry'),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            if (_notifLoading)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else ...[
+              const SizedBox(height: 10),
+              ...grouped.entries.map((entry) {
+                final modName = entry.key;
+                final actions = entry.value;
+                final modAllEnabled = actions.every((a) => a['enabled'] == true);
+                final modEnabledCount = actions.where((a) => a['enabled'] == true).length;
+
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.grey.shade300),
+                  ),
+                  child: Column(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: Colors.teal.withValues(alpha: 0.08),
+                          borderRadius: const BorderRadius.vertical(top: Radius.circular(9)),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '$modName ($modEnabledCount/${actions.length})',
+                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
+                              ),
+                            ),
+                            Switch(
+                              key: Key('notif_mod_toggle_${modName.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '_')}'),
+                              value: modAllEnabled,
+                              onChanged: canManageNotifCfg && !_notifSaving
+                                  ? (val) {
+                                      setState(() {
+                                        for (final a in actions) {
+                                          a['enabled'] = val;
+                                        }
+                                        _notifDirty = true;
+                                      });
+                                    }
+                                  : null,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Divider(height: 1),
+                      ...actions.map((act) {
+                        final key = (act['action_key'] ?? '').toString();
+                        final enabled = act['enabled'] == true;
+                        return SwitchListTile(
+                          key: Key('notif_action_toggle_$key'),
+                          dense: true,
+                          value: enabled,
+                          onChanged: canManageNotifCfg && !_notifSaving
+                              ? (val) {
+                                  setState(() {
+                                    act['enabled'] = val;
+                                    _notifDirty = true;
+                                  });
+                                }
+                              : null,
+                          title: Text(
+                            '${act['section'] ?? ''} → ${act['label'] ?? ''}',
+                            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                          ),
+                          subtitle: (act['description']?.toString().isNotEmpty == true)
+                              ? Text(
+                                  act['description'].toString(),
+                                  style: const TextStyle(fontSize: 11.5),
+                                )
+                              : null,
+                        );
+                      }),
+                    ],
+                  ),
+                );
+              }),
+              if (_notifMandatorySecurity.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.blueGrey.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.blueGrey.shade200),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(Icons.security, size: 17, color: Colors.blueGrey),
+                          SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Mandatory Security & Governance Notifications (Always Enabled)',
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      ..._notifMandatorySecurity.map(
+                        (s) => Padding(
+                          padding: const EdgeInsets.only(bottom: 3),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.lock_outline, size: 13, color: Colors.blueGrey),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  '${s['label'] ?? ''}: ${s['description'] ?? ''}',
+                                  style: const TextStyle(fontSize: 11.5),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ],
+        ),
+      ),
     );
   }
 
@@ -1335,66 +1694,48 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
           ),
           const SizedBox(height: 8),
           _responsiveGrid([
-            DropdownButtonFormField<String>(
+            AppStandardDropdown<String>(
               key: ValueKey('round_off_mode_$prefKey'),
-              isExpanded: true,
               value: mode,
-              decoration: const InputDecoration(
-                labelText: 'A. Round-Off Mode',
-                prefixIcon: Icon(Icons.tune),
-                isDense: true,
-              ),
-              items: FormatService.supportedRoundOffBehaviors
-                  .map(
-                    (m) => DropdownMenuItem<String>(
-                      value: m['value'],
-                      child: Text(m['label']!, overflow: TextOverflow.ellipsis),
-                    ),
-                  )
-                  .toList(),
+              items: FormatService.supportedRoundOffBehaviors.map((m) => m['value']!).toList(),
+              labelText: 'A. Round-Off Mode',
+              hintText: 'Select Round-Off Mode',
+              prefixIcon: Icons.tune,
+              enableSearch: false,
+              enabled: !locked,
+              itemLabel: (val) => FormatService.supportedRoundOffBehaviors
+                  .firstWhere((m) => m['value'] == val, orElse: () => {'label': val})['label']!,
               onChanged: locked
                   ? null
                   : (val) => val != null ? _updateRoundOffRule(prefKey, mode: val) : null,
             ),
             if (showRoundingOpts) ...[
-              DropdownButtonFormField<String>(
+              AppStandardDropdown<String>(
                 key: ValueKey('round_off_precision_$prefKey'),
-                isExpanded: true,
                 value: prec,
-                decoration: const InputDecoration(
-                  labelText: 'B. Precision',
-                  prefixIcon: Icon(Icons.straighten),
-                  isDense: true,
-                ),
-                items: FormatService.supportedRoundOffPrecisions
-                    .map(
-                      (p) => DropdownMenuItem<String>(
-                        value: p['value'],
-                        child: Text(p['label']!, overflow: TextOverflow.ellipsis),
-                      ),
-                    )
-                    .toList(),
+                items: FormatService.supportedRoundOffPrecisions.map((p) => p['value']!).toList(),
+                labelText: 'B. Precision',
+                hintText: 'Select Precision',
+                prefixIcon: Icons.straighten,
+                enableSearch: false,
+                enabled: !locked,
+                itemLabel: (val) => FormatService.supportedRoundOffPrecisions
+                    .firstWhere((p) => p['value'] == val, orElse: () => {'label': val})['label']!,
                 onChanged: locked
                     ? null
                     : (val) => val != null ? _updateRoundOffRule(prefKey, precision: val) : null,
               ),
-              DropdownButtonFormField<String>(
+              AppStandardDropdown<String>(
                 key: ValueKey('round_off_method_$prefKey'),
-                isExpanded: true,
                 value: meth,
-                decoration: const InputDecoration(
-                  labelText: 'C. Rounding Method',
-                  prefixIcon: Icon(Icons.swap_vert),
-                  isDense: true,
-                ),
-                items: FormatService.supportedRoundOffMethods
-                    .map(
-                      (mt) => DropdownMenuItem<String>(
-                        value: mt['value'],
-                        child: Text(mt['label']!, overflow: TextOverflow.ellipsis),
-                      ),
-                    )
-                    .toList(),
+                items: FormatService.supportedRoundOffMethods.map((mt) => mt['value']!).toList(),
+                labelText: 'C. Rounding Method',
+                hintText: 'Select Rounding Method',
+                prefixIcon: Icons.swap_vert,
+                enableSearch: false,
+                enabled: !locked,
+                itemLabel: (val) => FormatService.supportedRoundOffMethods
+                    .firstWhere((mt) => mt['value'] == val, orElse: () => {'label': val})['label']!,
                 onChanged: locked
                     ? null
                     : (val) => val != null ? _updateRoundOffRule(prefKey, method: val) : null,

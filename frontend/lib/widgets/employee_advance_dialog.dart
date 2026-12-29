@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../services/format_service.dart';
 import '../services/transaction_service.dart';
+import 'app_standard_dropdown.dart';
 import 'payment_splits_editor.dart';
 import 'form_validation_helper.dart';
 import '../providers/company_provider.dart';
@@ -368,33 +369,26 @@ class _EmployeeAdvanceDialogState extends State<EmployeeAdvanceDialog> {
                       ValidationSummaryBanner(coordinator: _coordinator),
 
                       // Employee Selection Dropdown
-                      DropdownButtonFormField<int>(
-                        value: _selectedEmployeeId,
-                        isExpanded: true,
-                        decoration: appInputDecoration(
-                          label: 'Employee',
-                          required: true,
-                          hintText: 'Select employee',
-                          prefixIcon: const Icon(Icons.person_outline),
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                        ).copyWith(
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                        ),
-                        items: _employees.map((emp) {
-                          final empId = emp['id'] as int;
+                      AppStandardDropdown<int>(
+                        value: _employees.any((e) => e['id'] == _selectedEmployeeId)
+                            ? _selectedEmployeeId
+                            : null,
+                        items: _employees.map((e) => e['id'] as int).toList(),
+                        labelText: 'Employee',
+                        hintText: 'Select Employee',
+                        isRequired: true,
+                        prefixIcon: Icons.person_outline,
+                        itemLabel: (empId) {
+                          final emp = _employees.firstWhere(
+                            (e) => e['id'] == empId,
+                            orElse: () => <String, dynamic>{},
+                          );
                           final name = emp['name']?.toString() ?? 'Emp #$empId';
                           final desig = emp['designation']?.toString() ?? '';
                           final wageType = emp['wage_type']?.toString() ?? '';
                           final subtitle = [desig, wageType].where((s) => s.isNotEmpty).join(' • ');
-
-                          return DropdownMenuItem<int>(
-                            value: empId,
-                            child: Text(
-                              subtitle.isNotEmpty ? '$name ($subtitle)' : name,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          );
-                        }).toList(),
+                          return subtitle.isNotEmpty ? '$name ($subtitle)' : name;
+                        },
                         onChanged: (val) {
                           if (val != null) {
                             final match = _employees.firstWhere(

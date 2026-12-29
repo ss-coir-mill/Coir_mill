@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../../providers/company_provider.dart';
 import '../../services/api_service.dart';
 import '../../services/format_service.dart';
+import '../../widgets/app_standard_dropdown.dart';
 import '../../widgets/custom_scaffold.dart';
 import '../../widgets/form_validation_helper.dart';
 import '../../widgets/styled_tab_bar.dart';
@@ -452,10 +453,15 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
     final label = (log['entity_label'] ?? '${log['entity_name']} #$rawEid').toString();
 
     bool? confirmed;
-    try {
-      confirmed = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
+    String reasonText = '';
+    confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => _AuditDialogLifecycleScope(
+        onDispose: () {
+          coordinator.dispose();
+          reasonCtrl.dispose();
+        },
+        child: StatefulBuilder(
           builder: (ctx, setDlg) => AlertDialog(
             title: const Text('Create Compensating Reversal?'),
             content: ConstrainedBox(
@@ -517,22 +523,18 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
                     setDlg(() {});
                     return;
                   }
+                  reasonText = reasonCtrl.text.trim();
                   if (ctx.mounted) Navigator.pop(ctx, true);
                 },
               ),
             ],
           ),
         ),
-      );
-    } finally {
-      coordinator.dispose();
-    }
+      ),
+    );
     if (confirmed != true || !mounted) {
-      reasonCtrl.dispose();
       return;
     }
-    final reasonText = reasonCtrl.text.trim();
-    reasonCtrl.dispose();
 
     try {
       final cp = Provider.of<CompanyProvider>(context, listen: false);
@@ -1291,36 +1293,26 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
       );
     }
 
-    return DropdownButtonFormField<String>(
+    return AppStandardDropdown<String>(
       key: fieldKey,
       value: safeCode,
-      isExpanded: true,
-      decoration: InputDecoration(
-        labelText: label,
-        isDense: true,
-        border: const OutlineInputBorder(),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      ),
-      selectedItemBuilder: (_) => options
-          .map((o) => Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  o.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 13),
-                ),
-              ))
-          .toList(),
-      items: options
-          .map((o) => DropdownMenuItem<String>(
-                value: o.code,
-                child: Text(
-                  o.subtitle != null && o.code != 'ALL' ? '${o.label} (${o.subtitle})' : o.label,
-                  style: const TextStyle(fontSize: 13),
-                ),
-              ))
-          .toList(),
+      items: options.map((o) => o.code).toList(),
+      labelText: label,
+      hintText: 'Select $label',
+      itemLabel: (code) {
+        final match = options.firstWhere(
+          (o) => o.code == code,
+          orElse: () => options.first,
+        );
+        return match.label;
+      },
+      itemSubtitle: (code) {
+        final match = options.firstWhere(
+          (o) => o.code == code,
+          orElse: () => options.first,
+        );
+        return (match.subtitle != null && match.code != 'ALL') ? match.subtitle : null;
+      },
       onChanged: (v) {
         if (v != null) onSelected(v);
       },
@@ -1531,22 +1523,13 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
                       children: [
                         SizedBox(
                           width: fieldW,
-                          child: DropdownButtonFormField<String>(
+                          child: AppStandardDropdown<String>(
                             key: const Key('audit_module_filter'),
                             value: safeModule,
-                            isExpanded: true,
-                            decoration: const InputDecoration(
-                              labelText: 'Module',
-                              isDense: true,
-                              border: OutlineInputBorder(),
-                              contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                            ),
-                            items: _moduleOptions
-                                .map((m) => DropdownMenuItem(
-                                      value: m,
-                                      child: Text(m == 'ALL' ? 'All Modules' : m, overflow: TextOverflow.ellipsis),
-                                    ))
-                                .toList(),
+                            items: _moduleOptions,
+                            labelText: 'Module',
+                            hintText: 'All Modules',
+                            itemLabel: (m) => m == 'ALL' ? 'All Modules' : m,
                             onChanged: (v) {
                               if (v != null) {
                                 setState(() => _selectedModule = v);
@@ -1584,26 +1567,23 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
                         if (_actorOptions.isNotEmpty)
                           SizedBox(
                             width: fieldW,
-                            child: DropdownButtonFormField<int?>(
+                            child: AppStandardDropdown<int?>(
                               key: const Key('audit_user_filter'),
                               value: safeActorId,
-                              isExpanded: true,
-                              decoration: const InputDecoration(
-                                labelText: 'User',
-                                isDense: true,
-                                border: OutlineInputBorder(),
-                                contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                              ),
-                              items: [
-                                const DropdownMenuItem<int?>(value: null, child: Text('All Users')),
-                                ..._actorOptions.map((a) => DropdownMenuItem<int?>(
-                                      value: a['id'] as int,
-                                      child: Text(
-                                        (a['name'] ?? a['username'] ?? 'User').toString(),
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    )),
+                              items: <int?>[
+                                null,
+                                ..._actorOptions.map((a) => a['id'] as int),
                               ],
+                              labelText: 'User',
+                              hintText: 'All Users',
+                              itemLabel: (aid) {
+                                if (aid == null) return 'All Users';
+                                final a = _actorOptions.firstWhere(
+                                  (item) => item['id'] == aid,
+                                  orElse: () => {},
+                                );
+                                return (a['name'] ?? a['username'] ?? 'User').toString();
+                              },
                               onChanged: (v) {
                                 setState(() => _selectedActorId = v);
                                 _loadAuditLogs(page: 0);
@@ -2056,22 +2036,25 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
                   children: [
                     SizedBox(
                       width: 220,
-                      child: DropdownButtonFormField<String>(
+                      child: AppStandardDropdown<String>(
                         key: const Key('recycle_bin_status_filter'),
                         value: _binStatus,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Bin Status',
-                          isDense: true,
-                          border: OutlineInputBorder(),
-                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                        ),
-                        items: const [
-                          DropdownMenuItem(value: 'BINNED', child: Text('Deleted & Archived')),
-                          DropdownMenuItem(value: 'RESTORED', child: Text('Restored')),
-                          DropdownMenuItem(value: 'REVERSED', child: Text('Compensating Reversals')),
-                          DropdownMenuItem(value: 'ALL', child: Text('All Statuses')),
-                        ],
+                        items: const ['BINNED', 'RESTORED', 'REVERSED', 'ALL'],
+                        labelText: 'Bin Status',
+                        hintText: 'Select Bin Status',
+                        enableSearch: false,
+                        itemLabel: (s) {
+                          switch (s) {
+                            case 'BINNED':
+                              return 'Deleted & Archived';
+                            case 'RESTORED':
+                              return 'Restored';
+                            case 'REVERSED':
+                              return 'Compensating Reversals';
+                            default:
+                              return 'All Statuses';
+                          }
+                        },
                         onChanged: (v) {
                           if (v != null) {
                             setState(() {
@@ -2085,19 +2068,13 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
                     ),
                     SizedBox(
                       width: 220,
-                      child: DropdownButtonFormField<String>(
+                      child: AppStandardDropdown<String>(
                         key: const Key('recycle_bin_module_filter'),
                         value: safeBinModule,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Module',
-                          isDense: true,
-                          border: OutlineInputBorder(),
-                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                        ),
-                        items: _moduleOptions
-                            .map((m) => DropdownMenuItem(value: m, child: Text(m == 'ALL' ? 'All Modules' : m, overflow: TextOverflow.ellipsis)))
-                            .toList(),
+                        items: _moduleOptions,
+                        labelText: 'Module',
+                        hintText: 'All Modules',
+                        itemLabel: (m) => m == 'ALL' ? 'All Modules' : m,
                         onChanged: (v) {
                           if (v != null) {
                             setState(() => _binModule = v);
@@ -2377,4 +2354,29 @@ class _AuditLogScreenState extends State<AuditLogScreen> with SingleTickerProvid
       ],
     );
   }
+}
+
+class _AuditDialogLifecycleScope extends StatefulWidget {
+  final Widget child;
+  final VoidCallback onDispose;
+
+  const _AuditDialogLifecycleScope({
+    required this.child,
+    required this.onDispose,
+  });
+
+  @override
+  State<_AuditDialogLifecycleScope> createState() =>
+      _AuditDialogLifecycleScopeState();
+}
+
+class _AuditDialogLifecycleScopeState extends State<_AuditDialogLifecycleScope> {
+  @override
+  void dispose() {
+    widget.onDispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

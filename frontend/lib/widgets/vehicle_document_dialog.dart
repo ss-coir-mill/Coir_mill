@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import 'package:file_picker/file_picker.dart';
 import '../services/api_service.dart';
 import '../services/format_service.dart';
+import 'app_standard_dropdown.dart';
 import 'contextual_lookup_dropdown.dart';
 import 'form_validation_helper.dart';
 
@@ -272,18 +273,12 @@ class _VehicleDocumentDialogState extends State<VehicleDocumentDialog> {
                 ],
               ),
               const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
-                value: _status,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Status',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-                items: _statusOptions
-                    .map((t) => DropdownMenuItem(value: t, child: Text(t, overflow: TextOverflow.ellipsis)))
-                    .toList(),
-                onChanged: (val) => setState(() => _status = val!),
+              AppStandardDropdown<String>(
+                value: _statusOptions.contains(_status) ? _status : null,
+                items: _statusOptions,
+                labelText: 'Status',
+                hintText: 'Select Status',
+                onChanged: (val) => setState(() => _status = val ?? _status),
               ),
               const SizedBox(height: 12),
               TextFormField(

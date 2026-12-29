@@ -20,6 +20,7 @@ import '../widgets/request_edit_delete_dialog.dart';
 import '../widgets/remark_display.dart';
 import '../widgets/payment_splits_editor.dart';
 import '../widgets/form_validation_helper.dart';
+import '../widgets/app_standard_dropdown.dart';
 import '../utils/employee_type_helper.dart';
 
 class HrEmployeesScreen extends StatelessWidget {
@@ -861,25 +862,18 @@ class _AttendanceTabState extends State<AttendanceTab> {
           child: Row(
             children: [
               Expanded(
-                child: DropdownButtonFormField<String>(
+                child: AppStandardDropdown<String>(
                   key: const Key('att_category_filter_dropdown'),
                   value: activeCategory,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Employee Category',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  ),
-                  items: categories.map((cat) {
+                  items: categories,
+                  labelText: 'Employee Category',
+                  hintText: 'Select Employee Category',
+                  itemLabel: (cat) {
                     final cnt = allActiveEmployees
                         .where((e) => _matchesAttendanceFilters(e, activeCategory: cat, activeEmpType: activeEmpType))
                         .length;
-                    return DropdownMenuItem<String>(
-                      value: cat,
-                      child: Text('$cat ($cnt)', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
-                    );
-                  }).toList(),
+                    return '$cat ($cnt)';
+                  },
                   onChanged: (v) {
                     if (v != null) setState(() => _selectedCategory = v);
                   },
@@ -887,25 +881,18 @@ class _AttendanceTabState extends State<AttendanceTab> {
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: DropdownButtonFormField<String>(
+                child: AppStandardDropdown<String>(
                   key: const Key('att_type_filter_dropdown'),
                   value: activeEmpType,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Employee Type',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  ),
-                  items: empTypes.map((et) {
+                  items: empTypes,
+                  labelText: 'Employee Type',
+                  hintText: 'Select Employee Type',
+                  itemLabel: (et) {
                     final cnt = allActiveEmployees
                         .where((e) => _matchesAttendanceFilters(e, activeCategory: activeCategory, activeEmpType: et))
                         .length;
-                    return DropdownMenuItem<String>(
-                      value: et,
-                      child: Text('$et ($cnt)', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
-                    );
-                  }).toList(),
+                    return '$et ($cnt)';
+                  },
                   onChanged: (v) {
                     if (v != null) setState(() => _selectedEmployeeType = v);
                   },
@@ -1504,17 +1491,13 @@ class _WagesTabState extends State<WagesTab> {
                       Row(
                         children: [
                           Expanded(
-                            child: DropdownButtonFormField<String>(
+                            child: AppStandardDropdown<String>(
                               key: const Key('payroll_category_filter_dropdown'),
                               value: activeCategory,
-                              isExpanded: true,
-                              decoration: const InputDecoration(
-                                labelText: 'Employee Category',
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                                contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                              ),
-                              items: categories.map((cat) {
+                              items: categories,
+                              labelText: 'Employee Category',
+                              hintText: 'Select Employee Category',
+                              itemLabel: (cat) {
                                 final cnt = allActiveEmployees
                                     .where((e) => EmployeeTypeHelper.matchesFilters(
                                           e,
@@ -1523,11 +1506,8 @@ class _WagesTabState extends State<WagesTab> {
                                           searchQuery: empSearchQuery,
                                         ))
                                     .length;
-                                return DropdownMenuItem<String>(
-                                  value: cat,
-                                  child: Text('$cat ($cnt)', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
-                                );
-                              }).toList(),
+                                return '$cat ($cnt)';
+                              },
                               onChanged: (v) {
                                 if (v != null) {
                                   setDialogState(() {
@@ -1540,17 +1520,13 @@ class _WagesTabState extends State<WagesTab> {
                           ),
                           const SizedBox(width: 8),
                           Expanded(
-                            child: DropdownButtonFormField<String>(
+                            child: AppStandardDropdown<String>(
                               key: const Key('payroll_type_filter_dropdown'),
                               value: activeEmpType,
-                              isExpanded: true,
-                              decoration: const InputDecoration(
-                                labelText: 'Employee Type',
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                                contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                              ),
-                              items: empTypes.map((et) {
+                              items: empTypes,
+                              labelText: 'Employee Type',
+                              hintText: 'Select Employee Type',
+                              itemLabel: (et) {
                                 final cnt = allActiveEmployees
                                     .where((e) => EmployeeTypeHelper.matchesFilters(
                                           e,
@@ -1559,11 +1535,8 @@ class _WagesTabState extends State<WagesTab> {
                                           searchQuery: empSearchQuery,
                                         ))
                                     .length;
-                                return DropdownMenuItem<String>(
-                                  value: et,
-                                  child: Text('$et ($cnt)', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
-                                );
-                              }).toList(),
+                                return '$et ($cnt)';
+                              },
                               onChanged: (v) {
                                 if (v != null) {
                                   setDialogState(() {
@@ -2781,30 +2754,17 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                                 });
                               },
                             ),
-                            DropdownButtonHideUnderline(
-                              child: DropdownButton<int>(
-                                value: selectedYear,
-                                icon: const Icon(Icons.arrow_drop_down),
-                                style: TextStyle(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.bold,
-                                  color: theme.primaryColor,
-                                ),
-                                items: List.generate(21, (i) => 2020 + i).map((y) {
-                                  return DropdownMenuItem<int>(
-                                    value: y,
-                                    child: Text(
-                                      '$y',
-                                      style: const TextStyle(fontWeight: FontWeight.bold),
-                                    ),
-                                  );
-                                }).toList(),
-                                onChanged: (newYear) {
-                                  if (newYear != null) {
-                                    setDialogState(() => selectedYear = newYear);
-                                  }
-                                },
-                              ),
+                            AppStandardDropdown<int>(
+                              value: selectedYear,
+                              items: List.generate(21, (i) => 2020 + i),
+                              labelText: 'Year',
+                              hintText: 'Select Year',
+                              enableSearch: false,
+                              onChanged: (newYear) {
+                                if (newYear != null) {
+                                  setDialogState(() => selectedYear = newYear);
+                                }
+                              },
                             ),
                             IconButton(
                               icon: const Icon(Icons.chevron_right),
@@ -3390,17 +3350,16 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                       ),
                       const SizedBox(height: 12),
                       if (canManageOrgWide) ...[
-                        DropdownButtonFormField<String>(
-                          initialValue: selectedScope,
-                          isExpanded: true,
-                          decoration: const InputDecoration(
-                            labelText: 'Applies To',
-                            border: OutlineInputBorder(),
-                          ),
-                          items: const [
-                            DropdownMenuItem(value: 'company', child: Text('Current Company Only', overflow: TextOverflow.ellipsis)),
-                            DropdownMenuItem(value: 'organisation', child: Text('All Companies in Organization (Org-Wide)', overflow: TextOverflow.ellipsis)),
-                          ],
+                        AppStandardDropdown<String>(
+                          value: selectedScope,
+                          items: const ['company', 'organisation'],
+                          labelText: 'Applies To',
+                          hintText: 'Select Applies To',
+                          enableSearch: false,
+                          enabled: !saving,
+                          itemLabel: (v) => v == 'organisation'
+                              ? 'All Companies in Organization (Org-Wide)'
+                              : 'Current Company Only',
                           onChanged: saving ? null : (v) => setFormState(() => selectedScope = v ?? 'company'),
                         ),
                       ] else ...[
@@ -4740,17 +4699,13 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                     _autoExpandOverrides.clear();
                   }),
                 );
-                final catFilter = DropdownButtonFormField<String>(
+                final catFilter = AppStandardDropdown<String>(
                   key: const Key('att_category_filter_dropdown'),
                   value: activeCategory,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Category',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                    contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                  ),
-                  items: categories.map((cat) {
+                  items: categories,
+                  labelText: 'Category',
+                  hintText: 'Select Category',
+                  itemLabel: (cat) {
                     final cnt = allActiveEmployees
                         .where((e) => EmployeeTypeHelper.matchesFilters(
                               e,
@@ -4759,11 +4714,8 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                               searchQuery: _searchQuery,
                             ))
                         .length;
-                    return DropdownMenuItem<String>(
-                      value: cat,
-                      child: Text('$cat ($cnt)', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
-                    );
-                  }).toList(),
+                    return '$cat ($cnt)';
+                  },
                   onChanged: (v) {
                     if (v != null) {
                       setState(() {
@@ -4773,17 +4725,13 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                     }
                   },
                 );
-                final typeFilter = DropdownButtonFormField<String>(
+                final typeFilter = AppStandardDropdown<String>(
                   key: const Key('att_type_filter_dropdown'),
                   value: activeEmpType,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Type',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                    contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                  ),
-                  items: empTypes.map((et) {
+                  items: empTypes,
+                  labelText: 'Type',
+                  hintText: 'Select Type',
+                  itemLabel: (et) {
                     final cnt = allActiveEmployees
                         .where((e) => EmployeeTypeHelper.matchesFilters(
                               e,
@@ -4792,11 +4740,8 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                               searchQuery: _searchQuery,
                             ))
                         .length;
-                    return DropdownMenuItem<String>(
-                      value: et,
-                      child: Text('$et ($cnt)', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
-                    );
-                  }).toList(),
+                    return '$et ($cnt)';
+                  },
                   onChanged: (v) {
                     if (v != null) {
                       setState(() {
@@ -5389,6 +5334,10 @@ class _JobWorkTabState extends State<JobWorkTab> {
   void _showAddDialog() async {
     final api = Provider.of<ApiService>(context, listen: false);
     final rawJobTypes = await api.getJobTypes();
+    try {
+      final etLookups = await api.getHrLookupValues('Employee Type', activeOnly: true);
+      EmployeeTypeHelper.syncOptionsFromLookupValues(etLookups);
+    } catch (_) {}
     final allEmployees = await api.getEmployees();
     final employees = allEmployees.where((e) {
       if (e is! Map) return true;
@@ -5442,6 +5391,11 @@ class _JobWorkTabState extends State<JobWorkTab> {
       builder: (dialogCtx) => JobWorkAddDialog(
         jobTypes: jobTypes,
         employees: employees,
+        employeeTypes: EmployeeTypeHelper.allOptions(
+          extra: employees
+              .whereType<Map>()
+              .map((e) => e['employee_type']?.toString() ?? ''),
+        ),
         onOpenJobWorkTypesSettings: () async {
           await Navigator.push(
             dialogCtx,
@@ -7648,6 +7602,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
 class JobWorkAddDialog extends StatefulWidget {
   final List<Map<String, dynamic>> jobTypes;
   final List<dynamic> employees;
+  final List<String>? employeeTypes;
   final Future<void> Function(Map<String, dynamic> payload) onSave;
   final Future<List<Map<String, dynamic>>> Function()? onOpenJobWorkTypesSettings;
 
@@ -7655,6 +7610,7 @@ class JobWorkAddDialog extends StatefulWidget {
     super.key,
     required this.jobTypes,
     required this.employees,
+    this.employeeTypes,
     required this.onSave,
     this.onOpenJobWorkTypesSettings,
   });
@@ -7664,10 +7620,10 @@ class JobWorkAddDialog extends StatefulWidget {
 }
 
 class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
-  static const String _addJobWorkTypeValue = '__add_new_job_work_type__';
   final _coordinator = FormValidationCoordinator();
   late List<Map<String, dynamic>> _jobTypes;
   late String _selectedJobType;
+  late List<String> _employeeTypeOptions;
   final TextEditingController _priceCtrl = TextEditingController();
   final TextEditingController _qtyCtrl = TextEditingController(text: '1');
   late DateTime _selectedDate;
@@ -7693,6 +7649,13 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
   void initState() {
     super.initState();
     _jobTypes = widget.jobTypes.map((e) => Map<String, dynamic>.from(e)).toList();
+    _employeeTypeOptions = (widget.employeeTypes != null && widget.employeeTypes!.isNotEmpty)
+        ? List<String>.from(widget.employeeTypes!)
+        : EmployeeTypeHelper.allOptions(
+            extra: widget.employees
+                .whereType<Map>()
+                .map((e) => e['employee_type']?.toString() ?? ''),
+          );
     final overtimeMatch = _jobTypes.cast<Map<String, dynamic>?>().firstWhere(
           (jt) => (jt?['name']?.toString().trim().toLowerCase() ?? '') == 'overtime',
           orElse: () => null,
@@ -7705,6 +7668,25 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
       text: FormatService.formatDate(_selectedDate),
     );
     _syncRemarksFromSelectedJobType(force: true);
+    _refreshLatestEmployeeTypes();
+  }
+
+  Future<void> _refreshLatestEmployeeTypes() async {
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      final raw = await api.getHrLookupValues('Employee Type', activeOnly: true);
+      if (raw.isNotEmpty) {
+        EmployeeTypeHelper.syncOptionsFromLookupValues(raw);
+      }
+      if (!mounted) return;
+      setState(() {
+        _employeeTypeOptions = EmployeeTypeHelper.allOptions(
+          extra: widget.employees
+              .whereType<Map>()
+              .map((e) => e['employee_type']?.toString() ?? ''),
+        );
+      });
+    } catch (_) {}
   }
 
   Future<void> _openJobWorkTypesSettingsPage() async {
@@ -7803,19 +7785,19 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
 
     final mq = MediaQuery.of(context);
     final double usableHeight = math.max(
-      280.0,
+      340.0,
       mq.size.height - mq.viewInsets.bottom,
     );
     final double listHeight = math.min(
-      360.0,
-      math.max(240.0, usableHeight * 0.40),
+      440.0,
+      math.max(290.0, usableHeight * 0.48),
     );
 
     final bool allFilteredSelected = filteredEmployees.isNotEmpty &&
         filteredEmployees.every((e) => _isEmployeeSelected((e as Map)['id']));
 
     return AlertDialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       titlePadding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
       contentPadding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
       title: const Text('Add Job Work Entry'),
@@ -7823,8 +7805,8 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
         width: double.maxFinite,
         child: ConstrainedBox(
           constraints: BoxConstraints(
-            maxWidth: 540,
-            maxHeight: usableHeight * 0.78,
+            maxWidth: 660,
+            maxHeight: usableHeight * 0.88,
           ),
           child: SingleChildScrollView(
             child: Form(
@@ -7844,58 +7826,31 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Expanded(
-                        child: DropdownButtonFormField<String>(
+                        child: AppStandardDropdown<String>(
                           key: const Key('jw_type_dropdown'),
                           value: _jobTypes.any(
                                   (jt) => (jt['name']?.toString() ?? '') == _selectedJobType)
                               ? _selectedJobType
                               : null,
-                          isExpanded: true,
-                          hint: const Text('Select or add Job Work Type'),
+                          items: _jobTypes
+                              .map((jt) => jt['name']?.toString() ?? '')
+                              .where((n) => n.isNotEmpty)
+                              .toList(),
+                          labelText: 'Job Work Type',
+                          hintText: 'Select Job Work Type',
+                          isRequired: true,
+                          canAdd: true,
+                          addButtonLabel: '+ Add Job Work Type (Settings & Config)',
+                          onAddPressed: (_) => _openJobWorkTypesSettingsPage(),
                           validator: (v) => AppValidators.requiredDropdown(v, 'Job Work Type'),
-                          items: [
-                            ..._jobTypes.map((jt) {
-                              final name = jt['name']?.toString() ?? '';
-                              return DropdownMenuItem<String>(
-                                value: name,
-                                child: Text(name, overflow: TextOverflow.ellipsis),
-                              );
-                            }),
-                            DropdownMenuItem<String>(
-                              value: _addJobWorkTypeValue,
-                              child: Row(
-                                children: [
-                                  Icon(Icons.add_circle_outline, size: 17, color: theme.primaryColor),
-                                  const SizedBox(width: 6),
-                                  Expanded(
-                                    child: Text(
-                                      'Add Job Work Type (Settings & Config)',
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: theme.primaryColor,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                          onChanged: (v) async {
-                            if (v == _addJobWorkTypeValue) {
-                              await _openJobWorkTypesSettingsPage();
-                            } else if (v != null) {
+                          onChanged: (v) {
+                            if (v != null) {
                               setState(() {
                                 _selectedJobType = v;
                                 _syncRemarksFromSelectedJobType();
                               });
                             }
                           },
-                          decoration: appInputDecoration(
-                            label: 'Job Work Type',
-                            required: true,
-                            hintText: 'Select Job Work Type',
-                          ),
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -7903,7 +7858,7 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
                         key: const Key('jw_add_type_btn'),
                         style: OutlinedButton.styleFrom(
                           visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
                         ),
                         onPressed: _openJobWorkTypesSettingsPage,
                         icon: const Icon(Icons.add, size: 17),
@@ -8123,50 +8078,66 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
                   ],
                 ),
                 const SizedBox(height: 6),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: ['ALL', ...EmployeeTypeHelper.options].map((et) {
-                      final isSel = et == _empTypeFilter;
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: ChoiceChip(
-                          label: Text(et == 'ALL' ? 'All' : EmployeeTypeHelper.shortLabel(et)),
-                          selected: isSel,
-                          visualDensity: VisualDensity.compact,
-                          labelStyle: TextStyle(fontSize: 11, fontWeight: isSel ? FontWeight.bold : FontWeight.w500),
-                          onSelected: (_) => setState(() => _empTypeFilter = et),
+                LayoutBuilder(
+                  builder: (context, rowBox) {
+                    final etFilterWidget = AppStandardDropdown<String>(
+                      key: const Key('jw_emp_type_dropdown'),
+                      value: (_empTypeFilter == 'ALL' || _employeeTypeOptions.contains(_empTypeFilter))
+                          ? _empTypeFilter
+                          : 'ALL',
+                      items: ['ALL', ..._employeeTypeOptions],
+                      labelText: 'Employee Type',
+                      hintText: 'All Employee Types',
+                      prefixIcon: Icons.badge_outlined,
+                      itemLabel: (et) => et == 'ALL' ? 'All Employee Types' : et,
+                      onChanged: (v) {
+                        setState(() => _empTypeFilter = v ?? 'ALL');
+                      },
+                    );
+                    final searchBox = TextField(
+                      key: const Key('jw_emp_search_field'),
+                      controller: _empSearchCtrl,
+                      decoration: InputDecoration(
+                        hintText: 'Search employee (${filteredEmployees.length} shown)...',
+                        prefixIcon: const Icon(Icons.search, size: 18),
+                        suffixIcon: query.isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(Icons.clear, size: 16),
+                                onPressed: () {
+                                  _empSearchCtrl.clear();
+                                  setState(() {});
+                                },
+                              )
+                            : null,
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 10,
                         ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      onChanged: (_) => setState(() {}),
+                    );
+                    if (rowBox.maxWidth < 460) {
+                      return Column(
+                        children: [
+                          etFilterWidget,
+                          const SizedBox(height: 8),
+                          searchBox,
+                        ],
                       );
-                    }).toList(),
-                  ),
-                ),
-                const SizedBox(height: 6),
-                TextField(
-                  key: const Key('jw_emp_search_field'),
-                  controller: _empSearchCtrl,
-                  decoration: InputDecoration(
-                    hintText: 'Search employee...',
-                    prefixIcon: const Icon(Icons.search, size: 18),
-                    suffixIcon: query.isNotEmpty
-                        ? IconButton(
-                            icon: const Icon(Icons.clear, size: 16),
-                            onPressed: () {
-                              _empSearchCtrl.clear();
-                              setState(() {});
-                            },
-                          )
-                        : null,
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 8,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                  ),
-                  onChanged: (_) => setState(() {}),
+                    }
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(flex: 5, child: etFilterWidget),
+                        const SizedBox(width: 8),
+                        Expanded(flex: 6, child: searchBox),
+                      ],
+                    );
+                  },
                 ),
                 const SizedBox(height: 8),
                 FormField<int>(
@@ -8227,12 +8198,12 @@ class _JobWorkAddDialogState extends State<JobWorkAddDialog> {
                                   onTap: () => _toggleEmployee(emp, !isSelected),
                                   child: ConstrainedBox(
                                     constraints: const BoxConstraints(
-                                      minHeight: 42,
+                                      minHeight: 36,
                                     ),
                                     child: Padding(
                                       padding: const EdgeInsets.symmetric(
                                         horizontal: 10,
-                                        vertical: 6,
+                                        vertical: 4,
                                       ),
                                       child: Row(
                                         crossAxisAlignment:

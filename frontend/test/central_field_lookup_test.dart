@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:frontend/services/asset_config_service.dart';
 import 'package:frontend/screens/config/asset_configuration_screen.dart';
 import 'package:frontend/screens/config/asset_category_create_screen.dart';
+import 'package:frontend/widgets/app_standard_dropdown.dart';
 
 void main() {
   setUp(() {
@@ -173,7 +174,7 @@ void main() {
       expect(find.text('Asset Category Configuration'), findsOneWidget);
 
       // Verify central lookup catalog banner
-      expect(find.text('Central Field Lookup (Master Catalog)'), findsOneWidget);
+      expect(find.text('Field Lookup Catalog'), findsOneWidget);
 
       // Verify "Add Field" button
       expect(find.text('Add Field'), findsOneWidget);
@@ -209,9 +210,9 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
 
-      // Verify Step 2 Asset Fields section
-      expect(find.text('Asset Fields'), findsWidgets);
-      expect(find.textContaining('Available Asset Fields (Central Field Lookup)'), findsOneWidget);
+      // Verify Step 2 Asset Fields & Asset Picture section
+      expect(find.text('Asset Fields & Asset Picture'), findsWidgets);
+      expect(find.textContaining('2.1 Choose or Add Asset Fields'), findsOneWidget);
 
       // Verify Core fields from central lookup are present
       expect(find.textContaining('Asset Code / Registration No'), findsWidgets);
@@ -221,12 +222,13 @@ void main() {
       // Verify Unified Configured Asset Fields section
       expect(find.textContaining('2.2 Configured Asset Fields'), findsOneWidget);
 
-      // Verify unified field chips (Core badge)
-      expect(find.text('Core'), findsWidgets);
+      // Verify unified field chips (Standard badge)
+      expect(find.text('Standard'), findsWidgets);
 
       // Verify Custom field addition button and toggle
-      expect(find.text('Add Custom Field'), findsWidgets);
-      await tester.tap(find.text('Add Custom Field').first);
+      expect(find.text('Add Field'), findsWidgets);
+      await tester.ensureVisible(find.text('Add Field').first);
+      await tester.tap(find.text('Add Field').first);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
@@ -235,7 +237,7 @@ void main() {
     });
 
     testWidgets('AssetCategoryCreateScreen preserves selected fields when changing Industry Group', (WidgetTester tester) async {
-      tester.view.physicalSize = const Size(1280, 1024);
+      tester.view.physicalSize = const Size(1280, 2600);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() => tester.view.resetPhysicalSize());
 
@@ -247,12 +249,17 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
 
-      // Count initially selected core fields
-      final initialConfiguredCount = find.text('Core').evaluate().length;
+      // Count initially selected standard fields
+      await tester.scrollUntilVisible(
+        find.text('Standard').first,
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      final initialConfiguredCount = find.text('Standard').evaluate().length;
       expect(initialConfiguredCount, greaterThanOrEqualTo(2));
 
       // Change category group in Step 1 (e.g. from Machinery to Logistics & Transport Vehicles)
-      final categoryGroupDropdown = find.byType(DropdownButtonFormField<String>).first;
+      final categoryGroupDropdown = find.byType(AppStandardDropdown<String>).first;
       await tester.ensureVisible(categoryGroupDropdown);
       await tester.tap(categoryGroupDropdown);
       await tester.pump();
@@ -265,7 +272,7 @@ void main() {
       }
 
       // Verify that previously selected fields were NOT cleared or discarded
-      final postChangeConfiguredCount = find.text('Core').evaluate().length;
+      final postChangeConfiguredCount = find.text('Standard').evaluate().length;
       expect(postChangeConfiguredCount, equals(initialConfiguredCount));
     });
 

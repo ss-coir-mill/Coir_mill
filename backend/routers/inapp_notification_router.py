@@ -23,6 +23,8 @@ from rbac import RBACService
 from services.inapp_notification_service import (
     InAppNotificationService,
     ensure_inapp_notification_tables,
+    get_notification_action_configs,
+    save_notification_action_configs,
 )
 from tenant_db_manager import get_registry_db
 
@@ -31,6 +33,18 @@ router = APIRouter(prefix="/api/v1/inapp-notifications", tags=["In-App Notificat
 
 class ExpiryIntervalsUpdate(BaseModel):
     intervals: list[int]
+
+
+class NotificationActionToggleItem(BaseModel):
+    action_key: str
+    enabled: bool
+
+
+class NotificationActionConfigUpdate(BaseModel):
+    scope: str = "company"
+    organisation_id: Optional[int] = None
+    company_id: Optional[int] = None
+    items: list[NotificationActionToggleItem]
 
 
 def _resolve_user_scope_and_companies(
@@ -212,6 +226,7 @@ def _serialize_notification(
     n: models.InAppNotification,
     state: Optional[models.InAppNotificationUserState],
     watermark_ts: Optional[datetime.datetime],
+    actor_pic_override: Optional[str] = None,
 ) -> dict[str, Any]:
     if state is not None:
         is_read = bool(state.is_read)
@@ -238,6 +253,12 @@ def _serialize_notification(
         except Exception:
             pass
 
+    resolved_pic = (
+        actor_pic_override.strip()
+        if isinstance(actor_pic_override, str) and actor_pic_override.strip()
+        else (n.actor_profile_pic.strip() if isinstance(n.actor_profile_pic, str) and n.actor_profile_pic.strip() else None)
+    )
+
     return {
         "id": n.id,
         "event_key": n.event_key,
@@ -246,7 +267,7 @@ def _serialize_notification(
         "company_name": n.company_name,
         "actor_user_id": n.actor_user_id,
         "actor_name": n.actor_name or "System",
-        "actor_profile_pic": n.actor_profile_pic,
+        "actor_profile_pic": resolved_pic,
         "notification_type": n.notification_type,
         "module": n.module,
         "section": n.section,
@@ -329,7 +350,11 @@ def list_notifications(
     if module and module.strip() and module.strip().lower() != "all":
         q = q.filter(N.module == module.strip())
     if notification_type and notification_type.strip() and notification_type.strip().lower() != "all":
-        q = q.filter(N.notification_type == notification_type.strip())
+        nt_clean = notification_type.strip().lower()
+        if nt_clean in ("activity", "record_activity"):
+            q = q.filter(N.notification_type.in_(["activity", "record_activity"]))
+        else:
+            q = q.filter(N.notification_type == notification_type.strip())
     if actor_user_id is not None:
         q = q.filter(N.actor_user_id == actor_user_id)
     if from_date and from_date.strip():
@@ -393,21 +418,49 @@ def list_notifications(
         elif watermark_ts is None or (n.created_at and n.created_at > watermark_ts):
             unread_count += 1
 
-    # Collect filter metadata from authorized visible rows
-    modules_set = sorted({n.module for n, _ in rows if n.module})
+    # Collect filter metadata from authorized visible rows (exclude app_update from user filter options)
+    modules_set = sorted({n.module for n, _ in rows if n.module and n.notification_type != "app_update"})
     actors_map: dict[int, str] = {}
     for n, _ in rows:
-        if n.actor_user_id and n.actor_name:
+        if n.notification_type != "app_update" and n.actor_user_id and n.actor_name:
             actors_map[int(n.actor_user_id)] = n.actor_name
 
+    # Resolve latest profile_pic from registry Users for page actor IDs cleanly in one batch
+    actor_ids = {int(n.actor_user_id) for n, _ in page_rows if getattr(n, "actor_user_id", None)}
+    actor_pic_map: dict[int, Optional[str]] = {}
+    if actor_ids:
+        try:
+            user_rows = (
+                reg_db.query(models.User.id, models.User.profile_pic)
+                .filter(models.User.id.in_(actor_ids))
+                .all()
+            )
+            for uid, u_pic in user_rows:
+                actor_pic_map[int(uid)] = u_pic
+        except Exception:
+            pass
+
     return {
-        "items": [_serialize_notification(n, s, watermark_ts) for n, s in page_rows],
+        "items": [
+            _serialize_notification(
+                n,
+                s,
+                watermark_ts,
+                actor_pic_override=actor_pic_map.get(int(n.actor_user_id)) if n.actor_user_id else None,
+            )
+            for n, s in page_rows
+        ],
         "total": total,
         "page": page,
         "page_size": page_size,
         "has_more": end < total,
         "unread_count": unread_count,
         "available_modules": modules_set,
+        "available_types": [
+            {"value": "ALL", "label": "All Notifications"},
+            {"value": "activity", "label": "Record Activity"},
+            {"value": "asset_expiry", "label": "Asset Expiry"},
+        ],
         "available_actors": [
             {"id": aid, "name": aname}
             for aid, aname in sorted(actors_map.items(), key=lambda x: x[1].lower())
@@ -467,6 +520,14 @@ def get_unread_count(
     )
     unread_rows = _filter_by_rbac(reg_db, current_user, scope_info, unread_rows)
     latest = unread_rows[0] if unread_rows else None
+    latest_params: dict[str, Any] = {}
+    if latest and getattr(latest, "target_params_json", None):
+        try:
+            decoded_lp = json.loads(latest.target_params_json)
+            if isinstance(decoded_lp, dict):
+                latest_params = decoded_lp
+        except Exception:
+            pass
 
     return {
         "unread_count": len(unread_rows),
@@ -474,6 +535,13 @@ def get_unread_count(
         "latest_title": latest.title if latest else None,
         "latest_message": latest.message if latest else None,
         "latest_type": latest.notification_type if latest else None,
+        "latest_module": latest.module if latest else None,
+        "latest_target_route": latest.target_route if latest else None,
+        "latest_entity_id": latest.entity_id if latest else None,
+        "latest_entity_type": latest.entity_type if latest else None,
+        "latest_company_id": latest.company_id if latest else None,
+        "latest_required_permission": latest.required_permission if latest else None,
+        "latest_target_params": latest_params,
         "latest_created_at": latest.created_at.isoformat() if latest and latest.created_at else None,
     }
 
@@ -649,3 +717,139 @@ def update_expiry_reminder_intervals(
         raise HTTPException(status_code=403, detail="Permission denied to update expiry reminder intervals.")
     saved = InAppNotificationService.save_configured_expiry_intervals(db, company_id, payload.intervals)
     return {"status": "ok", "company_id": company_id, "intervals": saved}
+
+
+def _authorize_notification_config_scope(
+    reg_db: Session,
+    current_user: models.User,
+    *,
+    scope: str,
+    organisation_id: Optional[int],
+    company_id: Optional[int],
+    require_manage: bool = False,
+) -> tuple[str, Optional[int], Optional[int]]:
+    norm_scope = (scope or "company").strip().lower()
+    if norm_scope == "organization":
+        norm_scope = "organisation"
+    if norm_scope not in ("system", "organisation", "company"):
+        raise HTTPException(status_code=400, detail="scope must be system, organisation, or company")
+
+    scope_info = _resolve_user_scope_and_companies(reg_db, current_user)
+    is_super = scope_info["is_super"]
+    if norm_scope == "system":
+        if not is_super:
+            raise HTTPException(
+                status_code=403,
+                detail="Only System SuperAdmin can view or modify system-level Notification Configuration.",
+            )
+        return "system", None, None
+
+    if norm_scope == "organisation":
+        target_org = organisation_id or (next(iter(scope_info["org_ids"]), None))
+        if not target_org:
+            raise HTTPException(status_code=400, detail="organisation_id is required for organisation scope.")
+        if not is_super:
+            if not scope_info["is_org_level"] or target_org not in scope_info["org_ids"]:
+                raise HTTPException(status_code=403, detail="Access denied for organisation Notification Configuration.")
+            eff_cid = next(iter(scope_info["comp_ids"]), 0)
+            allowed = (
+                RBACService.has_permission(reg_db, current_user, eff_cid, "settings.notification_config", "manage")
+                or RBACService.has_permission(reg_db, current_user, eff_cid, "settings.preferences", "manage")
+                or (
+                    not require_manage
+                    and (
+                        RBACService.has_permission(reg_db, current_user, eff_cid, "settings.notification_config", "view")
+                        or RBACService.has_permission(reg_db, current_user, eff_cid, "settings.preferences", "view")
+                    )
+                )
+            )
+            if not allowed:
+                raise HTTPException(status_code=403, detail="Permission denied for Notification Configuration.")
+        return "organisation", target_org, None
+
+    # Company scope
+    target_comp = company_id or (next(iter(scope_info["comp_ids"]), None))
+    if not target_comp:
+        raise HTTPException(status_code=400, detail="company_id is required for company scope.")
+    comp = reg_db.query(models.Company).filter(models.Company.id == target_comp).first()
+    if not comp:
+        raise HTTPException(status_code=404, detail="Company not found.")
+    comp_org = getattr(comp, "organisation_id", None) or getattr(comp, "organization_id", None)
+    if not is_super:
+        if target_comp not in scope_info["comp_ids"]:
+            raise HTTPException(status_code=403, detail="Access denied for company Notification Configuration.")
+        eff = RBACService.get_user_effective_permissions(reg_db, current_user.id, target_comp)
+        has_explicit_cfg = any(p.startswith("settings.notification_config") for p in eff)
+        if has_explicit_cfg:
+            allowed = RBACService.has_permission(reg_db, current_user, target_comp, "settings.notification_config", "manage") or (
+                not require_manage
+                and RBACService.has_permission(reg_db, current_user, target_comp, "settings.notification_config", "view")
+            )
+        else:
+            allowed = (
+                RBACService.has_permission(reg_db, current_user, target_comp, "settings.preferences", "manage")
+                or RBACService.has_permission(reg_db, current_user, target_comp, "settings", "manage")
+                or (
+                    not require_manage
+                    and (
+                        RBACService.has_permission(reg_db, current_user, target_comp, "settings.preferences", "view")
+                        or RBACService.has_permission(reg_db, current_user, target_comp, "settings", "view")
+                    )
+                )
+                or scope_info["is_org_level"]
+            )
+        if not allowed:
+            raise HTTPException(status_code=403, detail="Permission denied for Notification Configuration.")
+    return "company", comp_org, target_comp
+
+
+@router.get("/action-config")
+def api_get_notification_action_configs(
+    scope: str = Query("company"),
+    organisation_id: Optional[int] = Query(None),
+    company_id: Optional[int] = Query(None),
+    x_company_id: Optional[int] = Header(None),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+    reg_db: Session = Depends(get_registry_db),
+):
+    eff_scope, resolved_org, resolved_comp = _authorize_notification_config_scope(
+        reg_db,
+        current_user,
+        scope=scope,
+        organisation_id=organisation_id,
+        company_id=company_id or x_company_id,
+        require_manage=False,
+    )
+    return get_notification_action_configs(
+        db,
+        scope=eff_scope,
+        organisation_id=resolved_org,
+        company_id=resolved_comp,
+    )
+
+
+@router.put("/action-config")
+def api_save_notification_action_configs(
+    payload: NotificationActionConfigUpdate,
+    x_company_id: Optional[int] = Header(None),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+    reg_db: Session = Depends(get_registry_db),
+):
+    eff_scope, resolved_org, resolved_comp = _authorize_notification_config_scope(
+        reg_db,
+        current_user,
+        scope=payload.scope,
+        organisation_id=payload.organisation_id,
+        company_id=payload.company_id or x_company_id,
+        require_manage=True,
+    )
+    return save_notification_action_configs(
+        db,
+        scope=eff_scope,
+        organisation_id=resolved_org,
+        company_id=resolved_comp,
+        items=[it.model_dump() for it in payload.items],
+        actor_user_id=getattr(current_user, "id", None),
+    )

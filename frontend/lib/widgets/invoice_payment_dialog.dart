@@ -5,6 +5,7 @@ import '../services/api_service.dart';
 import '../services/calculation_service.dart';
 import '../services/format_service.dart';
 import '../services/transaction_service.dart';
+import 'app_standard_dropdown.dart';
 import 'contextual_lookup_dropdown.dart';
 import 'form_validation_helper.dart';
 import 'payment_splits_editor.dart';
@@ -1015,19 +1016,12 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                               )
                             else if (modeClass == 'upi') ...[
                               if (_savedUpis.isNotEmpty) ...[
-                                DropdownButtonFormField<int>(
-                                  isExpanded: true,
-                                  decoration: InputDecoration(
-                                    labelText: widget.isPurchase ? 'Select Vendor UPI ID' : 'Select Company UPI ID',
-                                    border: const OutlineInputBorder(),
-                                    isDense: true,
-                                  ),
-                                  items: _savedUpis.asMap().entries.map((e) {
-                                    return DropdownMenuItem<int>(
-                                      value: e.key,
-                                      child: Text('${e.value['label'] ?? 'UPI'} • ${e.value['upi_id']}', overflow: TextOverflow.ellipsis),
-                                    );
-                                  }).toList(),
+                                AppStandardDropdown<int>(
+                                  value: null,
+                                  items: List.generate(_savedUpis.length, (i) => i),
+                                  labelText: widget.isPurchase ? 'Select Vendor UPI ID' : 'Select Company UPI ID',
+                                  hintText: widget.isPurchase ? 'Choose Vendor UPI ID' : 'Choose Company UPI ID',
+                                  itemLabel: (idx) => '${_savedUpis[idx]['label'] ?? 'UPI'} • ${_savedUpis[idx]['upi_id']}',
                                   onChanged: (idx) {
                                     if (idx != null) setState(() => _upiIdCtrl.text = _savedUpis[idx]['upi_id'] ?? '');
                                   },
@@ -1063,22 +1057,17 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                               ),
                             ] else ...[
                               if (_savedBanks.isNotEmpty) ...[
-                                DropdownButtonFormField<int>(
-                                  isExpanded: true,
-                                  decoration: InputDecoration(
-                                    labelText: widget.isPurchase
-                                        ? 'Select Vendor Bank Account'
-                                        : 'Select Company / Seller Bank Account',
-                                    border: const OutlineInputBorder(),
-                                    isDense: true,
-                                  ),
-                                  items: _savedBanks.asMap().entries.map((e) {
-                                    final b = e.value;
-                                    return DropdownMenuItem<int>(
-                                      value: e.key,
-                                      child: Text('${b['bank_name'] ?? ''} • ${b['ac_no'] ?? ''}', overflow: TextOverflow.ellipsis),
-                                    );
-                                  }).toList(),
+                                AppStandardDropdown<int>(
+                                  value: null,
+                                  items: List.generate(_savedBanks.length, (i) => i),
+                                  labelText: widget.isPurchase
+                                      ? 'Select Vendor Bank Account'
+                                      : 'Select Company / Seller Bank Account',
+                                  hintText: 'Choose Bank Account',
+                                  itemLabel: (idx) {
+                                    final b = _savedBanks[idx];
+                                    return '${b['bank_name'] ?? ''} • ${b['ac_no'] ?? ''}';
+                                  },
                                   onChanged: (idx) {
                                     if (idx != null) {
                                       final b = _savedBanks[idx];

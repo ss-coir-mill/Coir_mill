@@ -11,6 +11,7 @@ import 'package:frontend/screens/admin/user_management_screen.dart';
 import 'package:frontend/screens/admin/audit_log_screen.dart';
 import 'package:frontend/screens/config_screen.dart';
 
+import 'package:frontend/widgets/app_standard_dropdown.dart';
 import 'package:frontend/screens/admin/role_permission_screen.dart';
 import 'package:frontend/screens/admin/permission_management_screen.dart';
 import 'package:frontend/screens/admin/user_role_assignment_screen.dart';
@@ -103,7 +104,7 @@ void main() {
       expect(find.text('Scope *'), findsOneWidget);
 
       // Verify Scope dropdown is rendered
-      expect(find.byType(DropdownButtonFormField<String>), findsWidgets);
+      expect(find.byType(AppStandardDropdown<String>), findsWidgets);
 
       // Verify there is NO separate 'Company *' dropdown selection field
       expect(find.text('Company *'), findsNothing);

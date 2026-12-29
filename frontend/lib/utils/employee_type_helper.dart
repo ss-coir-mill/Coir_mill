@@ -56,6 +56,45 @@ class EmployeeTypeHelper {
     consultant,
   ];
 
+  static final List<String> _configuredLookupOptions = <String>[];
+
+  static void syncOptionsFromLookupValues(List<dynamic> rawValues) {
+    final seen = <String>{};
+    final next = <String>[];
+    for (final item in rawValues) {
+      final rawName = item is Map ? (item['name'] ?? item['value'] ?? '') : item;
+      final normalized = normalize(rawName);
+      if (normalized.isNotEmpty && seen.add(normalized.toLowerCase())) {
+        next.add(normalized);
+      }
+    }
+    _configuredLookupOptions
+      ..clear()
+      ..addAll(next);
+  }
+
+  static List<String> allOptions({Iterable<dynamic> extra = const []}) {
+    final seen = <String>{};
+    final result = <String>[];
+    void addOpt(dynamic raw) {
+      final t = normalize(raw);
+      if (t.isNotEmpty && seen.add(t.toLowerCase())) {
+        result.add(t);
+      }
+    }
+    for (final o in options) {
+      addOpt(o);
+    }
+    for (final o in _configuredLookupOptions) {
+      addOpt(o);
+    }
+    for (final o in extra) {
+      final rawStr = (o ?? '').toString().trim();
+      if (rawStr.isNotEmpty) addOpt(rawStr);
+    }
+    return result;
+  }
+
   static const List<String> defaultCategories = <String>[
     'Monthly',
     'Weekly',

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../services/format_service.dart';
+import 'app_standard_dropdown.dart';
 import 'contextual_lookup_dropdown.dart';
 import 'form_validation_helper.dart';
 
@@ -275,30 +276,28 @@ class _FactoryAssetMaintenanceDialogState
                       Row(
                         children: [
                           Expanded(
-                            child: DropdownButtonFormField<int>(
-                              isExpanded: true,
-                              decoration: appInputDecoration(
-                                label: 'Factory Asset',
-                                required: true,
-                                hintText: 'Select factory asset',
-                              ),
-                              value: _factoryAssetId,
-                              items: _assets
-                                  .map(
-                                    (m) => DropdownMenuItem<int>(
-                                      value: m['id'],
-                                      child: Text(
-                                        '${m['factory_asset_name']} - ${m['particulars'] ?? 'No Particular'}',
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                  )
-                                  .toList(),
+                            child: AppStandardDropdown<int>(
+                              value: _assets.any((m) => m['id'] == _factoryAssetId)
+                                  ? _factoryAssetId
+                                  : null,
+                              items: _assets.map((m) => m['id'] as int).toList(),
+                              labelText: 'Factory Asset',
+                              hintText: 'Select Factory Asset',
+                              isRequired: true,
+                              enabled: widget.initialData == null,
+                              itemLabel: (id) {
+                                final m = _assets.firstWhere(
+                                  (a) => a['id'] == id,
+                                  orElse: () => <String, dynamic>{},
+                                );
+                                return '${m['factory_asset_name'] ?? 'Asset'} - ${m['particulars'] ?? 'No Particular'}';
+                              },
                               onChanged: widget.initialData != null
                                   ? null
                                   : (val) {
-                                      if (val != null)
+                                      if (val != null) {
                                         setState(() => _factoryAssetId = val);
+                                      }
                                     },
                               validator: (val) => AppValidators.requiredDropdown(val, 'Factory Asset'),
                             ),

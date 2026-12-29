@@ -27,7 +27,7 @@ class _AuditFakeApiService extends ApiService {
   bool adjustStockCalled = false;
 
   @override
-  Future<String?> login(String username, String password) async {
+  Future<String?> login(String username, String password, {bool rememberMe = true}) async {
     loginCalled = true;
     return null;
   }
@@ -429,7 +429,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Indicates required field'), findsOneWidget);
-      await tester.tap(find.widgetWithText(ElevatedButton, 'Login'));
+      await tester.tap(find.byKey(const Key('login_submit_btn')));
       await tester.pumpAndSettle();
 
       expect(api.loginCalled, isFalse);

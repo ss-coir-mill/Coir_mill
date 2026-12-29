@@ -10,6 +10,7 @@ import '../services/format_service.dart';
 import '../services/pdf_invoice_service.dart';
 import '../services/purchase_invoice_service.dart';
 import '../services/transaction_service.dart';
+import '../widgets/app_standard_dropdown.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
 import '../widgets/form_validation_helper.dart';
 import '../widgets/invoice_payment_dialog.dart';
@@ -2009,27 +2010,25 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                   Row(
                     children: [
                       Expanded(
-                        child: DropdownButtonFormField<int?>(
+                        child: AppStandardDropdown<int?>(
                           key: const Key('pinv_vendor_dropdown'),
                           value: _vendorsList.any((v) => _toInt(v['id']) == _selectedVendorId)
                               ? _selectedVendorId
                               : null,
-                          isExpanded: true,
-                          decoration: InputDecoration(
-                            labelText: _isPurchaseLinked ? 'Linked Vendor (Read-Only)' : 'Select Vendor *',
-                            border: const OutlineInputBorder(),
-                            isDense: true,
-                            filled: _isPurchaseLinked,
-                            fillColor: _isPurchaseLinked ? Colors.grey.shade100 : null,
-                          ),
                           items: _vendorsList
-                              .map(
-                                (v) => DropdownMenuItem<int?>(
-                                  value: _toInt(v['id']),
-                                  child: Text(v['name']?.toString() ?? 'Vendor #${v['id']}'),
-                                ),
-                              )
+                              .map((v) => _toInt(v['id']))
                               .toList(),
+                          labelText: _isPurchaseLinked ? 'Linked Vendor (Read-Only)' : 'Select Vendor',
+                          hintText: 'Select Vendor',
+                          isRequired: !_isPurchaseLinked,
+                          enabled: !_isPurchaseLinked,
+                          itemLabel: (id) {
+                            final v = _vendorsList.firstWhere(
+                              (e) => _toInt(e['id']) == id,
+                              orElse: () => <String, dynamic>{},
+                            );
+                            return v['name']?.toString() ?? 'Vendor #$id';
+                          },
                           onChanged: _isPurchaseLinked
                               ? null
                               : (val) => setState(() => _applyVendor(val)),
@@ -2259,16 +2258,24 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                               children: [
                                 Expanded(
                                   flex: 3,
-                                  child: DropdownButtonFormField<int?>(
+                                  child: AppStandardDropdown<int?>(
                                     key: Key('pinv_item_${i}_product'),
                                     value: productItems.any((d) => d.value == it.productId) ? it.productId : null,
-                                    isExpanded: true,
-                                    decoration: const InputDecoration(
-                                      labelText: 'Material / Product',
-                                      border: OutlineInputBorder(),
-                                      isDense: true,
-                                    ),
-                                    items: productItems,
+                                    items: productItems.map((d) => d.value).toList(),
+                                    labelText: 'Material / Product',
+                                    hintText: 'Select Material / Product',
+                                    itemLabel: (pid) {
+                                      final p = _findProduct(pid);
+                                      if (p != null) {
+                                        return CalculationService.formatProductDisplayName(
+                                          p['name'] ?? '',
+                                          product: p,
+                                        );
+                                      }
+                                      return it.descCtrl.text.isNotEmpty
+                                          ? it.descCtrl.text
+                                          : 'Material #$pid';
+                                    },
                                     onChanged: (pid) {
                                       final p = _findProduct(pid);
                                       setState(() {
@@ -2327,22 +2334,23 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                 final validSub = subs.any((s) => _toInt(s['id']) == it.subTypeId) ? it.subTypeId : null;
                                 return Padding(
                                   padding: const EdgeInsets.only(top: 8),
-                                  child: DropdownButtonFormField<int?>(
+                                  child: AppStandardDropdown<int?>(
                                     key: Key('pinv_item_${i}_subtype'),
-                                    initialValue: validSub,
-                                    isExpanded: true,
-                                    decoration: const InputDecoration(
-                                      labelText: 'Sub-Type',
-                                      border: OutlineInputBorder(),
-                                      isDense: true,
-                                    ),
-                                    items: [
-                                      const DropdownMenuItem<int?>(value: null, child: Text('None')),
-                                      ...subs.map((st) => DropdownMenuItem<int?>(
-                                            value: _toInt(st['id']),
-                                            child: Text((st['name'] ?? '').toString()),
-                                          )),
+                                    value: validSub,
+                                    items: <int?>[
+                                      null,
+                                      ...subs.map((st) => _toInt(st['id'])).whereType<int>(),
                                     ],
+                                    labelText: 'Sub-Type',
+                                    hintText: 'None',
+                                    itemLabel: (val) {
+                                      if (val == null) return 'None';
+                                      final m = subs.firstWhere(
+                                        (s) => _toInt(s['id']) == val,
+                                        orElse: () => <String, dynamic>{},
+                                      );
+                                      return (m['name'] ?? '').toString();
+                                    },
                                     onChanged: (val) => setState(() {
                                       it.subTypeId = val;
                                       final m = subs.firstWhere(
@@ -3181,17 +3189,16 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             if (_vendorSavedUpis.isNotEmpty) ...[
-                              DropdownButtonFormField<int>(
+                              AppStandardDropdown<int>(
                                 key: const Key('pinv_vendor_upi_select'),
-                                isExpanded: true,
-                                decoration: const InputDecoration(labelText: 'Select Vendor UPI ID', border: OutlineInputBorder(), isDense: true),
-                                items: _vendorSavedUpis.asMap().entries.map((e) {
-                                  final u = e.value;
-                                  return DropdownMenuItem<int>(
-                                    value: e.key,
-                                    child: Text('${u['label'] ?? 'UPI'} • ${u['upi_id'] ?? ''}', overflow: TextOverflow.ellipsis),
-                                  );
-                                }).toList(),
+                                value: null,
+                                items: List.generate(_vendorSavedUpis.length, (idx) => idx),
+                                labelText: 'Select Vendor UPI ID',
+                                hintText: 'Choose Vendor UPI ID',
+                                itemLabel: (idx) {
+                                  final u = _vendorSavedUpis[idx];
+                                  return '${u['label'] ?? 'UPI'} • ${u['upi_id'] ?? ''}';
+                                },
                                 onChanged: (idx) {
                                   if (idx != null) setState(() => _upiIdCtrl.text = _vendorSavedUpis[idx]['upi_id'] ?? '');
                                 },
@@ -3224,16 +3231,15 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           if (_vendorSavedBanks.isNotEmpty) ...[
-                            DropdownButtonFormField<int>(
-                              isExpanded: true,
-                              decoration: const InputDecoration(labelText: 'Select Vendor Bank Account', border: OutlineInputBorder(), isDense: true),
-                              items: _vendorSavedBanks.asMap().entries.map((e) {
-                                final b = e.value;
-                                return DropdownMenuItem<int>(
-                                  value: e.key,
-                                  child: Text('${b['bank_name'] ?? ''} • ${b['ac_no'] ?? ''}', overflow: TextOverflow.ellipsis),
-                                );
-                              }).toList(),
+                            AppStandardDropdown<int>(
+                              value: null,
+                              items: List.generate(_vendorSavedBanks.length, (idx) => idx),
+                              labelText: 'Select Vendor Bank Account',
+                              hintText: 'Choose Vendor Bank Account',
+                              itemLabel: (idx) {
+                                final b = _vendorSavedBanks[idx];
+                                return '${b['bank_name'] ?? ''} • ${b['ac_no'] ?? ''}';
+                              },
                               onChanged: (idx) {
                                 if (idx != null) setState(() => _applyBankEntry(_vendorSavedBanks[idx]));
                               },
@@ -3271,14 +3277,12 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                               ),
                               const SizedBox(width: 8),
                               Expanded(
-                                child: DropdownButtonFormField<String>(
-                                  value: _bankAcType,
-                                  isExpanded: true,
-                                  decoration: const InputDecoration(labelText: 'Account Type', border: OutlineInputBorder(), isDense: true),
-                                  items: const [
-                                    DropdownMenuItem(value: 'Savings', child: Text('Savings', overflow: TextOverflow.ellipsis)),
-                                    DropdownMenuItem(value: 'Current', child: Text('Current', overflow: TextOverflow.ellipsis)),
-                                  ],
+                                child: AppStandardDropdown<String>(
+                                  value: ['Savings', 'Current'].contains(_bankAcType) ? _bankAcType : 'Savings',
+                                  items: const ['Savings', 'Current'],
+                                  labelText: 'Account Type',
+                                  hintText: 'Select Account Type',
+                                  enableSearch: false,
                                   onChanged: (v) => setState(() => _bankAcType = v ?? 'Savings'),
                                 ),
                               ),

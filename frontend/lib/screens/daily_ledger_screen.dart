@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
 import '../services/transaction_service.dart';
@@ -12,10 +13,13 @@ import '../services/format_service.dart';
 import '../services/pdf_invoice_service.dart';
 import '../providers/company_provider.dart';
 import 'access_denied_screen.dart';
+import 'general_transaction_screen.dart';
 import 'transaction_module_selection_screen.dart';
 import '../services/transaction_source_registry.dart';
+import '../widgets/document_capture_helper.dart';
 import '../widgets/governance_badge.dart';
 import '../services/governance_service.dart';
+import '../widgets/app_standard_dropdown.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
 import '../widgets/payment_splits_editor.dart';
 import '../widgets/request_edit_delete_dialog.dart';
@@ -1355,40 +1359,123 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
   }) {
     final bool showOpening = openingBalance.abs() > 0.001 || (periodLabel != null && periodLabel.isNotEmpty);
     final double closingBalance = openingBalance + balance;
-    return Container(
-      margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-      decoration: BoxDecoration(
-        color: Colors.grey.shade50,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: Colors.grey.shade300),
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final tiles = <Widget>[
+      if (showOpening)
+        _buildMetricCardTile(
+          label: periodLabel != null ? 'Opening ($periodLabel)' : 'Opening Balance',
+          value: FormatService.formatCurrency(openingBalance),
+          color: isDark ? Colors.indigo.shade200 : Colors.indigo.shade800,
+          bgColor: isDark ? Colors.indigo.shade900.withValues(alpha: 0.25) : Colors.indigo.shade50,
+          borderColor: isDark ? Colors.indigo.shade700 : Colors.indigo.shade200,
+          icon: Icons.account_balance_outlined,
+        ),
+      _buildMetricCardTile(
+        label: 'Total Income (Credit)',
+        value: FormatService.formatCurrency(totalCredit),
+        color: isDark ? Colors.green.shade300 : Colors.green.shade800,
+        bgColor: isDark ? Colors.green.shade900.withValues(alpha: 0.22) : Colors.green.shade50,
+        borderColor: isDark ? Colors.green.shade700 : Colors.green.shade200,
+        icon: Icons.arrow_downward,
       ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceAround,
+      _buildMetricCardTile(
+        label: 'Total Expense (Debit)',
+        value: FormatService.formatCurrency(totalDebit),
+        color: isDark ? Colors.red.shade300 : Colors.red.shade800,
+        bgColor: isDark ? Colors.red.shade900.withValues(alpha: 0.22) : Colors.red.shade50,
+        borderColor: isDark ? Colors.red.shade700 : Colors.red.shade200,
+        icon: Icons.arrow_outward,
+      ),
+      _buildMetricCardTile(
+        label: showOpening ? 'Closing Balance' : 'Net Balance',
+        value: showOpening
+            ? FormatService.formatCurrency(closingBalance)
+            : '${balance >= 0 ? "+" : ""}${FormatService.formatCurrency(balance)}',
+        color: (showOpening ? closingBalance : balance) >= 0
+            ? (isDark ? Colors.teal.shade200 : Colors.teal.shade900)
+            : (isDark ? Colors.deepOrange.shade200 : Colors.deepOrange.shade900),
+        bgColor: (showOpening ? closingBalance : balance) >= 0
+            ? (isDark ? Colors.teal.shade900.withValues(alpha: 0.25) : Colors.teal.shade50)
+            : (isDark ? Colors.deepOrange.shade900.withValues(alpha: 0.25) : Colors.deepOrange.shade50),
+        borderColor: (showOpening ? closingBalance : balance) >= 0
+            ? (isDark ? Colors.teal.shade700 : Colors.teal.shade200)
+            : (isDark ? Colors.deepOrange.shade700 : Colors.deepOrange.shade200),
+        icon: showOpening ? Icons.account_balance_wallet_outlined : Icons.swap_vert,
+      ),
+    ];
+
+    return Padding(
+      key: const Key('daily_ledger_overview_banner'),
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isWide = constraints.maxWidth >= 700;
+          if (isWide) {
+            return Row(
+              children: [
+                for (int i = 0; i < tiles.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 8),
+                  Expanded(child: tiles[i]),
+                ],
+              ],
+            );
+          }
+          final halfWidth = ((constraints.maxWidth - 8) / 2).clamp(130.0, 420.0);
+          return Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: tiles.map((t) => SizedBox(width: halfWidth, child: t)).toList(),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildMetricCardTile({
+    required String label,
+    required String value,
+    required Color color,
+    required Color bgColor,
+    required Color borderColor,
+    required IconData icon,
+  }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: borderColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          if (showOpening) ...[
-            Expanded(
-              child: _buildMetricItem(
-                periodLabel != null ? 'Opening ($periodLabel)' : 'Opening Balance',
-                '${FormatService.currencySymbol}${openingBalance.toStringAsFixed(2)}',
-                Colors.indigo.shade700,
-                Icons.account_balance_outlined,
+          Row(
+            children: [
+              Icon(icon, size: 15, color: color),
+              const SizedBox(width: 5),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: isDark ? Colors.grey.shade200 : Colors.grey.shade800,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
               ),
-            ),
-            _buildMetricDivider(),
-          ],
-          Expanded(child: _buildMetricItem('Total Income (Credits)', '${FormatService.currencySymbol}${totalCredit.toStringAsFixed(2)}', Colors.green.shade700, Icons.arrow_downward)),
-          _buildMetricDivider(),
-          Expanded(child: _buildMetricItem('Total Expense (Debits)', '${FormatService.currencySymbol}${totalDebit.toStringAsFixed(2)}', Colors.red.shade700, Icons.arrow_outward)),
-          _buildMetricDivider(),
-          Expanded(
-            child: _buildMetricItem(
-              showOpening ? 'Closing Balance' : 'Net Movement',
-              showOpening
-                  ? '${FormatService.currencySymbol}${closingBalance.toStringAsFixed(2)}'
-                  : '${balance >= 0 ? "+" : ""}${FormatService.currencySymbol}${balance.toStringAsFixed(2)}',
-              (showOpening ? closingBalance : balance) >= 0 ? Colors.teal.shade800 : Colors.deepOrange.shade800,
-              showOpening ? Icons.account_balance_wallet_outlined : Icons.swap_vert,
+            ],
+          ),
+          const SizedBox(height: 5),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.bold, color: color),
             ),
           ),
         ],
@@ -1733,20 +1820,13 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                           children: [
                             Expanded(
                               flex: 3,
-                              child: DropdownButtonFormField<int>(
-                                initialValue: selectedMonth,
-                                isExpanded: true,
-                                decoration: const InputDecoration(
-                                  labelText: 'Month',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                                items: List.generate(12, (i) {
-                                  return DropdownMenuItem<int>(
-                                    value: i + 1,
-                                    child: Text(DailyLedgerExportService.monthNames[i]),
-                                  );
-                                }),
+                              child: AppStandardDropdown<int>(
+                                value: selectedMonth,
+                                items: List.generate(12, (i) => i + 1),
+                                labelText: 'Month',
+                                hintText: 'Select Month',
+                                enabled: !isExporting,
+                                itemLabel: (m) => DailyLedgerExportService.monthNames[m - 1],
                                 onChanged: isExporting
                                     ? null
                                     : (v) {
@@ -1757,17 +1837,14 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                             const SizedBox(width: 10),
                             Expanded(
                               flex: 2,
-                              child: DropdownButtonFormField<int>(
-                                initialValue: selectedYear,
-                                isExpanded: true,
-                                decoration: const InputDecoration(
-                                  labelText: 'Year',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                                items: years.map((y) {
-                                  return DropdownMenuItem<int>(value: y, child: Text('$y'));
-                                }).toList(),
+                              child: AppStandardDropdown<int>(
+                                value: selectedYear,
+                                items: years,
+                                labelText: 'Year',
+                                hintText: 'Select Year',
+                                enabled: !isExporting,
+                                enableSearch: false,
+                                itemLabel: (y) => '$y',
                                 onChanged: isExporting
                                     ? null
                                     : (v) {
@@ -1782,20 +1859,14 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                           children: [
                             Expanded(
                               flex: 3,
-                              child: DropdownButtonFormField<int>(
-                                initialValue: selectedQuarter,
-                                isExpanded: true,
-                                decoration: const InputDecoration(
-                                  labelText: 'Quarter',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                                items: List.generate(4, (i) {
-                                  return DropdownMenuItem<int>(
-                                    value: i + 1,
-                                    child: Text(DailyLedgerExportService.quarterLabels[i]),
-                                  );
-                                }),
+                              child: AppStandardDropdown<int>(
+                                value: selectedQuarter,
+                                items: List.generate(4, (i) => i + 1),
+                                labelText: 'Quarter',
+                                hintText: 'Select Quarter',
+                                enabled: !isExporting,
+                                enableSearch: false,
+                                itemLabel: (q) => DailyLedgerExportService.quarterLabels[q - 1],
                                 onChanged: isExporting
                                     ? null
                                     : (v) {
@@ -1806,17 +1877,14 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                             const SizedBox(width: 10),
                             Expanded(
                               flex: 2,
-                              child: DropdownButtonFormField<int>(
-                                initialValue: selectedYear,
-                                isExpanded: true,
-                                decoration: const InputDecoration(
-                                  labelText: 'Year',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                                items: years.map((y) {
-                                  return DropdownMenuItem<int>(value: y, child: Text('$y'));
-                                }).toList(),
+                              child: AppStandardDropdown<int>(
+                                value: selectedYear,
+                                items: years,
+                                labelText: 'Year',
+                                hintText: 'Select Year',
+                                enabled: !isExporting,
+                                enableSearch: false,
+                                itemLabel: (y) => '$y',
                                 onChanged: isExporting
                                     ? null
                                     : (v) {
@@ -1827,17 +1895,14 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                           ],
                         ),
                       ] else if (selectedPeriod == LedgerExportPeriod.yearly) ...[
-                        DropdownButtonFormField<int>(
-                          initialValue: selectedYear,
-                          isExpanded: true,
-                          decoration: const InputDecoration(
-                            labelText: 'Year',
-                            border: OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                          items: years.map((y) {
-                            return DropdownMenuItem<int>(value: y, child: Text('$y'));
-                          }).toList(),
+                        AppStandardDropdown<int>(
+                          value: selectedYear,
+                          items: years,
+                          labelText: 'Year',
+                          hintText: 'Select Year',
+                          enabled: !isExporting,
+                          enableSearch: false,
+                          itemLabel: (y) => '$y',
                           onChanged: isExporting
                               ? null
                               : (v) {
@@ -2213,6 +2278,14 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                           color: isDebit ? Colors.red : Colors.green,
                         ),
                       ),
+                      if ((txn['attachment_path'] ?? '').toString().trim().isNotEmpty)
+                        IconButton(
+                          icon: Icon(Icons.attach_file, size: 17, color: Colors.teal.shade700),
+                          tooltip: 'Supporting Document Attached',
+                          padding: const EdgeInsets.only(left: 4),
+                          constraints: const BoxConstraints(),
+                          onPressed: () => _showTransactionDetailsModal(txn),
+                        ),
                       // Open Source Icon Button
                       IconButton(
                         icon: Icon(Icons.open_in_new, size: 18, color: sourceDef.color.shade700),
@@ -2923,9 +2996,117 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
 
                   const SizedBox(height: 16),
 
+                  if ((txn['attachment_path'] ?? '').toString().trim().isNotEmpty) ...[
+                    Builder(
+                      builder: (attCtx) {
+                        final rawAttPath = txn['attachment_path'].toString().trim();
+                        final attName = p.basename(rawAttPath.split('?').first);
+                        final isImg = DocumentCaptureHelper.isImageFile(attName);
+                        return Container(
+                          key: const Key('ledger_detail_attachment_box'),
+                          margin: const EdgeInsets.only(bottom: 14),
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: Colors.teal.withValues(alpha: 0.06),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: Colors.teal.shade200),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(
+                                    isImg ? Icons.image_outlined : Icons.picture_as_pdf,
+                                    size: 20,
+                                    color: Colors.teal.shade700,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        const Text(
+                                          'Supporting Document',
+                                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                                        ),
+                                        Text(
+                                          attName,
+                                          style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700),
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  OutlinedButton.icon(
+                                    key: const Key('ledger_detail_view_attachment_btn'),
+                                    icon: const Icon(Icons.visibility_outlined, size: 16),
+                                    label: const Text('View Document'),
+                                    onPressed: () async {
+                                      try {
+                                        final bytes = await ApiService().downloadMediaBytes(rawAttPath);
+                                        if (attCtx.mounted) {
+                                          await DocumentCaptureHelper.viewDocumentBytes(
+                                            attCtx,
+                                            bytes: bytes,
+                                            fileName: attName,
+                                            mimeType: DocumentCaptureHelper.inferMimeType(attName),
+                                          );
+                                        }
+                                      } catch (e) {
+                                        if (attCtx.mounted) {
+                                          ScaffoldMessenger.of(attCtx).showSnackBar(
+                                            SnackBar(content: Text('Unable to view document: $e'), backgroundColor: Colors.red),
+                                          );
+                                        }
+                                      }
+                                    },
+                                  ),
+                                  FilledButton.tonalIcon(
+                                    key: const Key('ledger_detail_download_attachment_btn'),
+                                    icon: const Icon(Icons.download_outlined, size: 16),
+                                    label: const Text('Download'),
+                                    onPressed: () async {
+                                      try {
+                                        final bytes = await ApiService().downloadMediaBytes(rawAttPath);
+                                        if (attCtx.mounted) {
+                                          await DocumentCaptureHelper.saveDocumentBytes(
+                                            attCtx,
+                                            bytes: bytes,
+                                            fileName: attName,
+                                            mimeType: DocumentCaptureHelper.inferMimeType(attName),
+                                          );
+                                        }
+                                      } catch (e) {
+                                        if (attCtx.mounted) {
+                                          ScaffoldMessenger.of(attCtx).showSnackBar(
+                                            SnackBar(content: Text('Unable to download document: $e'), backgroundColor: Colors.red),
+                                          );
+                                        }
+                                      }
+                                    },
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+
                   // Bidirectional Accounts & Reversal Actions Row
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    spacing: 8,
+                    runSpacing: 8,
                     children: [
                       // Direction D: Daily Ledger -> Accounts
                       OutlinedButton.icon(
@@ -2940,6 +3121,31 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                           _loadData();
                         },
                       ),
+                      if (sourceDef.moduleKey == 'GENERAL' &&
+                          !isReversed &&
+                          !_isTrue(txn['is_verified']) &&
+                          !_isTrue(txn['is_locked']) &&
+                          (companyProvider.isSuperAdmin ||
+                              companyProvider.hasPermission('ledger.vouchers', 'edit') ||
+                              companyProvider.hasPermission('ledger.daily_ledger', 'edit') ||
+                              companyProvider.hasPermission('ledger', 'edit') ||
+                              companyProvider.hasPermission('ledger', 'update') ||
+                              companyProvider.hasPermission('ledger', 'manage')))
+                        OutlinedButton.icon(
+                          key: const Key('ledger_detail_edit_general_btn'),
+                          icon: const Icon(Icons.edit_outlined, size: 16),
+                          label: const Text('Edit Entry & Document'),
+                          onPressed: () async {
+                            Navigator.pop(ctx);
+                            final changed = await Navigator.push<bool>(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => GeneralTransactionScreen(initialTransaction: txn),
+                              ),
+                            );
+                            if (changed == true) _loadData();
+                          },
+                        ),
                       // Reversal workflow for ledger administrators
                       if (!isReversed &&
                           (companyProvider.hasPermission('ledger', 'manage') ||
@@ -3016,29 +3222,12 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
 
   Widget _buildDropdown(String label, String? value, List<String> items, Function(String?) onChanged) {
     final validValue = (value != null && items.contains(value)) ? value : null;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-      decoration: BoxDecoration(
-        border: Border.all(color: Colors.grey.shade300),
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: DropdownButtonHideUnderline(
-        child: DropdownButton<String>(
-          isExpanded: true,
-          hint: Text(label, overflow: TextOverflow.ellipsis),
-          value: validValue,
-          items: items
-              .map(
-                (e) => DropdownMenuItem(
-                  value: e,
-                  child: Text(e, overflow: TextOverflow.ellipsis),
-                ),
-              )
-              .toList(),
-          onChanged: onChanged,
-        ),
-      ),
+    return AppStandardDropdown<String>(
+      value: validValue,
+      items: items,
+      labelText: label,
+      hintText: 'Select $label',
+      onChanged: (v) => onChanged(v),
     );
   }
 
@@ -4110,19 +4299,21 @@ class _TransactionDialogState extends State<TransactionDialog> {
                 },
               ),
               const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
+              AppStandardDropdown<String>(
                 value: _type,
-                decoration: appInputDecoration(
-                  label: 'Transaction Type',
-                  required: true,
-                ),
+                items: const ['Debit', 'Credit'],
+                labelText: 'Transaction Type',
+                hintText: 'Select Transaction Type',
+                isRequired: true,
+                enableSearch: false,
+                enabled: !(widget.editTxn != null && _module != 'General'),
                 validator: (v) => AppValidators.requiredDropdown(v, 'Transaction Type'),
-                items: ['Debit', 'Credit'].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
                 onChanged: (widget.editTxn != null && _module != 'General')
                     ? null
                     : (v) {
+                        if (v == null) return;
                         setState(() {
-                          _type = v!;
+                          _type = v;
                           if (_module == 'General' && widget.editTxn == null) {
                             final nextList = _type == 'Credit'
                                 ? _generalIncomeCategories
@@ -4136,40 +4327,55 @@ class _TransactionDialogState extends State<TransactionDialog> {
                       },
               ),
               const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
+              AppStandardDropdown<String>(
                 value: _module,
-                decoration: const InputDecoration(labelText: 'Module', border: OutlineInputBorder()),
-                items: moduleKeys.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
-                onChanged: widget.editTxn != null ? null : (v) => setState(() {
-                  _module = v!;
-                  _category = _moduleCategories[_module]?.first;
-                }),
+                items: moduleKeys,
+                labelText: 'Module',
+                hintText: 'Select Module',
+                enabled: widget.editTxn == null,
+                onChanged: widget.editTxn != null
+                    ? null
+                    : (v) {
+                        if (v == null) return;
+                        setState(() {
+                          _module = v;
+                          _category = _moduleCategories[_module]?.first;
+                        });
+                      },
               ),
               const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
+              AppStandardDropdown<String>(
                 value: _category,
-                decoration: const InputDecoration(labelText: 'Category', border: OutlineInputBorder()),
-                items: categories.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+                items: categories,
+                labelText: 'Category',
+                hintText: 'Select Category',
+                enabled: widget.editTxn == null,
                 onChanged: widget.editTxn != null ? null : (v) => setState(() => _category = v),
               ),
               const SizedBox(height: 12),
               
               if (_module == 'General') ...[
-                DropdownButtonFormField<String>(
+                AppStandardDropdown<String>(
                   key: const Key('dl_gen_party_type_dropdown'),
                   value: _partyType,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Party Link (Optional)',
-                    border: OutlineInputBorder(),
-                  ),
-                  items: const [
-                    DropdownMenuItem(value: 'none', child: Text('None')),
-                    DropdownMenuItem(value: 'employee', child: Text('Employee')),
-                    DropdownMenuItem(value: 'vendor', child: Text('Purchases (Vendor)')),
-                    DropdownMenuItem(value: 'client', child: Text('Sales (Client)')),
-                    DropdownMenuItem(value: 'other_party', child: Text('Other Parties')),
-                  ],
+                  items: const ['none', 'employee', 'vendor', 'client', 'other_party'],
+                  labelText: 'Party Link (Optional)',
+                  hintText: 'Select Party Link',
+                  enableSearch: false,
+                  itemLabel: (v) {
+                    switch (v) {
+                      case 'employee':
+                        return 'Employee';
+                      case 'vendor':
+                        return 'Purchases (Vendor)';
+                      case 'client':
+                        return 'Sales (Client)';
+                      case 'other_party':
+                        return 'Other Parties';
+                      default:
+                        return 'None';
+                    }
+                  },
                   onChanged: (v) => setState(() {
                     _partyType = v ?? 'none';
                     _partyId = null;
@@ -4215,22 +4421,18 @@ class _TransactionDialogState extends State<TransactionDialog> {
                         : (_partyType == 'vendor'
                             ? 'Select Vendor'
                             : (_partyType == 'client' ? 'Select Client' : 'Select Other Party'));
-                    return DropdownButtonFormField<int?>(
+                    return AppStandardDropdown<int?>(
                       key: const Key('dl_gen_party_entity_dropdown'),
                       value: items.any((it) => it['id'] == _partyId) ? _partyId : null,
-                      isExpanded: true,
-                      decoration: appInputDecoration(
-                        label: partyLabel,
-                        required: true,
-                        hintText: 'Choose party',
-                      ),
+                      items: items.map((it) => it['id'] as int?).toList(),
+                      labelText: partyLabel,
+                      hintText: 'Choose party',
+                      isRequired: true,
                       validator: (v) => AppValidators.requiredDropdown(v, partyLabel),
-                      items: items
-                          .map((it) => DropdownMenuItem<int?>(
-                                value: it['id'] as int?,
-                                child: Text(it['label'].toString(), overflow: TextOverflow.ellipsis),
-                              ))
-                          .toList(),
+                      itemLabel: (id) {
+                        final hit = items.firstWhere((it) => it['id'] == id, orElse: () => <String, dynamic>{});
+                        return (hit['label'] ?? '').toString();
+                      },
                       onChanged: (val) {
                         final hit = items.firstWhere((it) => it['id'] == val, orElse: () => <String, dynamic>{});
                         setState(() {
@@ -4244,42 +4446,48 @@ class _TransactionDialogState extends State<TransactionDialog> {
                 const SizedBox(height: 12),
               ],
               if (widget.editTxn == null && _module == 'HR & Payroll')
-                DropdownButtonFormField<int>(
+                AppStandardDropdown<int>(
                   value: _selectedEmployeeId,
-                  decoration: appInputDecoration(
-                    label: 'Employee',
-                    required: true,
-                    hintText: 'Select employee',
-                  ),
+                  items: _employees.map((e) => e['id'] as int).toList(),
+                  labelText: 'Employee',
+                  hintText: 'Select employee',
+                  isRequired: true,
                   validator: (v) => AppValidators.requiredDropdown(v, 'Employee'),
-                  items: _employees.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['name'].toString()))).toList(),
+                  itemLabel: (id) {
+                    final e = _employees.firstWhere((item) => item['id'] == id, orElse: () => null);
+                    return e != null ? e['name'].toString() : 'Employee #$id';
+                  },
                   onChanged: (v) => setState(() => _selectedEmployeeId = v),
                 ),
                 
               if (widget.editTxn == null && _module == 'Purchase')
                 Column(
                   children: [
-                    DropdownButtonFormField<int>(
+                    AppStandardDropdown<int>(
                       value: _selectedVendorId,
-                      decoration: appInputDecoration(
-                        label: 'Vendor',
-                        required: true,
-                        hintText: 'Select vendor',
-                      ),
+                      items: _vendors.map((e) => e['id'] as int).toList(),
+                      labelText: 'Vendor',
+                      hintText: 'Select vendor',
+                      isRequired: true,
                       validator: (v) => AppValidators.requiredDropdown(v, 'Vendor'),
-                      items: _vendors.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['name'].toString()))).toList(),
+                      itemLabel: (id) {
+                        final e = _vendors.firstWhere((item) => item['id'] == id, orElse: () => null);
+                        return e != null ? e['name'].toString() : 'Vendor #$id';
+                      },
                       onChanged: (v) => setState(() => _selectedVendorId = v),
                     ),
                     const SizedBox(height: 12),
-                    DropdownButtonFormField<int>(
+                    AppStandardDropdown<int>(
                       value: _selectedProductId,
-                      decoration: appInputDecoration(
-                        label: 'Product/Material',
-                        required: true,
-                        hintText: 'Select product',
-                      ),
+                      items: _products.map((e) => e['id'] as int).toList(),
+                      labelText: 'Product/Material',
+                      hintText: 'Select product',
+                      isRequired: true,
                       validator: (v) => AppValidators.requiredDropdown(v, 'Product/Material'),
-                      items: _products.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['name'].toString()))).toList(),
+                      itemLabel: (id) {
+                        final e = _products.firstWhere((item) => item['id'] == id, orElse: () => null);
+                        return e != null ? e['name'].toString() : 'Product #$id';
+                      },
                       onChanged: (v) => setState(() => _selectedProductId = v),
                     ),
                     const SizedBox(height: 12),
@@ -4299,27 +4507,31 @@ class _TransactionDialogState extends State<TransactionDialog> {
               if (widget.editTxn == null && _module == 'Sales')
                 Column(
                   children: [
-                    DropdownButtonFormField<int>(
+                    AppStandardDropdown<int>(
                       value: _selectedClientId,
-                      decoration: appInputDecoration(
-                        label: 'Client',
-                        required: true,
-                        hintText: 'Select client',
-                      ),
+                      items: _clients.map((e) => e['id'] as int).toList(),
+                      labelText: 'Client',
+                      hintText: 'Select client',
+                      isRequired: true,
                       validator: (v) => AppValidators.requiredDropdown(v, 'Client'),
-                      items: _clients.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['company_name']?.toString() ?? e['name']?.toString() ?? 'Unknown'))).toList(),
+                      itemLabel: (id) {
+                        final e = _clients.firstWhere((item) => item['id'] == id, orElse: () => null);
+                        return e != null ? (e['company_name']?.toString() ?? e['name']?.toString() ?? 'Unknown') : 'Client #$id';
+                      },
                       onChanged: (v) => setState(() => _selectedClientId = v),
                     ),
                     const SizedBox(height: 12),
-                    DropdownButtonFormField<int>(
+                    AppStandardDropdown<int>(
                       value: _selectedProductId,
-                      decoration: appInputDecoration(
-                        label: 'Product',
-                        required: true,
-                        hintText: 'Select product',
-                      ),
+                      items: _products.map((e) => e['id'] as int).toList(),
+                      labelText: 'Product',
+                      hintText: 'Select product',
+                      isRequired: true,
                       validator: (v) => AppValidators.requiredDropdown(v, 'Product'),
-                      items: _products.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['name'].toString()))).toList(),
+                      itemLabel: (id) {
+                        final e = _products.firstWhere((item) => item['id'] == id, orElse: () => null);
+                        return e != null ? e['name'].toString() : 'Product #$id';
+                      },
                       onChanged: (v) => setState(() => _selectedProductId = v),
                     ),
                     const SizedBox(height: 12),
@@ -4337,31 +4549,33 @@ class _TransactionDialogState extends State<TransactionDialog> {
                 ),
               
               if (widget.editTxn == null && _module == 'Vehicle')
-                DropdownButtonFormField<int>(
+                AppStandardDropdown<int>(
                   value: _selectedVehicleId,
-                  decoration: appInputDecoration(
-                    label: 'Vehicle',
-                    required: true,
-                    hintText: 'Select vehicle',
-                  ),
+                  items: _vehicles.map((e) => e['id'] as int).toList(),
+                  labelText: 'Vehicle',
+                  hintText: 'Select vehicle',
+                  isRequired: true,
                   validator: (v) => AppValidators.requiredDropdown(v, 'Vehicle'),
-                  items: _vehicles.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['name']?.toString() ?? e['reg_no']?.toString() ?? ''))).toList(),
+                  itemLabel: (id) {
+                    final e = _vehicles.firstWhere((item) => item['id'] == id, orElse: () => null);
+                    return e != null ? (e['name']?.toString() ?? e['reg_no']?.toString() ?? '') : 'Vehicle #$id';
+                  },
                   onChanged: (v) => setState(() => _selectedVehicleId = v),
                 ),
               
               if (widget.editTxn == null && (_module == 'Factory Machine' || _module == 'Asset'))
-                DropdownButtonFormField<int>(
+                AppStandardDropdown<int>(
                   value: _selectedAssetId,
-                  decoration: appInputDecoration(
-                    label: 'Factory Machine / Asset',
-                    required: true,
-                    hintText: 'Select asset',
-                  ),
+                  items: _assets.map((e) => e['id'] as int).toList(),
+                  labelText: 'Factory Machine / Asset',
+                  hintText: 'Select asset',
+                  isRequired: true,
                   validator: (v) => AppValidators.requiredDropdown(v, 'Factory Machine / Asset'),
-                  items: _assets.map((e) {
-                    final label = e['factory_asset_name']?.toString() ?? e['name']?.toString() ?? e['asset_name']?.toString() ?? 'Machine #${e['id']}';
-                    return DropdownMenuItem<int>(value: e['id'] as int, child: Text(label));
-                  }).toList(),
+                  itemLabel: (id) {
+                    final e = _assets.firstWhere((item) => item['id'] == id, orElse: () => null);
+                    if (e == null) return 'Machine #$id';
+                    return e['factory_asset_name']?.toString() ?? e['name']?.toString() ?? e['asset_name']?.toString() ?? 'Machine #$id';
+                  },
                   onChanged: (v) => setState(() => _selectedAssetId = v),
                 ),
 
@@ -4427,47 +4641,35 @@ class _TransactionDialogState extends State<TransactionDialog> {
                 )
               else ...[
               // Account Dropdown displaying Account Name, Type, and Available Balance
-              DropdownButtonFormField<int>(
+              AppStandardDropdown<int>(
                 value: _selectedAccountId,
-                decoration: appInputDecoration(
-                  label: 'Payment Account',
-                  required: true,
-                  hintText: 'Select payment account',
-                  prefixIcon: const Icon(Icons.account_balance_wallet_outlined),
-                ),
+                items: _accounts.map((acc) => acc['id'] as int).toList(),
+                labelText: 'Payment Account',
+                hintText: 'Select payment account',
+                isRequired: true,
+                prefixIcon: Icons.account_balance_wallet_outlined,
                 validator: (v) => (v == null && (_account == null || _account!.isEmpty))
                     ? 'Please select a Payment Account'
                     : null,
-                isExpanded: true,
-                items: _accounts.map((acc) {
-                  final accId = acc['id'] as int;
-                  final name = acc['name']?.toString() ?? 'Account #$accId';
-                  final type = acc['type']?.toString() ?? 'Cash';
-                  final bal = (acc['current_balance'] as num?)?.toDouble() ?? 0.0;
-                  return DropdownMenuItem<int>(
-                    value: accId,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            '$name ($type)',
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontWeight: FontWeight.w500),
-                          ),
-                        ),
-                        Text(
-                          '${FormatService.currencySymbol}${bal.toStringAsFixed(2)}',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                            color: bal >= 0 ? Colors.green.shade700 : Colors.red.shade700,
-                          ),
-                        ),
-                      ],
-                    ),
+                itemLabel: (id) {
+                  final acc = _accounts.cast<Map<String, dynamic>>().firstWhere(
+                    (a) => a['id'] == id,
+                    orElse: () => <String, dynamic>{},
                   );
-                }).toList(),
+                  if (acc.isEmpty) return 'Account #$id';
+                  final name = acc['name']?.toString() ?? 'Account #$id';
+                  final type = acc['type']?.toString() ?? 'Cash';
+                  return '$name ($type)';
+                },
+                itemSubtitle: (id) {
+                  final acc = _accounts.cast<Map<String, dynamic>>().firstWhere(
+                    (a) => a['id'] == id,
+                    orElse: () => <String, dynamic>{},
+                  );
+                  if (acc.isEmpty) return null;
+                  final bal = (acc['current_balance'] as num?)?.toDouble() ?? 0.0;
+                  return 'Balance: ${FormatService.currencySymbol}${bal.toStringAsFixed(2)}';
+                },
                 onChanged: (id) {
                   if (id != null) {
                     Map<String, dynamic>? selected;

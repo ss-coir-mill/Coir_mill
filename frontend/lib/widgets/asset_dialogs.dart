@@ -10,6 +10,7 @@ import 'vehicle_document_dialog.dart';
 import '../services/calculation_service.dart';
 import '../services/format_service.dart';
 import '../services/transaction_service.dart';
+import 'app_standard_dropdown.dart';
 import 'contextual_lookup_dropdown.dart';
 import 'form_validation_helper.dart';
 
@@ -360,35 +361,29 @@ class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
                             ),
                             const SizedBox(width: 12),
                             Expanded(
-                              child: DropdownButtonFormField<String>(
-                                isExpanded: true,
+                              child: AppStandardDropdown<String>(
                                 value: (_selectedDriver != null &&
                                         _employeeList.any((e) =>
                                             (e['name'] ?? '').toString() == _selectedDriver))
                                     ? _selectedDriver
                                     : null,
-                                decoration: const InputDecoration(
-                                  labelText: 'Driver',
-                                  hintText: 'Select assigned driver/employee',
-                                  prefixIcon: Icon(Icons.person_outline, size: 20),
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                                items: [
-                                  const DropdownMenuItem<String>(
-                                    value: '',
-                                    child: Text('None / Unassigned', style: TextStyle(color: Colors.grey)),
-                                  ),
-                                  ..._employeeList.map((e) {
-                                    final empName = (e['name'] ?? '').toString();
-                                    final role = (e['designation'] ?? e['role'] ?? '').toString();
-                                    final label = role.isNotEmpty ? '$empName ($role)' : empName;
-                                    return DropdownMenuItem<String>(
-                                      value: empName,
-                                      child: Text(label),
-                                    );
-                                  }),
-                                ],
+                                items: _employeeList
+                                    .map((e) => (e['name'] ?? '').toString())
+                                    .where((s) => s.isNotEmpty)
+                                    .toList(),
+                                itemLabel: (empName) {
+                                  final match = _employeeList.firstWhere(
+                                    (e) => (e['name'] ?? '').toString() == empName,
+                                    orElse: () => <String, dynamic>{},
+                                  );
+                                  final role = (match['designation'] ?? match['role'] ?? '').toString();
+                                  return role.isNotEmpty ? '$empName ($role)' : empName;
+                                },
+                                labelText: 'Driver',
+                                hintText: 'None / Unassigned',
+                                prefixIcon: Icons.person_outline,
+                                allowClear: true,
+                                isDense: true,
                                 onChanged: (val) {
                                   setState(() {
                                     _selectedDriver = (val == null || val.isEmpty) ? null : val;
@@ -407,50 +402,28 @@ class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
                         Row(
                           children: [
                             Expanded(
-                              child: DropdownButtonFormField<String>(
-                                isExpanded: true,
-                                value: _fuelType,
-                                decoration: const InputDecoration(
-                                  labelText: 'Fuel Type',
-                                  hintText: 'e.g. Diesel, Petrol, Electric',
-                                  prefixIcon: Icon(Icons.local_gas_station_outlined, size: 20),
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                                items: [
-                                  const DropdownMenuItem<String>(
-                                    value: null,
-                                    child: Text('Not Specified', style: TextStyle(color: Colors.grey)),
-                                  ),
-                                  ..._fuelTypes.map(
-                                    (f) => DropdownMenuItem(
-                                      value: f,
-                                      child: Text(f),
-                                    ),
-                                  ),
-                                ],
+                              child: AppStandardDropdown<String>(
+                                value: _fuelTypes.contains(_fuelType) ? _fuelType : null,
+                                items: _fuelTypes,
+                                labelText: 'Fuel Type',
+                                hintText: 'Not Specified',
+                                prefixIcon: Icons.local_gas_station_outlined,
+                                allowClear: true,
+                                enableSearch: false,
+                                isDense: true,
                                 onChanged: (val) => setState(() => _fuelType = val),
                               ),
                             ),
                             const SizedBox(width: 12),
                             Expanded(
-                              child: DropdownButtonFormField<String>(
-                                isExpanded: true,
-                                value: _status,
-                                decoration: const InputDecoration(
-                                  labelText: 'Status *',
-                                  prefixIcon: Icon(Icons.info_outline, size: 20),
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                                items: _statusOptions
-                                    .map(
-                                      (s) => DropdownMenuItem(
-                                        value: s,
-                                        child: Text(s),
-                                      ),
-                                    )
-                                    .toList(),
+                              child: AppStandardDropdown<String>(
+                                value: _statusOptions.contains(_status) ? _status : null,
+                                items: _statusOptions,
+                                labelText: 'Status',
+                                isRequired: true,
+                                prefixIcon: Icons.info_outline,
+                                enableSearch: false,
+                                isDense: true,
                                 onChanged: (val) {
                                   if (val != null) setState(() => _status = val);
                                 },
@@ -967,26 +940,16 @@ class _AddEditFactoryAssetDialogState extends State<AddEditFactoryAssetDialog> {
                         const SizedBox(height: 8),
                         ValidationSummaryBanner(coordinator: _coordinator),
                         // 1. Asset Category (Required)
-                        DropdownButtonFormField<String>(
+                        AppStandardDropdown<String>(
                           value: _categoryOptions.contains(_assetCategory)
                               ? _assetCategory
                               : (_categoryOptions.isNotEmpty
                                     ? _categoryOptions.first
                                     : null),
-                          isExpanded: true,
-                          decoration: appInputDecoration(
-                            label: 'Asset Category',
-                            required: true,
-                            prefixIcon: const Icon(Icons.category_outlined, size: 20),
-                          ),
-                          items: _categoryOptions
-                              .map(
-                                (c) => DropdownMenuItem(
-                                  value: c,
-                                  child: Text(c),
-                                ),
-                              )
-                              .toList(),
+                          items: _categoryOptions,
+                          labelText: 'Asset Category',
+                          isRequired: true,
+                          prefixIcon: Icons.category_outlined,
                           onChanged: (val) {
                             if (val != null) {
                               setState(() {
@@ -1045,23 +1008,13 @@ class _AddEditFactoryAssetDialogState extends State<AddEditFactoryAssetDialog> {
                         const SizedBox(height: 14),
 
                         // 4. Status (Required)
-                        DropdownButtonFormField<String>(
-                          value: _status,
-                          isExpanded: true,
-                          decoration: const InputDecoration(
-                            labelText: 'Status *',
-                            border: OutlineInputBorder(),
-                            isDense: true,
-                            prefixIcon: Icon(Icons.info_outline, size: 20),
-                          ),
-                          items: _statusOptions
-                              .map(
-                                (s) => DropdownMenuItem(
-                                  value: s,
-                                  child: Text(s),
-                                ),
-                              )
-                              .toList(),
+                        AppStandardDropdown<String>(
+                          value: _statusOptions.contains(_status) ? _status : null,
+                          items: _statusOptions,
+                          labelText: 'Status',
+                          isRequired: true,
+                          prefixIcon: Icons.info_outline,
+                          enableSearch: false,
                           onChanged: (val) {
                             if (val != null) setState(() => _status = val);
                           },
@@ -1933,33 +1886,22 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                         ValidationSummaryBanner(coordinator: _coordinator),
                         // Asset Selector
                         if (widget.preselectedAssetId == null) ...[
-                          DropdownButtonFormField<int?>(
-                            isExpanded: true,
-                            value: _selectedAssetId,
-                            decoration: appInputDecoration(
-                              label: isVehicle ? 'Select Vehicle' : 'Related Asset (Optional)',
-                              required: isVehicle,
-                              hintText: isVehicle ? 'Choose vehicle' : 'None / General Factory Expense',
-                            ),
+                          AppStandardDropdown<int>(
+                            value: _assets.any((a) => a['id'] == _selectedAssetId) ? _selectedAssetId : null,
+                            items: _assets.map((a) => a['id'] as int).toList(),
+                            itemLabel: (id) {
+                              final a = _assets.firstWhere(
+                                (x) => x['id'] == id,
+                                orElse: () => <String, dynamic>{},
+                              );
+                              final typeIcon = a['asset_type'] == 'VEHICLE' ? '🚚 ' : '⚙️ ';
+                              return '$typeIcon${a['identifier'] ?? a['name']} (${a['company'] ?? ''})';
+                            },
+                            labelText: isVehicle ? 'Select Vehicle' : 'Related Asset (Optional)',
+                            isRequired: isVehicle,
+                            allowClear: !isVehicle,
+                            hintText: isVehicle ? 'Choose vehicle' : 'None / General Factory Expense (No Asset)',
                             validator: isVehicle ? (v) => AppValidators.requiredDropdown(v, 'Vehicle') : null,
-                            items: [
-                              if (!isVehicle)
-                                const DropdownMenuItem<int?>(
-                                  value: null,
-                                  child: Text('None / General Factory Expense (No Asset)'),
-                                ),
-                              ..._assets.map((a) {
-                                final typeIcon = a['asset_type'] == 'VEHICLE'
-                                    ? '🚚 '
-                                    : '⚙️ ';
-                                final label =
-                                    '$typeIcon${a['identifier'] ?? a['name']} (${a['company'] ?? ''})';
-                                return DropdownMenuItem<int?>(
-                                  value: a['id'] as int,
-                                  child: Text(label),
-                                );
-                              }),
-                            ],
                             onChanged: (val) {
                               setState(() {
                                 _selectedAssetId = val;
@@ -2048,22 +1990,13 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                             ),
                             const SizedBox(width: 12),
                             Expanded(
-                              child: DropdownButtonFormField<String>(
-                                isExpanded: true,
-                                value: _expenseType,
-                                decoration: const InputDecoration(
-                                  labelText: 'Expense Type *',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                                items: typeOptions
-                                    .map(
-                                      (t) => DropdownMenuItem(
-                                        value: t,
-                                        child: Text(t),
-                                      ),
-                                    )
-                                    .toList(),
+                              child: AppStandardDropdown<String>(
+                                value: typeOptions.contains(_expenseType) ? _expenseType : null,
+                                items: typeOptions,
+                                labelText: 'Expense Type',
+                                isRequired: true,
+                                enableSearch: false,
+                                isDense: true,
                                 onChanged: (val) {
                                   setState(() {
                                     _expenseType = val ?? 'Spare Parts';
@@ -2200,29 +2133,12 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                                             children: [
                                               Expanded(
                                                 flex: 2,
-                                                child: DropdownButtonFormField<String>(
+                                                child: AppStandardDropdown<String>(
                                                   value: curCategory,
-                                                  isExpanded: true,
-                                                  decoration:
-                                                      const InputDecoration(
-                                                        labelText: 'Category *',
-                                                        border:
-                                                            OutlineInputBorder(),
-                                                        isDense: true,
-                                                      ),
-                                                  items: categories
-                                                      .map(
-                                                        (c) => DropdownMenuItem(
-                                                          value: c,
-                                                          child: Text(
-                                                            c,
-                                                            overflow:
-                                                                TextOverflow
-                                                                    .ellipsis,
-                                                          ),
-                                                        ),
-                                                      )
-                                                      .toList(),
+                                                  items: categories,
+                                                  labelText: 'Category',
+                                                  isRequired: true,
+                                                  isDense: true,
                                                   onChanged: (val) {
                                                     setState(() {
                                                       row.category =
@@ -2246,30 +2162,12 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                                               const SizedBox(width: 8),
                                               Expanded(
                                                 flex: 3,
-                                                child: DropdownButtonFormField<String>(
+                                                child: AppStandardDropdown<String>(
                                                   value: curPart,
-                                                  isExpanded: true,
-                                                  decoration:
-                                                      const InputDecoration(
-                                                        labelText:
-                                                            'Spare Part *',
-                                                        border:
-                                                            OutlineInputBorder(),
-                                                        isDense: true,
-                                                      ),
-                                                  items: availableParts
-                                                      .map(
-                                                        (p) => DropdownMenuItem(
-                                                          value: p,
-                                                          child: Text(
-                                                            p,
-                                                            overflow:
-                                                                TextOverflow
-                                                                    .ellipsis,
-                                                          ),
-                                                        ),
-                                                      )
-                                                      .toList(),
+                                                  items: availableParts,
+                                                  labelText: 'Spare Part',
+                                                  isRequired: true,
+                                                  isDense: true,
                                                   onChanged: (val) => setState(
                                                     () => row.sparePart =
                                                         val ?? curPart,
@@ -2296,7 +2194,7 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                                           Row(
                                             children: [
                                               Expanded(
-                                                child: DropdownButtonFormField<String>(
+                                                child: AppStandardDropdown<String>(
                                                   value:
                                                       row.unit.isNotEmpty &&
                                                           _sparePartUnits
@@ -2309,30 +2207,11 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                                                             ? _sparePartUnits
                                                                   .first
                                                             : 'Piece'),
-                                                  isExpanded: true,
-                                                  decoration:
-                                                      const InputDecoration(
-                                                        labelText: 'Unit *',
-                                                        border:
-                                                            OutlineInputBorder(),
-                                                        isDense: true,
-                                                      ),
-                                                  items: _sparePartUnits
-                                                      .map(
-                                                        (u) =>
-                                                            DropdownMenuItem<
-                                                              String
-                                                            >(
-                                                              value: u,
-                                                              child: Text(
-                                                                u,
-                                                                overflow:
-                                                                    TextOverflow
-                                                                        .ellipsis,
-                                                              ),
-                                                            ),
-                                                      )
-                                                      .toList(),
+                                                  items: _sparePartUnits,
+                                                  labelText: 'Unit',
+                                                  isRequired: true,
+                                                  isDense: true,
+                                                  enableSearch: false,
                                                   onChanged: (val) => setState(
                                                     () => row.unit =
                                                         val ?? row.unit,
@@ -2752,52 +2631,39 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                         Row(
                           children: [
                             Expanded(
-                              child: DropdownButtonFormField<String>(
-                                isExpanded: true,
+                              child: AppStandardDropdown<String>(
                                 value: _accountsList.any((a) => a['name']?.toString() == _selectedPaymentAccount)
                                     ? _selectedPaymentAccount
                                     : (_accountsList.isNotEmpty ? _accountsList.first['name']?.toString() : null),
-                                decoration: const InputDecoration(
-                                  labelText: 'Payment Account *',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                  prefixIcon: Icon(Icons.account_balance_wallet_outlined, size: 18),
-                                ),
-                                items: _accountsList.map((acc) {
-                                  final name = acc['name']?.toString() ?? 'Cash';
+                                items: _accountsList
+                                    .map((acc) => acc['name']?.toString() ?? 'Cash')
+                                    .toList(),
+                                itemLabel: (name) {
+                                  final acc = _accountsList.firstWhere(
+                                    (a) => (a['name']?.toString() ?? 'Cash') == name,
+                                    orElse: () => <String, dynamic>{},
+                                  );
                                   final type = acc['type']?.toString() ?? 'Cash';
                                   final bal = (acc['current_balance'] as num?)?.toDouble() ?? 0.0;
-                                  return DropdownMenuItem<String>(
-                                    value: name,
-                                    child: Text(
-                                      '$name ($type) - ${FormatService.currencySymbol}${bal.toStringAsFixed(2)}',
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontSize: 12),
-                                    ),
-                                  );
-                                }).toList(),
+                                  return '$name ($type) - ${FormatService.currencySymbol}${bal.toStringAsFixed(2)}';
+                                },
+                                labelText: 'Payment Account',
+                                isRequired: true,
+                                prefixIcon: Icons.account_balance_wallet_outlined,
+                                isDense: true,
                                 onChanged: (val) => setState(() => _selectedPaymentAccount = val),
                                 validator: (v) => v == null ? 'Select account' : null,
                               ),
                             ),
                             const SizedBox(width: 12),
                             Expanded(
-                              child: DropdownButtonFormField<String>(
-                                isExpanded: true,
-                                value: _paymentMethod,
-                                decoration: const InputDecoration(
-                                  labelText: 'Payment Type *',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                                items: _paymentMethods
-                                    .map(
-                                      (m) => DropdownMenuItem(
-                                        value: m,
-                                        child: Text(m),
-                                      ),
-                                    )
-                                    .toList(),
+                              child: AppStandardDropdown<String>(
+                                value: _paymentMethods.contains(_paymentMethod) ? _paymentMethod : null,
+                                items: _paymentMethods,
+                                labelText: 'Payment Type',
+                                isRequired: true,
+                                enableSearch: false,
+                                isDense: true,
                                 onChanged: (val) => setState(
                                   () => _paymentMethod = val ?? 'Cash',
                                 ),
@@ -3690,26 +3556,21 @@ class _AddEditAssetMaintenanceDialogState
                         ValidationSummaryBanner(coordinator: _coordinator),
                         // Asset Selector
                         if (widget.preselectedAssetId == null) ...[
-                          DropdownButtonFormField<int>(
-                            isExpanded: true,
-                            value: _selectedAssetId,
-                            decoration: appInputDecoration(
-                              label: 'Select Asset',
-                              required: true,
-                              hintText: 'Choose asset',
-                            ),
-                            validator: (v) => AppValidators.requiredDropdown(v, 'Asset'),
-                            items: _assets.map((a) {
-                              final typeIcon = a['asset_type'] == 'VEHICLE'
-                                  ? '🚚 '
-                                  : '⚙️ ';
-                              final label =
-                                  '$typeIcon${a['identifier'] ?? a['name']} (${a['company'] ?? ''})';
-                              return DropdownMenuItem<int>(
-                                value: a['id'] as int,
-                                child: Text(label),
+                          AppStandardDropdown<int>(
+                            value: _assets.any((a) => a['id'] == _selectedAssetId) ? _selectedAssetId : null,
+                            items: _assets.map((a) => a['id'] as int).toList(),
+                            itemLabel: (id) {
+                              final a = _assets.firstWhere(
+                                (x) => x['id'] == id,
+                                orElse: () => <String, dynamic>{},
                               );
-                            }).toList(),
+                              final typeIcon = a['asset_type'] == 'VEHICLE' ? '🚚 ' : '⚙️ ';
+                              return '$typeIcon${a['identifier'] ?? a['name']} (${a['company'] ?? ''})';
+                            },
+                            labelText: 'Select Asset',
+                            isRequired: true,
+                            hintText: 'Choose asset',
+                            validator: (v) => AppValidators.requiredDropdown(v, 'Asset'),
                             onChanged: (val) {
                               final api = Provider.of<ApiService>(
                                 context,
@@ -3813,22 +3674,12 @@ class _AddEditAssetMaintenanceDialogState
                             ),
                             const SizedBox(width: 12),
                             Expanded(
-                              child: DropdownButtonFormField<String>(
-                                isExpanded: true,
-                                value: _status,
-                                decoration: const InputDecoration(
-                                  labelText: 'Status',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                                items: _statusOptions
-                                    .map(
-                                      (s) => DropdownMenuItem(
-                                        value: s,
-                                        child: Text(s),
-                                      ),
-                                    )
-                                    .toList(),
+                              child: AppStandardDropdown<String>(
+                                value: _statusOptions.contains(_status) ? _status : null,
+                                items: _statusOptions,
+                                labelText: 'Status',
+                                enableSearch: false,
+                                isDense: true,
                                 onChanged: (val) => setState(
                                   () => _status = val ?? 'Scheduled',
                                 ),
@@ -3839,23 +3690,15 @@ class _AddEditAssetMaintenanceDialogState
                         const SizedBox(height: 12),
 
                         // Maintenance Type Selector
-                        DropdownButtonFormField<String>(
-                          isExpanded: true,
+                        AppStandardDropdown<String>(
                           value: _maintenanceTypes.contains(_typeCtrl.text)
                               ? _typeCtrl.text
-                              : _maintenanceTypes.first,
-                          decoration: const InputDecoration(
-                            labelText: 'Maintenance Type *',
-                            border: OutlineInputBorder(),
-                            isDense: true,
-                            prefixIcon: Icon(Icons.handyman, size: 18),
-                          ),
-                          items: _maintenanceTypes
-                              .map(
-                                (t) =>
-                                    DropdownMenuItem(value: t, child: Text(t)),
-                              )
-                              .toList(),
+                              : (_maintenanceTypes.isNotEmpty ? _maintenanceTypes.first : null),
+                          items: _maintenanceTypes,
+                          labelText: 'Maintenance Type',
+                          isRequired: true,
+                          prefixIcon: Icons.handyman,
+                          isDense: true,
                           onChanged: (val) {
                             if (val != null)
                               setState(() => _typeCtrl.text = val);
@@ -3990,28 +3833,12 @@ class _AddEditAssetMaintenanceDialogState
                                           children: [
                                             Expanded(
                                               flex: 2,
-                                              child: DropdownButtonFormField<String>(
+                                              child: AppStandardDropdown<String>(
                                                 value: curCategory,
-                                                isExpanded: true,
-                                                decoration:
-                                                    const InputDecoration(
-                                                      labelText: 'Category *',
-                                                      border:
-                                                          OutlineInputBorder(),
-                                                      isDense: true,
-                                                    ),
-                                                items: categories
-                                                    .map(
-                                                      (c) => DropdownMenuItem(
-                                                        value: c,
-                                                        child: Text(
-                                                          c,
-                                                          overflow: TextOverflow
-                                                              .ellipsis,
-                                                        ),
-                                                      ),
-                                                    )
-                                                    .toList(),
+                                                items: categories,
+                                                labelText: 'Category',
+                                                isRequired: true,
+                                                isDense: true,
                                                 onChanged: (val) {
                                                   setState(() {
                                                     row.category =
@@ -4035,41 +3862,18 @@ class _AddEditAssetMaintenanceDialogState
                                             const SizedBox(width: 8),
                                             Expanded(
                                               flex: 3,
-                                              child:
-                                                  DropdownButtonFormField<
-                                                    String
-                                                  >(
-                                                    value: curPart,
-                                                    isExpanded: true,
-                                                    decoration:
-                                                        const InputDecoration(
-                                                          labelText:
-                                                              'Spare Part *',
-                                                          border:
-                                                              OutlineInputBorder(),
-                                                          isDense: true,
-                                                        ),
-                                                    items: availableParts
-                                                        .map(
-                                                          (
-                                                            p,
-                                                          ) => DropdownMenuItem(
-                                                            value: p,
-                                                            child: Text(
-                                                              p,
-                                                              overflow:
-                                                                  TextOverflow
-                                                                      .ellipsis,
-                                                            ),
-                                                          ),
-                                                        )
-                                                        .toList(),
-                                                    onChanged: (val) =>
-                                                        setState(
-                                                          () => row.sparePart =
-                                                              val ?? curPart,
-                                                        ),
-                                                  ),
+                                              child: AppStandardDropdown<String>(
+                                                value: curPart,
+                                                items: availableParts,
+                                                labelText: 'Spare Part',
+                                                isRequired: true,
+                                                isDense: true,
+                                                onChanged: (val) =>
+                                                    setState(
+                                                      () => row.sparePart =
+                                                          val ?? curPart,
+                                                    ),
+                                              ),
                                             ),
                                           ],
                                         ),
@@ -4091,7 +3895,7 @@ class _AddEditAssetMaintenanceDialogState
                                         Row(
                                           children: [
                                             Expanded(
-                                              child: DropdownButtonFormField<String>(
+                                              child: AppStandardDropdown<String>(
                                                 value:
                                                     row.unit.isNotEmpty &&
                                                         _sparePartUnits
@@ -4102,33 +3906,14 @@ class _AddEditAssetMaintenanceDialogState
                                                           ? _sparePartUnits
                                                                 .first
                                                           : 'Piece'),
-                                                isExpanded: true,
-                                                decoration:
-                                                    const InputDecoration(
-                                                      labelText: 'Unit *',
-                                                      border:
-                                                          OutlineInputBorder(),
-                                                      isDense: true,
-                                                    ),
-                                                items: _sparePartUnits
-                                                    .map(
-                                                      (u) =>
-                                                          DropdownMenuItem<
-                                                            String
-                                                          >(
-                                                            value: u,
-                                                            child: Text(
-                                                              u,
-                                                              overflow:
-                                                                  TextOverflow
-                                                                      .ellipsis,
-                                                            ),
-                                                          ),
-                                                    )
-                                                    .toList(),
+                                                items: _sparePartUnits,
+                                                labelText: 'Unit',
+                                                isRequired: true,
+                                                isDense: true,
+                                                enableSearch: false,
                                                 onChanged: (val) => setState(
-                                                  () => row.unit =
-                                                      val ?? row.unit,
+                                                  () =>
+                                                      row.unit = val ?? row.unit,
                                                 ),
                                               ),
                                             ),
@@ -4375,52 +4160,39 @@ class _AddEditAssetMaintenanceDialogState
                         Row(
                           children: [
                             Expanded(
-                              child: DropdownButtonFormField<String>(
-                                isExpanded: true,
+                              child: AppStandardDropdown<String>(
                                 value: _accountsList.any((a) => a['name']?.toString() == _selectedPaymentAccount)
                                     ? _selectedPaymentAccount
                                     : (_accountsList.isNotEmpty ? _accountsList.first['name']?.toString() : null),
-                                decoration: const InputDecoration(
-                                  labelText: 'Payment Account *',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                  prefixIcon: Icon(Icons.account_balance_wallet_outlined, size: 18),
-                                ),
-                                items: _accountsList.map((acc) {
-                                  final name = acc['name']?.toString() ?? 'Cash';
+                                items: _accountsList
+                                    .map((acc) => acc['name']?.toString() ?? 'Cash')
+                                    .toList(),
+                                itemLabel: (name) {
+                                  final acc = _accountsList.firstWhere(
+                                    (a) => (a['name']?.toString() ?? 'Cash') == name,
+                                    orElse: () => <String, dynamic>{},
+                                  );
                                   final type = acc['type']?.toString() ?? 'Cash';
                                   final bal = (acc['current_balance'] as num?)?.toDouble() ?? 0.0;
-                                  return DropdownMenuItem<String>(
-                                    value: name,
-                                    child: Text(
-                                      '$name ($type) - ${FormatService.currencySymbol}${bal.toStringAsFixed(2)}',
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontSize: 12),
-                                    ),
-                                  );
-                                }).toList(),
+                                  return '$name ($type) - ${FormatService.currencySymbol}${bal.toStringAsFixed(2)}';
+                                },
+                                labelText: 'Payment Account',
+                                isRequired: true,
+                                prefixIcon: Icons.account_balance_wallet_outlined,
+                                isDense: true,
                                 onChanged: (val) => setState(() => _selectedPaymentAccount = val),
                                 validator: (v) => v == null ? 'Select account' : null,
                               ),
                             ),
                             const SizedBox(width: 12),
                             Expanded(
-                              child: DropdownButtonFormField<String>(
-                                isExpanded: true,
-                                value: _paymentType,
-                                decoration: const InputDecoration(
-                                  labelText: 'Payment Type *',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                                items: _paymentMethods
-                                    .map(
-                                      (m) => DropdownMenuItem(
-                                        value: m,
-                                        child: Text(m),
-                                      ),
-                                    )
-                                    .toList(),
+                              child: AppStandardDropdown<String>(
+                                value: _paymentMethods.contains(_paymentType) ? _paymentType : null,
+                                items: _paymentMethods,
+                                labelText: 'Payment Type',
+                                isRequired: true,
+                                enableSearch: false,
+                                isDense: true,
                                 onChanged: (val) => setState(
                                   () => _paymentType = val ?? 'Cash',
                                 ),

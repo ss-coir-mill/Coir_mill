@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
@@ -7,18 +8,28 @@ import '../services/app_update_service.dart';
 import '../services/inapp_notification_service.dart';
 import '../services/sync_service.dart';
 import 'app_update_dialog.dart';
+import 'download_app_dialog.dart';
+import 'document_capture_helper.dart';
 import 'styled_tab_bar.dart';
 import '../providers/company_provider.dart';
 import '../screens/dashboard_screen.dart';
+import '../screens/company_dashboard_screen.dart';
+import '../screens/organization_home_screen.dart';
 import '../screens/organization_dashboard_screen.dart';
 import '../screens/notifications_center_screen.dart';
+import '../screens/hr_screen.dart';
+import '../screens/inventory_screen.dart';
+import '../screens/billing_screen.dart';
+import '../screens/daily_ledger_screen.dart';
 import '../screens/config_screen.dart';
 import '../screens/login_screen.dart';
 import '../screens/company_select_screen.dart';
 import '../screens/admin/organization_management_screen.dart';
 import '../screens/admin/company_management_screen.dart';
+import '../screens/admin/user_management_screen.dart';
 import '../screens/admin/role_management_screen.dart';
 import '../screens/admin/super_admin_landing_screen.dart';
+import '../screens/admin/system_dashboard_screen.dart';
 import '../screens/assets/universal_asset_home_screen.dart';
 import '../screens/about_trakly_screen.dart';
 
@@ -125,7 +136,14 @@ class _CustomScaffoldState extends State<CustomScaffold> {
   }
 
   bool _hasAccessToCurrentScreen(CompanyProvider company) {
-    if (widget.title == 'Dashboard') return true;
+    if (widget.title == 'Dashboard' ||
+        widget.title == 'Home' ||
+        widget.title == 'Company Home' ||
+        widget.title == 'Organization Home' ||
+        widget.title == 'Company Dashboard' ||
+        widget.title == 'Organization Dashboard' ||
+        widget.title == 'System Dashboard' ||
+        widget.title == 'System Home') return true;
     if (company.isSuperAdmin || company.hasSuperAdminAuthority) return true;
 
     if (widget.requiredModule != null) {
@@ -316,12 +334,64 @@ class _CustomScaffoldState extends State<CustomScaffold> {
     );
   }
 
+  String? _resolveHeaderLogoPath(CompanyProvider company) {
+    if (company.currentCompanyId != null) {
+      final direct = company.getLogoUrl()?.trim();
+      if (direct != null && direct.isNotEmpty) return direct;
+      final match = company.availableCompanies.firstWhere(
+        (c) => (c['id'] as num?)?.toInt() == company.currentCompanyId,
+        orElse: () => {},
+      );
+      final fromList = match['logo_filename']?.toString().trim();
+      if (fromList != null && fromList.isNotEmpty) return fromList;
+      return null;
+    }
+    if (company.currentOrgId != null) {
+      final orgMatch = company.availableOrganisations.firstWhere(
+        (o) =>
+            (o['id'] as num?)?.toInt() == company.currentOrgId ||
+            (o['organization_id'] as num?)?.toInt() == company.currentOrgId ||
+            (o['organisation_id'] as num?)?.toInt() == company.currentOrgId,
+        orElse: () => {},
+      );
+      final orgLogo = orgMatch['logo_filename']?.toString().trim();
+      if (orgLogo != null && orgLogo.isNotEmpty) return orgLogo;
+    }
+    return null;
+  }
+
+  Widget _resolveRoleDashboardScreen(CompanyProvider company) {
+    if (company.hasSuperAdminAuthority && company.isSystemLevelScope) {
+      return const SystemDashboardScreen();
+    }
+    if (company.currentCompanyId != null) {
+      return CompanyDashboardScreen(companyId: company.currentCompanyId);
+    }
+    if (company.isOrgAdmin || company.hasSuperAdminAuthority) {
+      return OrganizationDashboardScreen(initialOrganisationId: company.currentOrgId);
+    }
+    return const CompanyDashboardScreen();
+  }
+
+  Widget _resolveRoleHomeScreen(CompanyProvider company) {
+    if (company.hasSuperAdminAuthority && company.isSystemLevelScope) {
+      return const SuperAdminLandingScreen();
+    }
+    if (company.currentCompanyId != null) {
+      return const DashboardScreen();
+    }
+    if (company.isOrgAdmin || company.hasSuperAdminAuthority) {
+      return OrganizationHomeScreen(initialOrganisationId: company.currentOrgId);
+    }
+    return const DashboardScreen();
+  }
+
   @override
   Widget build(BuildContext context) {
     final company = Provider.of<CompanyProvider>(context);
     final api = Provider.of<ApiService>(context, listen: false);
     final hasActiveCompany = company.currentCompanyId != null;
-    final logoPath = hasActiveCompany ? company.getLogoUrl() : null;
+    final logoPath = _resolveHeaderLogoPath(company);
     final logoImage = api.buildMediaImageProvider(logoPath);
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final double screenWidth = MediaQuery.sizeOf(context).width;
@@ -335,23 +405,41 @@ class _CustomScaffoldState extends State<CustomScaffold> {
         : ((company.currentOrgName != null && company.currentOrgName!.trim().isNotEmpty)
             ? company.currentOrgName!.trim()
             : 'Trakly');
-    final String logoCacheKey = '${company.currentCompanyId ?? 0}_${logoPath ?? ''}';
+    final String logoCacheKey = logoPath != null
+        ? '${company.currentCompanyId ?? company.currentOrgId ?? 0}_$logoPath'
+        : '${company.currentCompanyId ?? 0}_none';
+    final bool isOnDashboard = widget.title == 'Company Dashboard' ||
+        widget.title == 'Organization Dashboard' ||
+        widget.title == 'System Dashboard';
 
     final List<Widget> navUtilityWidgets = [
+      if (!isOnDashboard)
+        _TopBarActionButton(
+          key: const Key('navbar_dashboard_btn'),
+          icon: Icons.analytics_outlined,
+          tooltip: 'Open Dashboard',
+          iconColor: Colors.white,
+          backgroundColor: Colors.white.withValues(alpha: 0.14),
+          borderColor: Colors.white.withValues(alpha: 0.48),
+          onPressed: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => _resolveRoleDashboardScreen(company)),
+            );
+          },
+        ),
       ValueListenableBuilder<SyncStatus>(
         valueListenable: SyncService.syncStatus,
         builder: (context, status, _) {
           if (status == SyncStatus.syncing) {
             return Padding(
-              padding: EdgeInsets.symmetric(horizontal: isCompactNav ? 6.0 : 10.0),
-              child: Center(
-                child: SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    valueColor: AlwaysStoppedAnimation<Color>(Colors.tealAccent.shade200),
-                  ),
+              padding: EdgeInsets.symmetric(horizontal: isCompactNav ? 4.0 : 6.0),
+              child: const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
                 ),
               ),
             );
@@ -381,14 +469,12 @@ class _CustomScaffoldState extends State<CustomScaffold> {
               break;
           }
 
-          return IconButton(
-            visualDensity: VisualDensity.compact,
-            padding: EdgeInsets.all(isCompactNav ? 4 : 8),
-            constraints: isCompactNav
-                ? const BoxConstraints.tightFor(width: 34, height: 34)
-                : null,
-            icon: Icon(icon, color: color, size: isCompactNav ? 20 : 22),
+          return _TopBarActionButton(
+            icon: icon,
             tooltip: tooltip,
+            iconColor: color,
+            backgroundColor: Colors.white.withValues(alpha: 0.12),
+            borderColor: Colors.white.withValues(alpha: 0.42),
             onPressed: () async {
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(
@@ -410,7 +496,21 @@ class _CustomScaffoldState extends State<CustomScaffold> {
           );
         },
       ),
-      ...?widget.actions,
+      if (widget.actions != null)
+        ...widget.actions!.map(
+          (w) => Container(
+            margin: const EdgeInsets.symmetric(horizontal: 2),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.36),
+                width: 1.0,
+              ),
+            ),
+            child: w,
+          ),
+        ),
       if (company.hasSuperAdminAuthority) ...[
         _TopBarActionButton(
           icon: Icons.hub_outlined,
@@ -449,96 +549,92 @@ class _CustomScaffoldState extends State<CustomScaffold> {
       const _UserInfoButton(),
     ];
 
+    final bool isRootHome = widget.title == 'Dashboard' ||
+        widget.title == 'Home' ||
+        widget.title == 'Company Home' ||
+        widget.title == 'Organization Home' ||
+        !Navigator.canPop(context);
+
     return Scaffold(
       appBar: AppBar(
-        leading: (widget.title == 'Dashboard' || !Navigator.canPop(context))
-            ? null
-            : const BackButton(),
+        leading: isRootHome ? null : const BackButton(),
         centerTitle: false,
-        titleSpacing: isCompactNav ? 4.0 : 8.0,
-        toolbarHeight: (kToolbarHeight * textScale.clamp(1.0, 1.18)).clamp(56.0, 68.0),
+        titleSpacing: isCompactNav ? 2.0 : 8.0,
+        toolbarHeight: (kToolbarHeight * textScale.clamp(1.0, 1.18)).clamp(58.0, 68.0),
         title: Row(
           children: [
-            ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth: isCompactNav ? screenWidth * 0.44 : screenWidth * 0.52,
-              ),
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
+            Flexible(
+              flex: isCompactNav ? 5 : 6,
+              child: Container(
+                key: const Key('navbar_company_branding'),
+                padding: EdgeInsets.symmetric(
+                  horizontal: isCompactNav ? 6 : 10,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: isDark ? 0.08 : 0.14),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.32),
+                    width: 1.0,
+                  ),
+                ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
-                  children: navUtilityWidgets,
+                  children: [
+                    _buildCompanyLogoAvatar(
+                      context,
+                      logoImage: logoImage,
+                      logoKey: logoCacheKey,
+                      size: isCompactNav ? 28.0 : 34.0,
+                    ),
+                    SizedBox(width: isCompactNav ? 6.0 : 8.0),
+                    Flexible(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            navCompanyName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.left,
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: isCompactNav ? 12.5 : 15,
+                              height: 1.15,
+                            ),
+                          ),
+                          Text(
+                            widget.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.left,
+                            style: TextStyle(
+                              fontSize: isCompactNav ? 10 : 11.5,
+                              fontWeight: FontWeight.w500,
+                              color: Colors.white.withValues(alpha: 0.90),
+                              height: 1.15,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
             const SizedBox(width: 6),
             Expanded(
+              flex: isCompactNav ? 5 : 6,
               child: Align(
                 alignment: Alignment.centerRight,
-                child: Container(
-                  key: const Key('navbar_company_branding'),
-                  padding: EdgeInsets.symmetric(
-                    horizontal: isCompactNav ? 6 : 10,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: isDark ? 0.08 : 0.14),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.24),
-                      width: 0.8,
-                    ),
-                  ),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerRight,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        _buildCompanyLogoAvatar(
-                          context,
-                          logoImage: logoImage,
-                          logoKey: logoCacheKey,
-                          size: isCompactNav ? 28.0 : 34.0,
-                        ),
-                        SizedBox(width: isCompactNav ? 6.0 : 8.0),
-                        ConstrainedBox(
-                          constraints: BoxConstraints(
-                            maxWidth: isCompactNav ? 140.0 : 280.0,
-                          ),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              Text(
-                                navCompanyName,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                textAlign: TextAlign.right,
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: isCompactNav ? 13 : 15,
-                                  height: 1.15,
-                                ),
-                              ),
-                              Text(
-                                widget.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                textAlign: TextAlign.right,
-                                style: TextStyle(
-                                  fontSize: isCompactNav ? 10 : 11,
-                                  fontWeight: FontWeight.w500,
-                                  color: Colors.white.withValues(alpha: 0.90),
-                                  height: 1.15,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: navUtilityWidgets,
                   ),
                 ),
               ),
@@ -615,163 +711,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                 ),
               ),
             ),
-            if (company.hasSuperAdminAuthority) ...[
-              _buildDrawerItem(
-                icon: Icons.hub,
-                label: "Super Admin Landing Page",
-                color: Colors.amber.shade800,
-                onTap: () {
-                  Navigator.pop(context);
-                  _navigateToSuperAdminCommandCenter(context);
-                },
-              ),
-              _buildDrawerItem(
-                icon: Icons.corporate_fare,
-                label: "Manage Organizations",
-                color: Colors.indigo.shade700,
-                onTap: () {
-                  Navigator.pop(context);
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => const OrganizationManagementScreen(),
-                    ),
-                  );
-                },
-              ),
-              _buildDrawerItem(
-                icon: Icons.add_business,
-                label: "Create Organization",
-                color: Colors.teal.shade700,
-                onTap: () {
-                  Navigator.pop(context);
-                  OrganizationManagementScreen.showCreateEditDialog(context);
-                },
-              ),
-              _buildDrawerItem(
-                icon: Icons.home,
-                label: "Global Home",
-                color: Colors.purple.shade700,
-                onTap: () {
-                  Navigator.pop(context);
-                  _navigateToGlobalHome(context);
-                },
-              ),
-            ],
-            if (company.currentCompanyId != null || company.isOrgAdmin || company.hasSuperAdminAuthority)
-              _buildDrawerItem(
-                icon: Icons.dashboard_outlined,
-                label: "Dashboard",
-                color: Colors.teal.shade700,
-                onTap: () => _navigate(
-                  context,
-                  company.currentCompanyId != null
-                      ? const DashboardScreen()
-                      : const OrganizationDashboardScreen(),
-                ),
-              ),
-            if (company.isOrgAdmin || company.hasSuperAdminAuthority)
-              _buildDrawerItem(
-                icon: Icons.domain_verification_outlined,
-                label: "Organization Dashboard",
-                color: Colors.indigo.shade700,
-                onTap: () => _navigate(context, const OrganizationDashboardScreen()),
-              ),
-            if (company.canSwitchCompany || company.hasSuperAdminAuthority)
-              _buildDrawerItem(
-                icon: Icons.swap_horiz,
-                label: "Switch Company",
-                color: Colors.teal,
-                onTap: () {
-                  Navigator.pop(context);
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => const CompanySelectScreen(isFirstLogin: false),
-                    ),
-                  );
-                },
-              ),
-            if (company.canAddCompany)
-              _buildDrawerItem(
-                icon: Icons.add_business,
-                label: "Add New Company",
-                color: Colors.teal.shade700,
-                onTap: () {
-                  Navigator.pop(context);
-                  CompanySelectScreen.showAddCompanyDialog(context);
-                },
-              ),
-            if (company.hasSuperAdminAuthority)
-              _buildDrawerItem(
-                icon: Icons.add_circle_outline,
-                label: "Add Organisation",
-                color: Colors.indigo.shade700,
-                onTap: () {
-                  _navigate(context, const OrganizationManagementScreen(openAddDialog: true));
-                },
-              ),
-            if (company.isSuperAdmin || company.hasPermission('organisation', 'read') || company.hasPermission('organisation', 'manage'))
-              _buildDrawerItem(
-                icon: Icons.corporate_fare,
-                label: "Organisation Management",
-                color: Colors.indigo,
-                onTap: () => _navigate(context, const OrganizationManagementScreen()),
-              ),
-            if (company.isSuperAdmin || company.hasPermission('company', 'manage') || company.hasPermission('company', 'read'))
-              _buildDrawerItem(
-                icon: Icons.domain,
-                label: "Company Management",
-                color: Colors.teal.shade800,
-                onTap: () => _navigate(context, const CompanyManagementScreen()),
-              ),
-            if (company.isSuperAdmin ||
-                company.hasPermission('roles', 'read') ||
-                company.hasPermission('settings.roles', 'view') ||
-                company.hasPermission('settings.roles', 'manage') ||
-                company.hasPermission('users', 'manage'))
-              _buildDrawerItem(
-                icon: Icons.security,
-                label: "Roles",
-                color: Colors.blueGrey,
-                onTap: () => _navigate(context, const RoleManagementScreen()),
-              ),
-            if (company.isSuperAdmin ||
-                company.hasPermission('assets', 'read') ||
-                company.hasPermission('universal_assets', 'read') ||
-                company.hasModuleAccess('assets') ||
-                company.hasModuleAccess('universal_assets'))
-              _buildDrawerItem(
-                icon: Icons.precision_manufacturing,
-                label: "Asset Management",
-                color: Colors.teal.shade700,
-                onTap: () => _navigate(context, const UniversalAssetHomeScreen()),
-              ),
-            if (company.canAccessSettings)
-              _buildDrawerItem(
-                icon: Icons.settings,
-                label: "Settings & Config",
-                onTap: () => _navigate(context, const ConfigScreen()),
-              ),
-            _buildDrawerItem(
-              icon: Icons.info_outline,
-              label: "About Trakly",
-              color: Colors.teal.shade700,
-              onTap: () {
-                Navigator.pop(context);
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const AboutTraklyScreen()),
-                );
-              },
-            ),
-            const Divider(),
-            _buildDrawerItem(
-              icon: Icons.logout,
-              label: "Logout",
-              onTap: () => _logout(context),
-              color: Colors.red,
-            ),
+            ..._buildGroupedDrawerNavigation(context, company),
           ],
         ),
       ),
@@ -812,11 +752,18 @@ class _CustomScaffoldState extends State<CustomScaffold> {
               children: [
                 InkWell(
                   onTap: () {
-                    if (widget.title == 'Dashboard') return;
+                    final homeTitles = {
+                      'Dashboard',
+                      'Home',
+                      'Company Home',
+                      'Organization Home',
+                      'Super Admin Command Center',
+                    };
+                    if (homeTitles.contains(widget.title)) return;
                     Navigator.pushAndRemoveUntil(
                       context,
                       MaterialPageRoute(
-                        builder: (context) => const DashboardScreen(),
+                        builder: (context) => _resolveRoleHomeScreen(company),
                       ),
                       (route) => false,
                     );
@@ -898,11 +845,306 @@ class _CustomScaffoldState extends State<CustomScaffold> {
     );
   }
 
+  List<Widget> _buildGroupedDrawerNavigation(BuildContext context, CompanyProvider company) {
+    final activeTitle = widget.title.trim().toLowerCase();
+    bool isTitleMatch(List<String> titles) =>
+        titles.any((t) => activeTitle == t.toLowerCase());
+
+    final canHr = company.hasPermission('hr', 'read') || company.hasModuleAccess('hr');
+    final canInventory = company.hasPermission('inventory', 'read') || company.hasModuleAccess('inventory');
+    final canBilling = company.hasPermission('sales', 'read') ||
+        company.hasPermission('billing', 'read') ||
+        company.hasPermission('purchases', 'read') ||
+        company.hasPermission('production', 'read') ||
+        company.hasPermission('inventory', 'read') ||
+        company.hasModuleAccess('sales') ||
+        company.hasModuleAccess('billing') ||
+        company.hasModuleAccess('purchases') ||
+        company.hasModuleAccess('production');
+    final canAssets = company.isSuperAdmin ||
+        company.hasPermission('assets', 'read') ||
+        company.hasPermission('universal_assets', 'read') ||
+        company.hasModuleAccess('assets') ||
+        company.hasModuleAccess('universal_assets');
+    final canLedger = company.hasPermission('ledger', 'read') || company.hasModuleAccess('ledger');
+
+    final canOrgs = company.hasSuperAdminAuthority ||
+        company.isSuperAdmin ||
+        company.hasPermission('organisation', 'read') ||
+        company.hasPermission('organisation', 'manage');
+    final canCompanies = company.isSuperAdmin ||
+        company.hasPermission('company', 'manage') ||
+        company.hasPermission('company', 'read');
+    final canUsers = company.isSuperAdmin ||
+        company.hasPermission('users', 'read') ||
+        company.hasPermission('users', 'manage') ||
+        company.hasPermission('settings.users', 'view');
+    final canRoles = company.isSuperAdmin ||
+        company.hasPermission('roles', 'read') ||
+        company.hasPermission('settings.roles', 'view') ||
+        company.hasPermission('settings.roles', 'manage') ||
+        company.hasPermission('users', 'manage');
+    final canSettings = company.canAccessSettings;
+
+    final operationsItems = <Widget>[
+      if (canHr)
+        _buildDrawerItem(
+          icon: Icons.people_outline,
+          label: "HR & Payroll",
+          color: Colors.teal.shade700,
+          isSelected: isTitleMatch(['HR & Payroll', 'HR & Employees']),
+          onTap: () => _navigate(context, const HrEmployeesScreen()),
+        ),
+      if (canInventory)
+        _buildDrawerItem(
+          icon: Icons.inventory_2_outlined,
+          label: "Inventory Status",
+          color: Colors.teal.shade700,
+          isSelected: isTitleMatch(['Inventory Status', 'Inventory']),
+          onTap: () => _navigate(context, const InventoryScreen()),
+        ),
+      if (canBilling)
+        _buildDrawerItem(
+          icon: Icons.point_of_sale_outlined,
+          label: "Billing & Operations",
+          color: Colors.teal.shade700,
+          isSelected: isTitleMatch(['Billing & Operations']),
+          onTap: () => _navigate(context, const BillingScreen()),
+        ),
+      if (canAssets)
+        _buildDrawerItem(
+          icon: Icons.precision_manufacturing_outlined,
+          label: "Asset Management",
+          color: Colors.teal.shade700,
+          isSelected: isTitleMatch(['Asset Management', 'Assets']),
+          onTap: () => _navigate(context, const UniversalAssetHomeScreen()),
+        ),
+      if (canLedger)
+        _buildDrawerItem(
+          icon: Icons.account_balance_wallet_outlined,
+          label: "Daily Ledger",
+          color: Colors.teal.shade700,
+          isSelected: isTitleMatch(['Daily Ledger']),
+          onTap: () => _navigate(context, const DailyLedgerScreen()),
+        ),
+      _buildDrawerItem(
+        icon: Icons.notifications_none,
+        label: "Notifications",
+        color: Colors.teal.shade700,
+        isSelected: isTitleMatch(['Notifications']),
+        onTap: () {
+          Navigator.pop(context);
+          Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const NotificationsCenterScreen()),
+          );
+        },
+      ),
+    ];
+
+    final adminItems = <Widget>[
+      if (canOrgs)
+        _buildDrawerItem(
+          icon: Icons.corporate_fare,
+          label: "Organisation Management",
+          color: Colors.indigo,
+          isSelected: isTitleMatch(['Organisation Management', 'Organizations']),
+          onTap: () => _navigate(context, const OrganizationManagementScreen()),
+        ),
+      if (canCompanies)
+        _buildDrawerItem(
+          icon: Icons.domain,
+          label: "Company Management",
+          color: Colors.teal.shade800,
+          isSelected: isTitleMatch(['Company Management']),
+          onTap: () => _navigate(context, const CompanyManagementScreen()),
+        ),
+      if (canUsers)
+        _buildDrawerItem(
+          icon: Icons.manage_accounts_outlined,
+          label: "User Management",
+          color: Colors.indigo.shade700,
+          isSelected: isTitleMatch(['User Management', 'Users']),
+          onTap: () => _navigate(context, const UserManagementScreen()),
+        ),
+      if (canRoles)
+        _buildDrawerItem(
+          icon: Icons.security,
+          label: "Roles & Permissions",
+          color: Colors.blueGrey,
+          isSelected: isTitleMatch(['Roles & Permissions', 'Roles', 'Role Management']),
+          onTap: () => _navigate(context, const RoleManagementScreen()),
+        ),
+      if (canSettings)
+        _buildDrawerItem(
+          icon: Icons.settings_outlined,
+          label: "Settings & Config",
+          isSelected: isTitleMatch(['Settings & Config', 'Settings & Configuration']),
+          onTap: () => _navigate(context, const ConfigScreen()),
+        ),
+    ];
+
+    final bool isAdminActive = isTitleMatch([
+      'Organisation Management',
+      'Organizations',
+      'Company Management',
+      'User Management',
+      'Users',
+      'Roles & Permissions',
+      'Roles',
+      'Role Management',
+      'Settings & Config',
+      'Settings & Configuration',
+    ]);
+    final bool isOpsActive = !isAdminActive;
+
+    return [
+      _buildDrawerSectionHeader(context, 'Workspace'),
+      _buildDrawerItem(
+        key: const Key('drawer_home_item'),
+        icon: Icons.home_outlined,
+        label: "Home",
+        color: Colors.teal.shade800,
+        isSelected: isTitleMatch(['Home', 'Company Home', 'Organization Home', 'Super Admin Command Center']),
+        onTap: () => _navigate(context, _resolveRoleHomeScreen(company)),
+      ),
+      _buildDrawerItem(
+        key: const Key('drawer_open_dashboard_item'),
+        icon: Icons.analytics_outlined,
+        label: "Open Dashboard",
+        color: Colors.teal.shade700,
+        isSelected: isTitleMatch(['Company Dashboard', 'Organization Dashboard', 'System Dashboard']),
+        onTap: () => _navigate(context, _resolveRoleDashboardScreen(company)),
+      ),
+      if ((company.isOrgAdmin || company.hasSuperAdminAuthority) && company.currentCompanyId != null)
+        _buildDrawerItem(
+          key: const Key('drawer_org_dashboard_item'),
+          icon: Icons.domain_verification_outlined,
+          label: "Organization Dashboard",
+          color: Colors.indigo.shade700,
+          isSelected: isTitleMatch(['Organization Dashboard']),
+          onTap: () => _navigate(
+            context,
+            OrganizationDashboardScreen(initialOrganisationId: company.currentOrgId),
+          ),
+        ),
+      if (company.hasSuperAdminAuthority && !company.isSystemLevelScope)
+        _buildDrawerItem(
+          key: const Key('drawer_system_dashboard_item'),
+          icon: Icons.insights,
+          label: "System Dashboard",
+          color: Colors.deepPurple.shade700,
+          isSelected: isTitleMatch(['System Dashboard']),
+          onTap: () => _navigate(context, const SystemDashboardScreen()),
+        ),
+      if (operationsItems.isNotEmpty)
+        ExpansionTile(
+          key: const Key('drawer_operations_group'),
+          initiallyExpanded: isOpsActive,
+          tilePadding: const EdgeInsets.symmetric(horizontal: 16),
+          childrenPadding: const EdgeInsets.only(left: 4),
+          leading: Icon(Icons.apps_outlined, size: 20, color: Theme.of(context).colorScheme.primary),
+          title: const Text(
+            'Operations',
+            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+          ),
+          children: operationsItems,
+        ),
+      if (adminItems.isNotEmpty)
+        ExpansionTile(
+          key: const Key('drawer_admin_group'),
+          initiallyExpanded: isAdminActive,
+          tilePadding: const EdgeInsets.symmetric(horizontal: 16),
+          childrenPadding: const EdgeInsets.only(left: 4),
+          leading: Icon(Icons.admin_panel_settings_outlined, size: 20, color: Colors.indigo.shade600),
+          title: const Text(
+            'Administration',
+            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+          ),
+          children: adminItems,
+        ),
+      const Divider(height: 16),
+      if (company.canSwitchCompany || company.hasSuperAdminAuthority)
+        _buildDrawerItem(
+          icon: Icons.swap_horiz,
+          label: "Switch Company",
+          color: Colors.teal,
+          onTap: () {
+            Navigator.pop(context);
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (context) => const CompanySelectScreen(isFirstLogin: false),
+              ),
+            );
+          },
+        ),
+      if (company.canAddCompany)
+        _buildDrawerItem(
+          icon: Icons.add_business,
+          label: "Add New Company",
+          color: Colors.teal.shade700,
+          onTap: () {
+            Navigator.pop(context);
+            CompanySelectScreen.showAddCompanyDialog(context);
+          },
+        ),
+      if (kIsWeb)
+        _buildDrawerItem(
+          key: const Key('drawer_download_app_item'),
+          icon: Icons.download_for_offline_outlined,
+          label: "Download Application",
+          color: Colors.teal.shade700,
+          onTap: () {
+            Navigator.pop(context);
+            DownloadAppDialog.show(context);
+          },
+        ),
+      _buildDrawerItem(
+        icon: Icons.info_outline,
+        label: "About Trakly",
+        color: Colors.teal.shade700,
+        isSelected: isTitleMatch(['About Trakly']),
+        onTap: () {
+          Navigator.pop(context);
+          Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const AboutTraklyScreen()),
+          );
+        },
+      ),
+      const Divider(),
+      _buildDrawerItem(
+        icon: Icons.logout,
+        label: "Logout",
+        onTap: () => _logout(context),
+        color: Colors.red,
+      ),
+    ];
+  }
+
+  Widget _buildDrawerSectionHeader(BuildContext context, String label) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+      child: Text(
+        label.toUpperCase(),
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.7,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+
   Widget _buildDrawerItem({
+    Key? key,
     required IconData icon,
     required String label,
     required VoidCallback onTap,
     Color? color,
+    bool isSelected = false,
   }) {
     return Builder(
       builder: (ctx) {
@@ -915,13 +1157,30 @@ class _CustomScaffoldState extends State<CustomScaffold> {
               ? hsl.withLightness(0.75).toColor()
               : color;
         }
-        return ListTile(
-          leading: Icon(icon, color: effectiveColor ?? theme.iconTheme.color),
-          title: Text(
-            label,
-            style: TextStyle(color: effectiveColor ?? theme.colorScheme.onSurface),
+        final activeColor = theme.colorScheme.primary;
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
+          child: ListTile(
+            key: key,
+            dense: true,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            selected: isSelected,
+            selectedTileColor: activeColor.withValues(alpha: isDark ? 0.22 : 0.10),
+            leading: Icon(
+              icon,
+              size: 20,
+              color: isSelected ? activeColor : (effectiveColor ?? theme.iconTheme.color),
+            ),
+            title: Text(
+              label,
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                color: isSelected ? activeColor : (effectiveColor ?? theme.colorScheme.onSurface),
+              ),
+            ),
+            onTap: onTap,
           ),
-          onTap: onTap,
         );
       },
     );
@@ -950,50 +1209,64 @@ class _NotificationBellButton extends StatelessWidget {
       listenable: feed,
       builder: (ctx, _) {
         final count = feed.unreadCount;
-        return IconButton(
-          key: const Key('navbar_notification_bell'),
-          tooltip: count > 0 ? 'Notifications ($count unread)' : 'Notifications',
-          visualDensity: VisualDensity.compact,
-          padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 600 ? 4 : 8),
-          constraints: MediaQuery.sizeOf(context).width < 600
-              ? const BoxConstraints.tightFor(width: 34, height: 34)
-              : null,
-          onPressed: () {
-            Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const NotificationsCenterScreen()),
-            ).then((_) => feed.refreshUnreadCount(
-                  companyId: Provider.of<CompanyProvider>(context, listen: false).currentCompanyId,
-                ));
-          },
-          icon: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              const Icon(Icons.notifications_none, size: 22),
-              if (count > 0)
-                Positioned(
-                  right: -6,
-                  top: -5,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                    decoration: BoxDecoration(
-                      color: Colors.red.shade600,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: Colors.white, width: 1),
-                    ),
-                    constraints: const BoxConstraints(minWidth: 16, minHeight: 15),
-                    child: Text(
-                      count > 99 ? '99+' : '$count',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 3.0),
+          child: Tooltip(
+            message: count > 0 ? 'Notifications ($count unread)' : 'Notifications',
+            child: Material(
+              color: Colors.white.withValues(alpha: 0.14),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+                side: BorderSide(
+                  color: Colors.white.withValues(alpha: 0.48),
+                  width: 1.1,
+                ),
+              ),
+              child: InkWell(
+                key: const Key('navbar_notification_bell'),
+                borderRadius: BorderRadius.circular(10),
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const NotificationsCenterScreen()),
+                  ).then((_) => feed.refreshUnreadCount(
+                        companyId: Provider.of<CompanyProvider>(context, listen: false).currentCompanyId,
+                      ));
+                },
+                child: Padding(
+                  padding: const EdgeInsets.all(6.0),
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      const Icon(Icons.notifications_none, size: 20, color: Colors.white),
+                      if (count > 0)
+                        Positioned(
+                          right: -6,
+                          top: -6,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                            decoration: BoxDecoration(
+                              color: Colors.red.shade600,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: Colors.white, width: 1),
+                            ),
+                            constraints: const BoxConstraints(minWidth: 16, minHeight: 15),
+                            child: Text(
+                              count > 99 ? '99+' : '$count',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
-            ],
+              ),
+            ),
           ),
         );
       },
@@ -1087,7 +1360,35 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
                   );
                 },
               ),
-              if (company.userProfilePic != null && company.userProfilePic!.isNotEmpty)
+              if (company.userProfilePic != null && company.userProfilePic!.isNotEmpty) ...[
+                ListTile(
+                  key: const Key('profile_view_download_photo_tile'),
+                  leading: CircleAvatar(
+                    backgroundColor: Colors.teal.shade100,
+                    child: const Icon(Icons.visibility_outlined, color: Colors.teal, size: 20),
+                  ),
+                  title: const Text('View & Download Profile Photo'),
+                  onTap: () async {
+                    Navigator.pop(optCtx);
+                    try {
+                      final bytes = await api.downloadMediaBytes(company.userProfilePic!);
+                      if (context.mounted) {
+                        await DocumentCaptureHelper.viewDocumentBytes(
+                          context,
+                          bytes: bytes,
+                          fileName: '${_username.isNotEmpty ? _username : "profile"}_photo.jpg',
+                          mimeType: 'image/jpeg',
+                        );
+                      }
+                    } catch (e) {
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Unable to load photo: $e'), backgroundColor: Colors.red),
+                        );
+                      }
+                    }
+                  },
+                ),
                 ListTile(
                   leading: CircleAvatar(
                     backgroundColor: Colors.red.shade100,
@@ -1113,6 +1414,7 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
                     setLoading(false);
                   },
                 ),
+              ],
             ],
           ),
         ),
@@ -1127,17 +1429,32 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
     ApiService api,
   ) async {
     try {
-      final picker = ImagePicker();
-      final picked = await picker.pickImage(
-        source: source,
-        imageQuality: 85,
-        maxWidth: 1024,
-        maxHeight: 1024,
-      );
-      if (picked == null) return;
-
-      setLoading(true);
-      final uploadedUrl = await api.uploadProfilePicture(picked.path);
+      String? uploadedUrl;
+      if (source == ImageSource.camera) {
+        final captured = await DocumentCaptureHelper.takePhotoWithPreview(context);
+        if (captured == null) return;
+        setLoading(true);
+        uploadedUrl = await api.uploadProfilePictureBytes(captured.bytes, captured.fileName);
+      } else {
+        final pickedFile = await DocumentCaptureHelper.pickFile(
+          context,
+          maxBytes: 5 * 1024 * 1024,
+        );
+        if (pickedFile == null) return;
+        if (!pickedFile.isImage) {
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Please select an image file (JPG, PNG, or WEBP).'),
+                backgroundColor: Colors.red,
+              ),
+            );
+          }
+          return;
+        }
+        setLoading(true);
+        uploadedUrl = await api.uploadProfilePictureBytes(pickedFile.bytes, pickedFile.fileName);
+      }
       if (uploadedUrl != null) {
         company.updateProfilePic(uploadedUrl);
         if (context.mounted) {
@@ -1432,39 +1749,58 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
                     ),
                   if (company.hasSuperAdminAuthority) const SizedBox(height: 8),
                   if (company.canSwitchCompany || company.hasSuperAdminAuthority) const SizedBox(height: 8),
-                  // ── Check for App Updates ────────────────────────────────
-                  ValueListenableBuilder<AppUpdateInfo?>(
-                    valueListenable: AppUpdateService.availableUpdate,
-                    builder: (_, updateInfo, __) {
-                      final hasUpdate = updateInfo != null;
-                      return SizedBox(
-                        width: double.infinity,
-                        child: OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: hasUpdate ? Colors.teal.shade800 : Colors.indigo.shade700,
-                            backgroundColor: hasUpdate ? Colors.teal.shade50 : null,
-                            side: BorderSide(
-                              color: hasUpdate ? Colors.teal.shade400 : Colors.indigo.shade200,
+                  if (kIsWeb) ...[
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        key: const Key('user_info_download_android_btn'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.teal.shade700,
+                          side: BorderSide(color: Colors.teal.shade300),
+                        ),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          DownloadAppDialog.show(context);
+                        },
+                        icon: const Icon(Icons.android),
+                        label: const Text('Download Android App'),
+                      ),
+                    ),
+                  ] else ...[
+                    // ── Check for App Updates (Native Android/Windows only) ───
+                    ValueListenableBuilder<AppUpdateInfo?>(
+                      valueListenable: AppUpdateService.availableUpdate,
+                      builder: (_, updateInfo, __) {
+                        final hasUpdate = updateInfo != null;
+                        return SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: hasUpdate ? Colors.teal.shade800 : Colors.indigo.shade700,
+                              backgroundColor: hasUpdate ? Colors.teal.shade50 : null,
+                              side: BorderSide(
+                                color: hasUpdate ? Colors.teal.shade400 : Colors.indigo.shade200,
+                              ),
+                            ),
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              checkAndPromptForAppUpdate(
+                                context,
+                                forceCheck: true,
+                                showUpToDateToast: true,
+                              );
+                            },
+                            icon: Icon(hasUpdate ? Icons.system_update : Icons.update),
+                            label: Text(
+                              hasUpdate
+                                  ? 'Update Available (v${updateInfo.latestVersion})'
+                                  : 'Check for App Updates',
                             ),
                           ),
-                          onPressed: () {
-                            Navigator.pop(ctx);
-                            checkAndPromptForAppUpdate(
-                              context,
-                              forceCheck: true,
-                              showUpToDateToast: true,
-                            );
-                          },
-                          icon: Icon(hasUpdate ? Icons.system_update : Icons.update),
-                          label: Text(
-                            hasUpdate
-                                ? 'Update Available (v${updateInfo.latestVersion})'
-                                : 'Check for App Updates',
-                          ),
-                        ),
-                      );
-                    },
-                  ),
+                        );
+                      },
+                    ),
+                  ],
                   const SizedBox(height: 8),
                   SizedBox(
                     width: double.infinity,
@@ -1684,6 +2020,7 @@ class _TopBarActionButton extends StatelessWidget {
   final VoidCallback onPressed;
 
   const _TopBarActionButton({
+    super.key,
     required this.icon,
     required this.tooltip,
     required this.iconColor,

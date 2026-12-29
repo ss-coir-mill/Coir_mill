@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../services/format_service.dart';
+import 'app_standard_dropdown.dart';
 import 'form_validation_helper.dart';
 
 class PaymentSplitEntry {
@@ -244,29 +245,26 @@ class PaymentSplitsEditor extends StatelessWidget {
               child: LayoutBuilder(
                 builder: (ctx, box) {
                   final bool rowNeedsRequired = requirePositiveAmounts || entries.length > 1 || row.amount > 0;
-                  final accField = DropdownButtonFormField<int?>(
+                  final accField = AppStandardDropdown<int?>(
                     key: Key('${keyPrefix}_acc_$i'),
                     value: matchedId,
-                    isExpanded: true,
-                    decoration: appInputDecoration(
-                      label: entries.length > 1 ? 'Account #${i + 1}' : 'Payment Account',
-                      required: rowNeedsRequired,
-                      hintText: 'Select account',
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                    ),
+                    items: accIds.cast<int?>(),
+                    labelText: entries.length > 1 ? 'Account #${i + 1}' : 'Payment Account',
+                    hintText: 'Select account',
+                    isRequired: rowNeedsRequired,
+                    enabled: !readOnly,
                     validator: rowNeedsRequired
                         ? (val) => (val == null && (row.paymentAccountName ?? '').trim().isEmpty)
                             ? 'Select payment account'
                             : null
                         : null,
-                    items: accounts.map((a) {
-                      final id = (a['id'] as num?)?.toInt();
-                      return DropdownMenuItem<int?>(
-                        value: id,
-                        child: Text(_accLabel(a), overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
+                    itemLabel: (id) {
+                      final match = accounts.firstWhere(
+                        (a) => (a['id'] as num?)?.toInt() == id,
+                        orElse: () => <String, dynamic>{},
                       );
-                    }).toList(),
+                      return match.isNotEmpty ? _accLabel(match) : 'Account #$id';
+                    },
                     onChanged: readOnly
                         ? null
                         : (val) {
@@ -347,21 +345,15 @@ class PaymentSplitsEditor extends StatelessWidget {
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               if (showPaymentMode && modeOptions.isNotEmpty)
-                                DropdownButtonFormField<String>(
+                                AppStandardDropdown<String>(
                                   key: Key('${keyPrefix}_mode_$i'),
                                   value: (row.paymentMode != null && modeOptions.contains(row.paymentMode))
                                       ? row.paymentMode
                                       : modeOptions.first,
-                                  isExpanded: true,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Mode',
-                                    border: OutlineInputBorder(),
-                                    isDense: true,
-                                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                  ),
-                                  items: modeOptions
-                                      .map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))))
-                                      .toList(),
+                                  items: modeOptions,
+                                  labelText: 'Mode',
+                                  hintText: 'Select Mode',
+                                  enabled: !readOnly,
                                   onChanged: readOnly
                                       ? null
                                       : (val) {
@@ -408,21 +400,15 @@ class PaymentSplitsEditor extends StatelessWidget {
                             children: [
                               if (showPaymentMode && modeOptions.isNotEmpty)
                                 Expanded(
-                                  child: DropdownButtonFormField<String>(
+                                  child: AppStandardDropdown<String>(
                                     key: Key('${keyPrefix}_mode_$i'),
                                     value: (row.paymentMode != null && modeOptions.contains(row.paymentMode))
                                         ? row.paymentMode
                                         : modeOptions.first,
-                                    isExpanded: true,
-                                    decoration: const InputDecoration(
-                                      labelText: 'Mode',
-                                      border: OutlineInputBorder(),
-                                      isDense: true,
-                                      contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                    ),
-                                    items: modeOptions
-                                        .map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))))
-                                        .toList(),
+                                    items: modeOptions,
+                                    labelText: 'Mode',
+                                    hintText: 'Select Mode',
+                                    enabled: !readOnly,
                                     onChanged: readOnly
                                         ? null
                                         : (val) {

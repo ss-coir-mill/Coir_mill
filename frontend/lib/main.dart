@@ -5,10 +5,13 @@ import 'package:provider/provider.dart';
 import 'services/api_service.dart';
 import 'services/sync_service.dart';
 import 'services/format_service.dart';
+import 'services/local_notification_service.dart';
 import 'providers/company_provider.dart';
 import 'screens/login_screen.dart';
 import 'screens/dashboard_screen.dart';
+import 'screens/organization_home_screen.dart';
 import 'screens/company_select_screen.dart';
+import 'screens/notifications_center_screen.dart';
 import 'screens/admin/super_admin_landing_screen.dart';
 
 void main() async {
@@ -52,6 +55,7 @@ void main() async {
 }
 
 class MyApp extends StatefulWidget {
+  static final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
   const MyApp({super.key});
 
   @override
@@ -59,14 +63,24 @@ class MyApp extends StatefulWidget {
 }
 
 class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
+  StreamSubscription<Map<String, dynamic>>? _notifTapSub;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    LocalNotificationService.instance.initialize();
+    _notifTapSub = LocalNotificationService.instance.onNotificationTap.listen((payload) {
+      final navCtx = MyApp.navigatorKey.currentContext;
+      if (navCtx != null && navCtx.mounted) {
+        NotificationsCenterScreen.openNotificationPayload(navCtx, payload);
+      }
+    });
   }
 
   @override
   void dispose() {
+    _notifTapSub?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -85,6 +99,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     return Consumer2<CompanyProvider, FormatService>(
       builder: (context, company, format, _) {
         return MaterialApp(
+          navigatorKey: MyApp.navigatorKey,
           title: (company.currentCompanyId != null && company.companyName != 'Account Manager' && company.companyName != 'Trakly')
               ? company.companyName
               : ((company.currentOrgName != null && company.currentOrgName!.trim().isNotEmpty)
@@ -113,7 +128,9 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
                   ? const SuperAdminLandingScreen()
                   : (company.currentCompanyId != null
                       ? const DashboardScreen()
-                      : const CompanySelectScreen(isFirstLogin: true))),
+                      : ((company.isOrgAdmin && company.availableOrganisations.isNotEmpty)
+                          ? OrganizationHomeScreen(initialOrganisationId: company.currentOrgId)
+                          : const CompanySelectScreen(isFirstLogin: true)))),
         );
       },
     );

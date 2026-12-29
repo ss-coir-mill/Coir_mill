@@ -5831,23 +5831,26 @@ class ApiService {
 
 
 
-  Future<bool> uploadLogo(String filePath) async {
+  Future<String?> uploadLogoBytes(
+    Uint8List bytes,
+    String fileName, {
+    int? companyId,
+  }) async {
     try {
-      final file = File(filePath);
-      if (!file.existsSync()) return false;
-
       await initBaseUrl();
       final uri = Uri.parse('$_baseUrl/config/company/logo');
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString('jwt_token') ?? '';
-      final compId = await _getCompanyId() ?? 1;
+      final compId = companyId ?? await _getCompanyId() ?? 1;
 
       final request = http.MultipartRequest('POST', uri);
       if (token.isNotEmpty) {
         request.headers['Authorization'] = 'Bearer $token';
       }
       request.headers['X-Company-ID'] = compId.toString();
-      request.files.add(await http.MultipartFile.fromPath('file', filePath));
+      request.files.add(
+        http.MultipartFile.fromBytes('file', bytes, filename: fileName),
+      );
 
       final streamedRes = await request.send().timeout(const Duration(seconds: 45));
       final res = await http.Response.fromStream(streamedRes);
@@ -5860,12 +5863,28 @@ class ApiService {
             serverLogoUrl = (decoded['file_url'] ?? decoded['logo_filename'])?.toString();
           }
         } catch (_) {}
-
-        final resolvedLogo = (serverLogoUrl != null && serverLogoUrl.isNotEmpty) ? serverLogoUrl : filePath;
-        await _db.update('companies', {'logo_filename': resolvedLogo}, compId);
-        return true;
+        if (serverLogoUrl != null && serverLogoUrl.isNotEmpty) {
+          try {
+            await _db.update('companies', {'logo_filename': serverLogoUrl}, compId);
+          } catch (_) {}
+        }
+        return serverLogoUrl ?? '';
       }
-      debugPrint('[ApiService] uploadLogo failed: ${res.statusCode} ${res.body}');
+      debugPrint('[ApiService] uploadLogoBytes failed: ${res.statusCode} ${res.body}');
+    } catch (e) {
+      debugPrint('[ApiService] uploadLogoBytes error: $e');
+    }
+    return null;
+  }
+
+  Future<bool> uploadLogo(String filePath) async {
+    try {
+      final file = File(filePath);
+      if (!file.existsSync()) return false;
+      final bytes = await file.readAsBytes();
+      final name = filePath.split(RegExp(r'[/\\]')).last;
+      final url = await uploadLogoBytes(bytes, name.isEmpty ? 'company_logo.png' : name);
+      return url != null;
     } catch (e) {
       debugPrint('[ApiService] uploadLogo error: $e');
     }
@@ -5889,6 +5908,8 @@ class ApiService {
     }
 
     if (trimmed.startsWith('/auth/') ||
+        trimmed.startsWith('/hr/') ||
+        trimmed.startsWith('/ledger/') ||
         trimmed.startsWith('/config/') ||
         trimmed.startsWith('/uploads/') ||
         trimmed.startsWith('/documents/') ||
@@ -5899,6 +5920,8 @@ class ApiService {
 
     if (trimmed.startsWith('uploads/') ||
         trimmed.startsWith('documents/') ||
+        trimmed.startsWith('hr/') ||
+        trimmed.startsWith('ledger/') ||
         trimmed.startsWith('auth/') ||
         trimmed.startsWith('config/')) {
       return '$_baseUrl/$trimmed';
@@ -5941,6 +5964,40 @@ class ApiService {
   }
 
 
+
+  Future<String?> uploadProfilePictureBytes(
+    Uint8List bytes,
+    String fileName,
+  ) async {
+    try {
+      await initBaseUrl();
+      final uri = Uri.parse('$_baseUrl/auth/profile/picture');
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('jwt_token') ?? '';
+      final request = http.MultipartRequest('POST', uri);
+      request.headers['Authorization'] = 'Bearer $token';
+      request.files.add(
+        http.MultipartFile.fromBytes(
+          'file',
+          bytes,
+          filename: fileName.isNotEmpty ? fileName : 'profile.jpg',
+        ),
+      );
+      final streamedRes = await request.send().timeout(const Duration(seconds: 35));
+      final res = await http.Response.fromStream(streamedRes);
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map<String, dynamic> && data['profile_pic'] != null) {
+          final picUrl = data['profile_pic'].toString();
+          await prefs.setString('user_profile_pic', picUrl);
+          return picUrl;
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] uploadProfilePictureBytes error: $e');
+    }
+    return null;
+  }
 
   /// Uploads user profile picture to backend and caches it locally.
 
@@ -6397,6 +6454,166 @@ class ApiService {
       'holiday_additional_pay_mode': 'None',
       'holiday_additional_pay_value': 0.0,
     };
+  }
+
+  Future<Map<String, dynamic>?> getNotificationActionConfigs({
+    String scope = 'company',
+    int? organisationId,
+    int? companyId,
+  }) async {
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final qp = <String, String>{'scope': scope};
+    if (organisationId != null) qp['organisation_id'] = '$organisationId';
+    if (companyId != null) qp['company_id'] = '$companyId';
+    final uri = Uri.parse('$_baseUrl/api/v1/inapp-notifications/action-config').replace(queryParameters: qp);
+    final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    if (res.statusCode == 200) {
+      final decoded = jsonDecode(res.body);
+      return decoded is Map<String, dynamic> ? decoded : null;
+    }
+    throw Exception(_parseApiError(res, 'Failed to load notification configuration'));
+  }
+
+  Future<Map<String, dynamic>?> saveNotificationActionConfigs({
+    required String scope,
+    int? organisationId,
+    int? companyId,
+    required List<Map<String, dynamic>> items,
+  }) async {
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final uri = Uri.parse('$_baseUrl/api/v1/inapp-notifications/action-config');
+    final res = await http
+        .put(
+          uri,
+          headers: headers,
+          body: jsonEncode({
+            'scope': scope,
+            if (organisationId != null) 'organisation_id': organisationId,
+            if (companyId != null) 'company_id': companyId,
+            'items': items,
+          }),
+        )
+        .timeout(const Duration(seconds: 25));
+    if (res.statusCode == 200) {
+      final decoded = jsonDecode(res.body);
+      return decoded is Map<String, dynamic> ? decoded : null;
+    }
+    throw Exception(_parseApiError(res, 'Failed to save notification configuration'));
+  }
+
+  Future<Uint8List> downloadMediaBytes(String rawPath) async {
+    await initBaseUrl();
+    final resolved = resolveMediaUrl(rawPath);
+    if (resolved.isEmpty) {
+      throw Exception('Invalid media path');
+    }
+    if (!resolved.startsWith('http://') && !resolved.startsWith('https://')) {
+      final f = File(resolved);
+      if (f.existsSync()) {
+        return await f.readAsBytes();
+      }
+      throw Exception('Media file not found');
+    }
+    final headers = await _getHeaders();
+    final res = await http.get(Uri.parse(resolved), headers: headers).timeout(const Duration(seconds: 30));
+    if (res.statusCode == 200) {
+      return res.bodyBytes;
+    }
+    throw Exception('Download failed (HTTP ${res.statusCode})');
+  }
+
+  Future<Map<String, dynamic>> uploadLedgerAttachmentBytes(
+    Uint8List bytes,
+    String fileName,
+  ) async {
+    await initBaseUrl();
+    final headers = Map<String, String>.from(await _getHeaders())..remove('Content-Type');
+    final uri = Uri.parse('$_baseUrl/ledger/transactions/upload-attachment');
+    final request = http.MultipartRequest('POST', uri);
+    request.headers.addAll(headers);
+    request.files.add(
+      http.MultipartFile.fromBytes(
+        'file',
+        bytes,
+        filename: fileName.isNotEmpty ? fileName : 'attachment.bin',
+      ),
+    );
+    final streamed = await request.send().timeout(const Duration(seconds: 40));
+    final res = await http.Response.fromStream(streamed);
+    if (res.statusCode == 200 || res.statusCode == 201) {
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map<String, dynamic>) {
+        return decoded;
+      }
+      throw Exception('Unexpected attachment upload response');
+    }
+    throw Exception(_parseApiError(res, 'Failed to upload supporting document'));
+  }
+
+  Future<Map<String, dynamic>?> addEmployeeReturningRecord(Map<String, dynamic> data) async {
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final res = await http
+        .post(
+          Uri.parse('$_baseUrl/hr/employees'),
+          headers: headers,
+          body: jsonEncode(data),
+        )
+        .timeout(const Duration(seconds: 25));
+    if (res.statusCode == 200 || res.statusCode == 201) {
+      SyncService.dataChangeNotifier.value++;
+      final decoded = jsonDecode(res.body);
+      return decoded is Map<String, dynamic> ? decoded : null;
+    }
+    throw Exception(_parseApiError(res, 'Failed to add employee'));
+  }
+
+  Future<String?> uploadEmployeeProfilePictureBytes(
+    int employeeId,
+    Uint8List bytes,
+    String fileName,
+  ) async {
+    await initBaseUrl();
+    final headers = Map<String, String>.from(await _getHeaders())..remove('Content-Type');
+    final uri = Uri.parse('$_baseUrl/hr/employees/$employeeId/profile-picture');
+    final request = http.MultipartRequest('POST', uri);
+    request.headers.addAll(headers);
+    request.files.add(
+      http.MultipartFile.fromBytes(
+        'file',
+        bytes,
+        filename: fileName.isNotEmpty ? fileName : 'employee.jpg',
+      ),
+    );
+    final streamed = await request.send().timeout(const Duration(seconds: 35));
+    final res = await http.Response.fromStream(streamed);
+    if (res.statusCode == 200) {
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map<String, dynamic>) {
+        SyncService.dataChangeNotifier.value++;
+        return decoded['profile_pic']?.toString();
+      }
+      return null;
+    }
+    throw Exception(_parseApiError(res, 'Failed to upload employee picture'));
+  }
+
+  Future<bool> deleteEmployeeProfilePicture(int employeeId) async {
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final res = await http
+        .delete(
+          Uri.parse('$_baseUrl/hr/employees/$employeeId/profile-picture'),
+          headers: headers,
+        )
+        .timeout(const Duration(seconds: 20));
+    if (res.statusCode == 200) {
+      SyncService.dataChangeNotifier.value++;
+      return true;
+    }
+    throw Exception(_parseApiError(res, 'Failed to remove employee picture'));
   }
 
   Future<bool> addEmployee(Map<String, dynamic> data) async {
@@ -12020,6 +12237,25 @@ class ApiService {
       debugPrint('[ApiService] getActiveDesignations error: $e');
     }
     return getConfigList('Designation', const []);
+  }
+
+  Future<List<String>> getHrLookupValues(String category, {bool activeOnly = true}) async {
+    try {
+      final configs = await getAppConfigurations(
+        category: category,
+        status: activeOnly ? 'Active' : null,
+      );
+      final list = _dedupeNonEmptyStrings(configs.map((c) => c['name']));
+      if (list.isNotEmpty) {
+        return list;
+      }
+    } catch (e) {
+      debugPrint('[ApiService] getHrLookupValues($category) error: $e');
+    }
+    if (category.trim().toLowerCase() == 'employee type') {
+      return await getActiveEmployeeTypes();
+    }
+    return getConfigList(category, const []);
   }
 
   /// Centralized active Employee Type lookup shared across Employees, Attendance & Payroll.
@@ -20487,13 +20723,20 @@ class ApiService {
     };
   }
 
-  Future<Map<String, dynamic>?> getCompanyDashboardSummary({int? companyId}) async {
+  Future<Map<String, dynamic>?> getCompanyDashboardSummary({
+    int? companyId,
+    String? fromDate,
+    String? toDate,
+  }) async {
     try {
       await initBaseUrl();
       var headers = await _getAuthHeadersWithCompany(companyId: companyId);
-      final qp = companyId != null ? {'company_id': '$companyId'} : null;
+      final qp = <String, String>{};
+      if (companyId != null) qp['company_id'] = '$companyId';
+      if (fromDate != null && fromDate.isNotEmpty) qp['from_date'] = fromDate;
+      if (toDate != null && toDate.isNotEmpty) qp['to_date'] = toDate;
       final uri = Uri.parse('$_baseUrl/api/v1/dashboard/company-summary')
-          .replace(queryParameters: qp);
+          .replace(queryParameters: qp.isNotEmpty ? qp : null);
       var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
       if (res.statusCode == 401 && await _trySilentReauthHttp()) {
         headers = await _getAuthHeadersWithCompany(companyId: companyId);
@@ -20506,13 +20749,20 @@ class ApiService {
     return null;
   }
 
-  Future<Map<String, dynamic>?> getOrganizationDashboardSummary({int? organisationId}) async {
+  Future<Map<String, dynamic>?> getOrganizationDashboardSummary({
+    int? organisationId,
+    String? fromDate,
+    String? toDate,
+  }) async {
     try {
       await initBaseUrl();
       var headers = await _getAuthHeadersWithCompany();
-      final qp = organisationId != null ? {'organisation_id': '$organisationId'} : null;
+      final qp = <String, String>{};
+      if (organisationId != null) qp['organisation_id'] = '$organisationId';
+      if (fromDate != null && fromDate.isNotEmpty) qp['from_date'] = fromDate;
+      if (toDate != null && toDate.isNotEmpty) qp['to_date'] = toDate;
       final uri = Uri.parse('$_baseUrl/api/v1/dashboard/organization-summary')
-          .replace(queryParameters: qp);
+          .replace(queryParameters: qp.isNotEmpty ? qp : null);
       var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 25));
       if (res.statusCode == 401 && await _trySilentReauthHttp()) {
         headers = await _getAuthHeadersWithCompany();

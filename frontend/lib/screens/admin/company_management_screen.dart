@@ -1,7 +1,10 @@
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import '../../services/api_service.dart';
 import '../../providers/company_provider.dart';
+import '../../widgets/app_standard_dropdown.dart';
 import '../../widgets/custom_scaffold.dart';
 import '../../widgets/form_validation_helper.dart';
 import 'organization_management_screen.dart';
@@ -59,6 +62,8 @@ class CompanyManagementScreen extends StatefulWidget {
     final descCtrl = TextEditingController();
 
     bool isSubmitting = false;
+    Uint8List? pickedLogoBytes;
+    String? pickedLogoName;
     final coordinator = FormValidationCoordinator();
 
     if (!context.mounted) {
@@ -100,21 +105,22 @@ class CompanyManagementScreen extends StatefulWidget {
                     const SizedBox(height: 8),
                     ValidationSummaryBanner(coordinator: coordinator),
                     if (orgs.isNotEmpty && cp.isSuperAdmin && orgs.length > 1) ...[
-                      DropdownButtonFormField<int>(
+                      AppStandardDropdown<int>(
                         value: selectedOrg,
-                        isExpanded: true,
-                        decoration: appInputDecoration(
-                          label: 'Organization',
-                          required: true,
-                        ),
-                        items: orgs.map((o) {
-                          final oid = o['id'] is int ? o['id'] as int : int.parse(o['id'].toString());
-                          final oname = o['name']?.toString() ?? 'Organization $oid';
-                          return DropdownMenuItem<int>(
-                            value: oid,
-                            child: Text(oname, overflow: TextOverflow.ellipsis),
+                        items: orgs
+                            .map((o) => o['id'] is int ? o['id'] as int : int.parse(o['id'].toString()))
+                            .toList(),
+                        labelText: 'Organization',
+                        hintText: 'Select Organization',
+                        isRequired: true,
+                        enabled: !isSubmitting,
+                        itemLabel: (oid) {
+                          final o = orgs.firstWhere(
+                            (item) => (item['id'] is int ? item['id'] as int : int.parse(item['id'].toString())) == oid,
+                            orElse: () => {},
                           );
-                        }).toList(),
+                          return o['name']?.toString() ?? 'Organization $oid';
+                        },
                         validator: (v) => AppValidators.requiredDropdown(v, 'Organization'),
                         onChanged: isSubmitting
                             ? null
@@ -166,6 +172,57 @@ class CompanyManagementScreen extends StatefulWidget {
                         hintText: 'e.g. SS Enterprises',
                       ),
                       validator: (v) => AppValidators.requiredText(v, 'Company Name'),
+                    ),
+                    const SizedBox(height: 12),
+
+                    Row(
+                      children: [
+                        CircleAvatar(
+                          radius: 24,
+                          backgroundColor: Colors.teal.shade50,
+                          backgroundImage: pickedLogoBytes != null
+                              ? MemoryImage(pickedLogoBytes!)
+                              : null,
+                          child: pickedLogoBytes == null
+                              ? Icon(Icons.business, color: Colors.teal.shade700)
+                              : null,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              OutlinedButton.icon(
+                                icon: const Icon(Icons.upload_file, size: 16),
+                                label: Text(pickedLogoBytes == null ? 'Upload Company Logo' : 'Change Logo'),
+                                onPressed: isSubmitting
+                                    ? null
+                                    : () async {
+                                        final XFile? img = await ImagePicker().pickImage(source: ImageSource.gallery);
+                                        if (img != null) {
+                                          final bytes = await img.readAsBytes();
+                                          setDialogState(() {
+                                            pickedLogoBytes = bytes;
+                                            pickedLogoName = img.name.isNotEmpty ? img.name : 'company_logo.png';
+                                          });
+                                        }
+                                      },
+                              ),
+                              if (pickedLogoBytes != null)
+                                TextButton(
+                                  onPressed: isSubmitting
+                                      ? null
+                                      : () => setDialogState(() {
+                                            pickedLogoBytes = null;
+                                            pickedLogoName = null;
+                                          }),
+                                  child: const Text('Remove'),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 12),
 
@@ -290,6 +347,20 @@ class CompanyManagementScreen extends StatefulWidget {
                         managingDirectorName: ownerCtrl.text.trim(),
                         description: descCtrl.text.trim(),
                       );
+
+                      final createdCid = res?['id'] is int
+                          ? res!['id'] as int
+                          : int.tryParse(res?['id']?.toString() ?? '');
+                      if (pickedLogoBytes != null &&
+                          pickedLogoName != null &&
+                          createdCid != null &&
+                          !(res?.containsKey('error') ?? true)) {
+                        await api.uploadLogoBytes(
+                          pickedLogoBytes!,
+                          pickedLogoName!,
+                          companyId: createdCid,
+                        );
+                      }
 
                       if (ctx.mounted) {
                         Navigator.pop(ctx);
@@ -442,6 +513,9 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
         ? comp['organisation_id'] as int
         : int.tryParse(comp['organisation_id']?.toString() ?? '');
 
+    Uint8List? pickedLogoBytes;
+    String? pickedLogoName;
+    String? existingLogoUrl = comp['logo_filename']?.toString();
     final coordinator = FormValidationCoordinator();
     showDialog<void>(
       context: context,
@@ -471,21 +545,21 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                     const SizedBox(height: 8),
                     ValidationSummaryBanner(coordinator: coordinator),
                     if (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin) ...[
-                      DropdownButtonFormField<int>(
+                      AppStandardDropdown<int>(
                         value: currentOrg,
-                        isExpanded: true,
-                        decoration: appInputDecoration(
-                          label: 'Organization',
-                          required: true,
-                        ),
-                        items: _organisations.map((o) {
-                          final oid = o['id'] is int ? o['id'] as int : int.parse(o['id'].toString());
-                          final oname = o['name']?.toString() ?? 'Organization $oid';
-                          return DropdownMenuItem<int>(
-                            value: oid,
-                            child: Text(oname, overflow: TextOverflow.ellipsis),
+                        items: _organisations
+                            .map((o) => o['id'] is int ? o['id'] as int : int.parse(o['id'].toString()))
+                            .toList(),
+                        labelText: 'Organization',
+                        hintText: 'Select Organization',
+                        isRequired: true,
+                        itemLabel: (oid) {
+                          final o = _organisations.firstWhere(
+                            (item) => (item['id'] is int ? item['id'] as int : int.parse(item['id'].toString())) == oid,
+                            orElse: () => {},
                           );
-                        }).toList(),
+                          return o['name']?.toString() ?? 'Organization $oid';
+                        },
                         validator: (v) => AppValidators.requiredDropdown(v, 'Organization'),
                         onChanged: (val) {
                           setDialogState(() => currentOrg = val);
@@ -534,6 +608,48 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                       ),
                       validator: (v) => AppValidators.requiredText(v, 'Company Name'),
                     ),
+                    const SizedBox(height: 12),
+
+                    Builder(builder: (_) {
+                      final ImageProvider? existingImg = pickedLogoBytes != null
+                          ? MemoryImage(pickedLogoBytes!)
+                          : _api.buildMediaImageProvider(existingLogoUrl);
+                      return Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 24,
+                            backgroundColor: Colors.teal.shade50,
+                            backgroundImage: existingImg,
+                            child: existingImg == null
+                                ? Icon(Icons.business, color: Colors.teal.shade700)
+                                : null,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: [
+                                OutlinedButton.icon(
+                                  icon: const Icon(Icons.upload_file, size: 16),
+                                  label: Text(existingImg == null ? 'Upload Company Logo' : 'Change Logo'),
+                                  onPressed: () async {
+                                    final XFile? img = await ImagePicker().pickImage(source: ImageSource.gallery);
+                                    if (img != null) {
+                                      final bytes = await img.readAsBytes();
+                                      setDialogState(() {
+                                        pickedLogoBytes = bytes;
+                                        pickedLogoName = img.name.isNotEmpty ? img.name : 'company_logo.png';
+                                      });
+                                    }
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      );
+                    }),
                     const SizedBox(height: 12),
 
                     TextFormField(
@@ -649,6 +765,20 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                   managingDirectorName: ownerCtrl.text.trim(),
                   description: descCtrl.text.trim(),
                 );
+                if (pickedLogoBytes != null && pickedLogoName != null) {
+                  await _api.uploadLogoBytes(
+                    pickedLogoBytes!,
+                    pickedLogoName!,
+                    companyId: compId,
+                  );
+                }
+                if (mounted) {
+                  final cp = Provider.of<CompanyProvider>(context, listen: false);
+                  if (cp.currentCompanyId == compId) {
+                    await cp.fetchCompanyInfo(_api);
+                    await cp.refreshProfile(_api);
+                  }
+                }
                 await _loadData();
               },
               child: const Text('Save Changes'),
@@ -913,37 +1043,29 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                   builder: (context, constraints) {
                     final isCompact = constraints.maxWidth < 768;
 
-                    final orgSelector = DropdownButton<int?>(
+                    final visibleOrgs = _organisations.where((o) {
+                      final cp = Provider.of<CompanyProvider>(context, listen: false);
+                      if (cp.isSuperAdmin || cp.currentOrgId == null) return true;
+                      final oid = o['id'] is int ? o['id'] as int : int.tryParse(o['id']?.toString() ?? '');
+                      return oid == cp.currentOrgId;
+                    }).toList();
+                    final bool showAllOrgs = Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin;
+                    final orgSelector = AppStandardDropdown<int?>(
                       value: _selectedOrgId,
-                      isExpanded: true,
-                      hint: const Text('All Organisations', overflow: TextOverflow.ellipsis),
-                      underline: const SizedBox(),
-                      items: [
-                        if (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin)
-                          const DropdownMenuItem<int?>(
-                            value: null,
-                            child: Text(
-                              'All Organisations',
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontWeight: FontWeight.bold),
-                            ),
-                          ),
-                        ..._organisations.where((o) {
-                          final cp = Provider.of<CompanyProvider>(context, listen: false);
-                          if (cp.isSuperAdmin || cp.currentOrgId == null) return true;
-                          final oid = o['id'] is int ? o['id'] as int : int.tryParse(o['id']?.toString() ?? '');
-                          return oid == cp.currentOrgId;
-                        }).map((o) {
-                          final oid = o['id'] is int ? o['id'] as int : int.parse(o['id'].toString());
-                          return DropdownMenuItem<int?>(
-                            value: oid,
-                            child: Text(
-                              o['name']?.toString() ?? 'Org #$oid',
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          );
-                        }),
+                      items: <int?>[
+                        if (showAllOrgs) null,
+                        ...visibleOrgs.map((o) => o['id'] is int ? o['id'] as int : int.parse(o['id'].toString())),
                       ],
+                      labelText: 'Organization',
+                      hintText: 'All Organisations',
+                      itemLabel: (oid) {
+                        if (oid == null) return 'All Organisations';
+                        final o = visibleOrgs.firstWhere(
+                          (item) => (item['id'] is int ? item['id'] as int : int.parse(item['id'].toString())) == oid,
+                          orElse: () => {},
+                        );
+                        return o['name']?.toString() ?? 'Org #$oid';
+                      },
                       onChanged: (val) {
                         setState(() => _selectedOrgId = val);
                         _loadData();

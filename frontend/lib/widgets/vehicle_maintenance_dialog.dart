@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import 'package:file_picker/file_picker.dart';
 import '../services/api_service.dart';
 import '../services/format_service.dart';
+import 'app_standard_dropdown.dart';
 import 'contextual_lookup_dropdown.dart';
 import 'form_validation_helper.dart';
 
@@ -302,25 +303,21 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
                         Row(
                           children: [
                             Expanded(
-                              child: DropdownButtonFormField<int>(
-                                isExpanded: true,
-                                value: _vehicleId,
-                                decoration: appInputDecoration(
-                                  label: 'Select Vehicle',
-                                  required: true,
-                                  hintText: 'Choose vehicle',
-                                ),
-                                items: _vehicles
-                                    .map(
-                                      (v) => DropdownMenuItem<int>(
-                                        value: v['id'],
-                                        child: Text(
-                                          "${v['vehicle_number']} ${v['vehicle_name'] ?? ''}",
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                    )
-                                    .toList(),
+                              child: AppStandardDropdown<int>(
+                                value: _vehicles.any((v) => v['id'] == _vehicleId)
+                                    ? _vehicleId
+                                    : null,
+                                items: _vehicles.map((v) => v['id'] as int).toList(),
+                                labelText: 'Select Vehicle',
+                                hintText: 'Choose Vehicle',
+                                isRequired: true,
+                                itemLabel: (id) {
+                                  final v = _vehicles.firstWhere(
+                                    (m) => m['id'] == id,
+                                    orElse: () => <String, dynamic>{},
+                                  );
+                                  return "${v['vehicle_number'] ?? ''} ${v['vehicle_name'] ?? ''}".trim();
+                                },
                                 onChanged: (val) =>
                                     setState(() => _vehicleId = val),
                                 validator: (v) => AppValidators.requiredDropdown(v, 'Vehicle'),

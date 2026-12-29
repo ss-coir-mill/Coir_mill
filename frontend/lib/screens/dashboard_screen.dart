@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/sync_service.dart';
 import '../services/api_service.dart';
+import '../services/format_service.dart';
 import '../widgets/custom_scaffold.dart';
 import '../widgets/device_permission_onboarding_dialog.dart';
 import 'package:intl/intl.dart';
@@ -11,10 +12,8 @@ import 'inventory_screen.dart';
 import 'billing_screen.dart';
 import 'assets/universal_asset_home_screen.dart';
 import 'daily_ledger_screen.dart';
-import 'organization_dashboard_screen.dart';
 import '../providers/company_provider.dart';
 import '../services/asset_report_service.dart';
-import '../services/format_service.dart';
 import '../widgets/app_update_dialog.dart';
 import '../widgets/expiry_notifications_panel.dart';
 
@@ -28,9 +27,7 @@ class DashboardScreen extends StatefulWidget {
 class _DashboardScreenState extends State<DashboardScreen> {
   final AssetReportService _assetReportService = AssetReportService();
   Map<String, dynamic>? _expiryData;
-  Map<String, dynamic>? _companySummary;
   bool _isLoadingExpiries = false;
-  bool _isLoadingSummary = false;
   int? _lastLoadedCompanyId;
   bool _loadedOnce = false;
   bool _checkedOnboarding = false;
@@ -42,7 +39,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _syncListener = () {
       if (mounted) {
         _loadExpiryNotifications();
-        _loadCompanySummary();
       }
     };
     SyncService.dataChangeNotifier.addListener(_syncListener!);
@@ -81,35 +77,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
     super.didChangeDependencies();
     final company = Provider.of<CompanyProvider>(context);
     final cid = company.currentCompanyId;
-    if (!_loadedOnce || _lastLoadedCompanyId != cid) {
+    if (_canViewAssetExpiries(company) && (!_loadedOnce || _lastLoadedCompanyId != cid)) {
       _loadedOnce = true;
       _lastLoadedCompanyId = cid;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        _loadCompanySummary();
-        if (_canViewAssetExpiries(company)) {
-          _loadExpiryNotifications();
-        }
+        if (mounted) _loadExpiryNotifications();
       });
-    }
-  }
-
-  Future<void> _loadCompanySummary() async {
-    if (!mounted) return;
-    final company = Provider.of<CompanyProvider>(context, listen: false);
-    final cid = company.currentCompanyId;
-    if (cid == null) return;
-    setState(() => _isLoadingSummary = true);
-    try {
-      final api = Provider.of<ApiService>(context, listen: false);
-      final data = await api.getCompanyDashboardSummary(companyId: cid);
-      if (!mounted) return;
-      setState(() {
-        if (data != null) _companySummary = data;
-        _isLoadingSummary = false;
-      });
-    } catch (_) {
-      if (mounted) setState(() => _isLoadingSummary = false);
     }
   }
 
@@ -138,49 +111,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final totalAlerts = (_expiryData?['total_alerts'] as num?)?.toInt() ?? 0;
 
     return CustomScaffold(
-      title: "Dashboard",
-      actions: [
-        if (canViewAssets)
-          IconButton(
-            tooltip: 'Expiry Date Notifications',
-            onPressed: () => ExpiryNotificationsPanel.showFullDialog(
-              context,
-              expiryData: _expiryData,
-              onRefresh: _loadExpiryNotifications,
-              onAssetUpdated: _loadExpiryNotifications,
-            ),
-            icon: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                Icon(
-                  totalAlerts > 0 ? Icons.notifications_active : Icons.notifications_outlined,
-                ),
-                if (totalAlerts > 0)
-                  Positioned(
-                    right: -6,
-                    top: -4,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                      decoration: BoxDecoration(
-                        color: Colors.red.shade600,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
-                      child: Text(
-                        totalAlerts > 99 ? '99+' : '$totalAlerts',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 9.5,
-                          fontWeight: FontWeight.bold,
-                        ),
-                        textAlign: TextAlign.center,
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-      ],
+      title: "Home",
       body: LayoutBuilder(
         builder: (context, constraints) {
           final width = constraints.maxWidth;
@@ -199,7 +130,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 children: [
                   const AppUpdateBanner(),
                   _buildSyncDatabaseBanner(context),
-                  _buildCompanyKpiSummarySection(context, company),
                   if (canViewAssets && totalAlerts > 0) ...[
                     const SizedBox(height: 12),
                     ExpiryNotificationsPanel(
@@ -480,151 +410,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ),
         );
       },
-    );
-  }
-
-  Widget _buildCompanyKpiSummarySection(
-    BuildContext context,
-    CompanyProvider company,
-  ) {
-    final summary = _companySummary;
-    final showOrgBtn = company.isOrgAdmin || company.hasSuperAdminAuthority;
-    if (summary == null && !_isLoadingSummary && !showOrgBtn) {
-      return const SizedBox.shrink();
-    }
-    final fin = summary?['finance'] is Map ? Map<String, dynamic>.from(summary!['finance']) : null;
-    final hr = summary?['hr'] is Map ? Map<String, dynamic>.from(summary!['hr']) : null;
-    final inv = summary?['inventory'] is Map ? Map<String, dynamic>.from(summary!['inventory']) : null;
-    final ast = summary?['assets'] is Map ? Map<String, dynamic>.from(summary!['assets']) : null;
-
-    final tiles = <Widget>[
-      if (fin != null)
-        _buildMiniKpiCard(
-          'Sales / Outstanding',
-          FormatService.formatCurrency(fin['sales_total'] ?? 0),
-          'Due: ${FormatService.formatCurrency(fin['sales_outstanding'] ?? 0)}',
-          Icons.trending_up,
-          Colors.green.shade700,
-        ),
-      if (fin != null)
-        _buildMiniKpiCard(
-          'Purchases / Cash & Bank',
-          FormatService.formatCurrency(fin['purchases_total'] ?? 0),
-          'Cash & Bank: ${FormatService.formatCurrency(fin['cash_bank_balance'] ?? 0)}',
-          Icons.account_balance_wallet,
-          Colors.teal.shade700,
-        ),
-      if (hr != null)
-        _buildMiniKpiCard(
-          'HR & Payroll',
-          '${hr['active_employees'] ?? 0} Employees',
-          'Present today: ${hr['present_today'] ?? 0} • Payroll Due: ${FormatService.formatCurrency(hr['payroll_balance_due'] ?? 0)}',
-          Icons.people,
-          Colors.indigo.shade700,
-        ),
-      if (inv != null)
-        _buildMiniKpiCard(
-          'Inventory & Production',
-          '${inv['products_count'] ?? 0} Products',
-          'Stock: ${FormatService.formatNumber(inv['total_primary_stock'] ?? 0)} • Month Prod: ${inv['production_entries_this_month'] ?? 0}',
-          Icons.inventory_2,
-          Colors.blueGrey.shade700,
-        ),
-      if (ast != null)
-        _buildMiniKpiCard(
-          'Assets & Compliance',
-          '${ast['total_assets'] ?? 0} Assets',
-          'Maint: ${ast['under_maintenance'] ?? 0} • Alerts: ${ast['expiring_or_expired_docs'] ?? 0}',
-          Icons.precision_manufacturing,
-          Colors.deepOrange.shade700,
-        ),
-    ];
-
-    if (tiles.isEmpty && !showOrgBtn) return const SizedBox.shrink();
-
-    return Padding(
-      padding: const EdgeInsets.only(top: 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text(
-                'Company Overview',
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
-              ),
-              if (showOrgBtn)
-                TextButton.icon(
-                  icon: const Icon(Icons.domain_verification_outlined, size: 17),
-                  label: const Text('Organization Dashboard'),
-                  onPressed: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (_) => const OrganizationDashboardScreen()),
-                    );
-                  },
-                ),
-            ],
-          ),
-          if (_isLoadingSummary && tiles.isEmpty)
-            const LinearProgressIndicator(minHeight: 2)
-          else if (tiles.isNotEmpty)
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: tiles,
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildMiniKpiCard(
-    String title,
-    String value,
-    String subtitle,
-    IconData icon,
-    Color color,
-  ) {
-    return SizedBox(
-      width: 245,
-      child: Card(
-        elevation: 1,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          child: Row(
-            children: [
-              CircleAvatar(
-                radius: 17,
-                backgroundColor: color.withValues(alpha: 0.12),
-                child: Icon(icon, size: 18, color: color),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(title, style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
-                    Text(
-                      value,
-                      style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold, color: color),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    Text(
-                      subtitle,
-                      style: TextStyle(fontSize: 10.5, color: Colors.grey.shade600),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 

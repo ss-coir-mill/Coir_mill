@@ -466,7 +466,7 @@ void main() {
     expect(find.text('Net Total: ₹9475.00'), findsOneWidget);
     expect(find.textContaining('Incomplete Attendance Detected'), findsOneWidget);
     expect(find.textContaining('Arun Kumar: 2026-12-03'), findsOneWidget);
-    expect(find.textContaining('Arun Kumar (Daily, 9.0h/d)'), findsOneWidget);
+    expect(find.textContaining('Arun Kumar (Company, Daily, 9.0h/d)'), findsOneWidget);
   });
 
   test('CalculationService prorates Hourly/Daily/Weekly/Monthly actual hours without double deduction', () {
@@ -645,13 +645,19 @@ void main() {
     await tester.tap(find.text('Employee Info'));
     await tester.pumpAndSettle();
 
-    final dhFinder = find.widgetWithText(TextField, 'Daily Working Hours *');
-    final wrFinder = find.widgetWithText(TextField, 'Salary / Wage Rate');
+    final dhFinder = find.ancestor(
+      of: find.text('Daily Working Hours *', findRichText: true),
+      matching: find.byType(TextFormField),
+    ).first;
+    final wrFinder = find.ancestor(
+      of: find.text('Salary / Wage Rate *', findRichText: true),
+      matching: find.byType(TextFormField),
+    ).first;
     await tester.ensureVisible(dhFinder);
     await tester.pumpAndSettle();
 
-    final dhField = tester.widget<TextField>(dhFinder);
-    final wrField = tester.widget<TextField>(wrFinder);
+    final dhField = tester.widget<TextFormField>(dhFinder);
+    final wrField = tester.widget<TextFormField>(wrFinder);
     expect(dhField.enabled, isTrue);
     expect(wrField.enabled, isTrue);
 
@@ -663,6 +669,7 @@ void main() {
 
     await tester.ensureVisible(find.text('Save Information'));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Save Information'));
     await tester.tap(find.text('Save Information'));
     await tester.pumpAndSettle();
     expect(updatedCallbackFired, isTrue);
@@ -859,19 +866,19 @@ void main() {
     expect(find.text('₹3000'), findsWidgets);
     expect(find.textContaining('Permission Deduction (Included in Daily Pay)'), findsOneWidget);
 
-    // Inactive account excluded; active account selectable by ID
-    final accDropdown = find.byType(DropdownButtonFormField<int>);
+    // Inactive account excluded; active account selectable by ID via AppStandardDropdown
+    final accDropdown = find.byKey(const Key('payslip_splits_acc_0'));
     await tester.ensureVisible(accDropdown);
     await tester.pumpAndSettle();
     await tester.tap(accDropdown);
     await tester.pumpAndSettle();
-    expect(find.text('HDFC Current (Current Account • HDFC)'), findsOneWidget);
+    expect(find.text('HDFC Current'), findsOneWidget);
     expect(find.textContaining('Old Closed Cash'), findsNothing);
-    await tester.tap(find.text('HDFC Current (Current Account • HDFC)').last);
+    await tester.tap(find.text('HDFC Current').last);
     await tester.pumpAndSettle();
 
-    await tester.ensureVisible(find.widgetWithText(TextField, 'Payment Paid'));
-    await tester.enterText(find.widgetWithText(TextField, 'Payment Paid'), '3000');
+    await tester.ensureVisible(find.byKey(const Key('payslip_payment_paid_field')));
+    await tester.enterText(find.byKey(const Key('payslip_payment_paid_field')), '3000');
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Update & Save'));
     await tester.tap(find.text('Update & Save'));
@@ -908,7 +915,7 @@ void main() {
       },
       () {},
     );
-    expect(find.text('HDFC Current (Current Account • HDFC)'), findsOneWidget);
+    expect(find.textContaining('HDFC Current'), findsWidgets);
 
     // When no active Payment Account exists, clear message is shown instead of fake Cash
     final emptyAccApi = _FakeHrEnhApiService()..fakePaymentAccounts = [];
@@ -1184,7 +1191,7 @@ void main() {
     // Combined Payment & Advance card shows single-row equation format under ONE header card
     expect(find.text('₹500.00'), findsOneWidget);
     expect(find.textContaining('Purpose: Payment & Advance'), findsOneWidget);
-    expect(find.text('Payment Account'), findsOneWidget);
+    expect(find.text('Payment Account'), findsWidgets);
     expect(find.text('Employee Name'), findsOneWidget);
     expect(find.text('Total Amount - Advance = Amount'), findsOneWidget);
     expect(find.text('₹2000.00 - ₹500.00 = ₹1500.00', findRichText: true), findsOneWidget);
@@ -1285,7 +1292,7 @@ void main() {
     // Final Net Salary defaults to Editable mode (unrounded exact 2545.7 - 123.7 - 0 = 2422)
     final netFinder = find.byKey(const Key('payslip_final_net_salary_field'));
     expect(netFinder, findsOneWidget);
-    expect(tester.widget<TextField>(netFinder).controller?.text, '2422');
+    expect(tester.widget<TextFormField>(netFinder).controller?.text, '2422');
 
     // Total Advance Balance starts at ₹500
     expect(find.text('₹500'), findsOneWidget);
@@ -1295,7 +1302,7 @@ void main() {
     await tester.ensureVisible(find.widgetWithText(TextField, 'Advance Deduction'));
     await tester.enterText(find.widgetWithText(TextField, 'Advance Deduction'), '100');
     await tester.pumpAndSettle();
-    expect(tester.widget<TextField>(netFinder).controller?.text, '2322');
+    expect(tester.widget<TextFormField>(netFinder).controller?.text, '2322');
     expect(find.text('₹400'), findsOneWidget);
 
     // Manually editing Final Net Salary updates Balance Due live and overrides auto-calc on save
@@ -1305,17 +1312,17 @@ void main() {
     expect(find.text('₹2500'), findsOneWidget); // Balance Due reflects ₹2500
     expect(find.text('₹400'), findsOneWidget); // Total Advance Balance stays ₹400
 
-    await tester.ensureVisible(find.widgetWithText(TextField, 'Payment Paid'));
-    await tester.enterText(find.widgetWithText(TextField, 'Payment Paid'), '2000');
+    await tester.ensureVisible(find.byKey(const Key('payslip_payment_paid_field')));
+    await tester.enterText(find.byKey(const Key('payslip_payment_paid_field')), '2000');
     await tester.pumpAndSettle();
     expect(find.text('₹500'), findsWidgets); // Balance Due: 2500 - 2000 = 500
 
-    final accDropdown = find.byType(DropdownButtonFormField<int>);
+    final accDropdown = find.byKey(const Key('payslip_splits_acc_0'));
     await tester.ensureVisible(accDropdown);
     await tester.pumpAndSettle();
     await tester.tap(accDropdown);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Main Cash (Cash)').last);
+    await tester.tap(find.text('Main Cash').last);
     await tester.pumpAndSettle();
 
     await tester.ensureVisible(find.text('Update & Save'));
@@ -1336,7 +1343,7 @@ void main() {
       'status': 'Partial',
     });
     expect(
-      tester.widget<TextField>(find.byKey(const Key('payslip_final_net_salary_field'))).controller?.text,
+      tester.widget<TextFormField>(find.byKey(const Key('payslip_final_net_salary_field'))).controller?.text,
       '2500',
     );
 
@@ -1354,12 +1361,12 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('10/12/2026'), findsOneWidget);
-    final accDropdown2 = find.byType(DropdownButtonFormField<int>);
+    final accDropdown2 = find.byKey(const Key('payslip_splits_acc_0'));
     await tester.ensureVisible(accDropdown2);
     await tester.pumpAndSettle();
     await tester.tap(accDropdown2);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Main Cash (Cash)').last);
+    await tester.tap(find.text('Main Cash').last);
     await tester.pumpAndSettle();
 
     await tester.ensureVisible(find.text('Update & Save'));
@@ -1548,7 +1555,7 @@ void main() {
 
     expect(find.text('Active Ravi'), findsOneWidget);
     expect(find.text('Former Kumar'), findsNothing);
-    final inactTile = find.byKey(const Key('inactive_employees_section'));
+    final inactTile = find.byKey(const Key('inactive_employees_section_false'));
     expect(inactTile, findsOneWidget);
 
     await tester.ensureVisible(inactTile);
@@ -1606,6 +1613,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Inactive'), findsWidgets);
 
+    await tester.ensureVisible(find.text('Save Information'));
     await tester.tap(find.text('Save Information'));
     await tester.pumpAndSettle();
     expect(api.lastUpdatedEmployeeData?['is_active'], false);

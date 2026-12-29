@@ -14,6 +14,7 @@ import 'package:frontend/services/calculation_service.dart';
 import 'package:frontend/services/pdf_invoice_service.dart';
 import 'package:frontend/templates/gst_invoice_template.dart';
 import 'package:frontend/widgets/bulk_payment_dialog.dart';
+import 'package:frontend/widgets/contextual_lookup_dropdown.dart';
 import 'package:frontend/widgets/invoice_payment_dialog.dart';
 import 'package:frontend/widgets/read_only_field_display.dart';
 
@@ -545,7 +546,7 @@ void main() {
       expect(find.byKey(const Key('pinv_upi_id_field')), findsNothing);
 
       // Switch Payment Mode to 'UPI' -> Vendor UPI ID shown with murugan@sbi
-      final cashModeDd = find.widgetWithText(DropdownButtonFormField<String>, 'Cash').last;
+      final cashModeDd = find.widgetWithText(ContextualLookupDropdown, 'Cash').last;
       await tester.ensureVisible(cashModeDd);
       await tester.tap(cashModeDd);
       await tester.pumpAndSettle();
@@ -557,7 +558,7 @@ void main() {
       expect(find.byKey(const Key('pinv_bank_name_field')), findsNothing);
 
       // Switch Payment Mode to 'Cheque' -> Cheque Number + Bank fields shown, UPI hidden
-      final upiModeDd = find.widgetWithText(DropdownButtonFormField<String>, 'UPI').last;
+      final upiModeDd = find.widgetWithText(ContextualLookupDropdown, 'UPI').last;
       await tester.ensureVisible(upiModeDd);
       await tester.tap(upiModeDd);
       await tester.pumpAndSettle();
@@ -615,7 +616,7 @@ void main() {
       // Select Payment Mode -> Cash hides Bank details
       final modeDropdown = find.byKey(const Key('gst_payment_mode_dropdown'));
       await tester.ensureVisible(modeDropdown);
-      await tester.tap(find.descendant(of: modeDropdown, matching: find.byType(DropdownButtonFormField<String>)));
+      await tester.tap(modeDropdown);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Cash').last);
       await tester.pumpAndSettle();
@@ -623,7 +624,7 @@ void main() {
       expect(find.byKey(const Key('gst_bank_name_field')), findsNothing);
 
       // Switch to UPI -> UPI ID field shown
-      await tester.tap(find.descendant(of: modeDropdown, matching: find.byType(DropdownButtonFormField<String>)));
+      await tester.tap(modeDropdown);
       await tester.pumpAndSettle();
       await tester.tap(find.text('UPI').last);
       await tester.pumpAndSettle();
@@ -985,7 +986,7 @@ void main() {
       // Valid partial payment Rs.2500 + Cheque mode requires Cheque Number
       await tester.enterText(find.byKey(const Key('inv_pay_amount_field')), '2500');
       final modeDd = find.byKey(const Key('inv_pay_mode_dropdown'));
-      await tester.tap(find.descendant(of: modeDd, matching: find.byType(DropdownButtonFormField<String>)));
+      await tester.tap(modeDd);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Cheque').last);
       await tester.pumpAndSettle();

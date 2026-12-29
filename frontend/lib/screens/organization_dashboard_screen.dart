@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/company_provider.dart';
@@ -6,10 +7,13 @@ import '../services/api_service.dart';
 import '../services/format_service.dart';
 import '../services/inapp_notification_service.dart';
 import '../services/sync_service.dart';
+import '../widgets/app_standard_dropdown.dart';
 import '../widgets/custom_scaffold.dart';
+import '../widgets/dashboard_charts.dart';
 import '../widgets/device_permission_onboarding_dialog.dart';
-import 'dashboard_screen.dart';
+import 'company_dashboard_screen.dart';
 import 'notifications_center_screen.dart';
+import 'organization_home_screen.dart';
 
 class OrganizationDashboardScreen extends StatefulWidget {
   final int? initialOrganisationId;
@@ -29,7 +33,11 @@ class _OrganizationDashboardScreenState
   Map<String, dynamic>? _summary;
   bool _isLoading = true;
   String? _error;
+  bool _isUnauthorized = false;
   int? _selectedOrgId;
+  String _rangePreset = 'ALL'; // ALL, THIS_MONTH, LAST_30, THIS_YEAR, CUSTOM
+  DateTime? _fromDate;
+  DateTime? _toDate;
   bool _checkedOnboarding = false;
 
   @override
@@ -62,29 +70,69 @@ class _OrganizationDashboardScreenState
     );
   }
 
+  Future<void> _applyPreset(String preset) async {
+    final now = DateTime.now();
+    DateTime? f;
+    DateTime? t;
+    if (preset == 'THIS_MONTH') {
+      f = DateTime(now.year, now.month, 1);
+      t = now;
+    } else if (preset == 'LAST_30') {
+      f = now.subtract(const Duration(days: 30));
+      t = now;
+    } else if (preset == 'THIS_YEAR') {
+      f = DateTime(now.year, 1, 1);
+      t = now;
+    } else if (preset == 'CUSTOM') {
+      final picked = await showDateRangePicker(
+        context: context,
+        firstDate: DateTime(2020),
+        lastDate: now.add(const Duration(days: 1)),
+        initialDateRange: _fromDate != null && _toDate != null
+            ? DateTimeRange(start: _fromDate!, end: _toDate!)
+            : DateTimeRange(start: now.subtract(const Duration(days: 30)), end: now),
+      );
+      if (picked == null) return;
+      f = picked.start;
+      t = picked.end;
+    }
+    setState(() {
+      _rangePreset = preset;
+      _fromDate = f;
+      _toDate = t;
+    });
+    _loadSummary();
+  }
+
   Future<void> _loadSummary() async {
     if (!mounted) return;
     setState(() {
       _isLoading = true;
       _error = null;
+      _isUnauthorized = false;
     });
     try {
       final api = Provider.of<ApiService>(context, listen: false);
+      final fmt = DateFormat('yyyy-MM-dd');
       final data = await api.getOrganizationDashboardSummary(
         organisationId: _selectedOrgId,
+        fromDate: _fromDate != null ? fmt.format(_fromDate!) : null,
+        toDate: _toDate != null ? fmt.format(_toDate!) : null,
       );
       if (!mounted) return;
       setState(() {
         _summary = data;
         _isLoading = false;
         if (data == null) {
-          _error = 'Unable to load organization summary.';
+          _error = 'Unable to load organization dashboard analytics.';
         }
       });
     } catch (e) {
       if (!mounted) return;
+      final msg = e.toString().replaceFirst('Exception: ', '');
       setState(() {
-        _error = e.toString().replaceFirst('Exception: ', '');
+        _isUnauthorized = msg.contains('403') || msg.toLowerCase().contains('denied');
+        _error = msg;
         _isLoading = false;
       });
     }
@@ -93,27 +141,39 @@ class _OrganizationDashboardScreenState
   Future<void> _openCompanyDashboard(Map<String, dynamic> companyRow) async {
     final cp = Provider.of<CompanyProvider>(context, listen: false);
     final api = Provider.of<ApiService>(context, listen: false);
-    final cid = (companyRow['id'] as num?)?.toInt();
-    if (cid == null) return;
+    final dynamic rawId = companyRow['company_id'] ?? companyRow['id'];
+    final cid = rawId is int ? rawId : int.tryParse('${rawId ?? ''}');
+    if (cid == null || cid <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Invalid company selected.')),
+      );
+      return;
+    }
 
     final matched = cp.availableCompanies.firstWhere(
       (c) => (c['id'] as num?)?.toInt() == cid,
       orElse: () => {
         'id': cid,
-        'name': companyRow['name'] ?? 'Company',
-        'code': companyRow['code'] ?? '',
+        'name': companyRow['company_name'] ?? companyRow['name'] ?? 'Company',
+        'code': companyRow['company_code'] ?? companyRow['code'] ?? '',
+        'logo_filename': companyRow['logo_filename'],
         'organization_id': _selectedOrgId ?? cp.currentOrgId,
         'organisation_id': _selectedOrgId ?? cp.currentOrgId,
         'role': cp.currentRole ?? 'OrgAdmin',
       },
     );
     await cp.setActiveCompany(api, matched);
-    InAppNotificationFeed.instance.startPolling(companyId: cid);
+    InAppNotificationFeed.instance.retainPolling(companyId: cid);
     SyncService.triggerAutoSync(debounceSeconds: 1);
     if (!mounted) return;
     Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => const DashboardScreen()),
+      MaterialPageRoute(
+        builder: (_) => CompanyDashboardScreen(
+          companyId: cid,
+          cameFromOrgDashboard: true,
+        ),
+      ),
     );
   }
 
@@ -127,6 +187,9 @@ class _OrganizationDashboardScreenState
     final totals = _summary?['totals'] is Map
         ? Map<String, dynamic>.from(_summary!['totals'] as Map)
         : <String, dynamic>{};
+    final charts = _summary?['charts'] is Map
+        ? Map<String, dynamic>.from(_summary!['charts'] as Map)
+        : <String, dynamic>{};
     final companies = (_summary?['companies'] as List<dynamic>? ?? [])
         .whereType<Map>()
         .map((e) => Map<String, dynamic>.from(e))
@@ -137,17 +200,7 @@ class _OrganizationDashboardScreenState
       title: 'Organization Dashboard',
       actions: [
         IconButton(
-          icon: const Icon(Icons.notifications_active_outlined),
-          tooltip: 'Open Notifications',
-          onPressed: () {
-            Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const NotificationsCenterScreen()),
-            );
-          },
-        ),
-        IconButton(
-          icon: const Icon(Icons.refresh),
+          icon: const Icon(Icons.refresh, color: Colors.white),
           tooltip: 'Refresh Summary',
           onPressed: _loadSummary,
         ),
@@ -157,7 +210,6 @@ class _OrganizationDashboardScreenState
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            // Organization Header + Switcher
             Card(
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
               color: Colors.indigo.shade50,
@@ -166,63 +218,80 @@ class _OrganizationDashboardScreenState
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
+                    Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 12,
+                      runSpacing: 10,
                       children: [
-                        CircleAvatar(
-                          radius: 22,
-                          backgroundColor: Colors.indigo.shade700,
-                          child: const Icon(Icons.corporate_fare, color: Colors.white),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            CircleAvatar(
+                              radius: 22,
+                              backgroundColor: Colors.indigo.shade700,
+                              child: const Icon(Icons.corporate_fare, color: Colors.white),
+                            ),
+                            const SizedBox(width: 12),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  (orgInfo['name'] ?? cp.currentOrgName ?? 'Organization Dashboard')
+                                      .toString(),
+                                  style: TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.indigo.shade900,
+                                  ),
+                                ),
+                                Text(
+                                  'Authorized Companies: ${_summary?['company_count'] ?? companies.length}',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    color: Colors.indigo.shade700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                (orgInfo['name'] ?? cp.currentOrgName ?? 'Organization Overview')
-                                    .toString(),
-                                style: TextStyle(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.bold,
-                                  color: Colors.indigo.shade900,
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.home_outlined, size: 16),
+                          label: const Text('Organization Home'),
+                          onPressed: () {
+                            Navigator.pushReplacement(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => OrganizationHomeScreen(
+                                  initialOrganisationId: _selectedOrgId,
                                 ),
                               ),
-                              Text(
-                                'Authorized Companies: ${_summary?['company_count'] ?? companies.length}',
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  color: Colors.indigo.shade700,
-                                ),
-                              ),
-                            ],
-                          ),
+                            );
+                          },
                         ),
                       ],
                     ),
                     if (orgs.length > 1) ...[
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<int>(
+                      AppStandardDropdown<int>(
                         value: orgs.any((o) => (o['id'] as num?)?.toInt() == _selectedOrgId)
                             ? _selectedOrgId
                             : null,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Select Organization',
-                          isDense: true,
-                          filled: true,
-                          fillColor: Colors.white,
-                          border: OutlineInputBorder(),
-                        ),
-                        items: orgs.map((o) {
-                          final oid = (o['id'] as num?)?.toInt();
-                          return DropdownMenuItem<int>(
-                            value: oid,
-                            child: Text(
-                              (o['name'] ?? 'Organization $oid').toString(),
-                              overflow: TextOverflow.ellipsis,
-                            ),
+                        items: orgs
+                            .map((o) => (o['id'] as num?)?.toInt())
+                            .whereType<int>()
+                            .toList(),
+                        labelText: 'Select Organization',
+                        hintText: 'Select Organization',
+                        prefixIcon: Icons.corporate_fare_outlined,
+                        itemLabel: (oid) {
+                          final found = orgs.firstWhere(
+                            (o) => (o['id'] as num?)?.toInt() == oid,
+                            orElse: () => {},
                           );
-                        }).toList(),
+                          return (found['name'] ?? 'Organization $oid').toString();
+                        },
                         onChanged: (v) async {
                           if (v == null) return;
                           final matched = orgs.firstWhere(
@@ -242,6 +311,25 @@ class _OrganizationDashboardScreenState
                         },
                       ),
                     ],
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final spec in const [
+                          ('ALL', 'All Time'),
+                          ('THIS_MONTH', 'This Month'),
+                          ('LAST_30', 'Last 30 Days'),
+                          ('THIS_YEAR', 'This Year'),
+                          ('CUSTOM', 'Custom Range'),
+                        ])
+                          ChoiceChip(
+                            label: Text(spec.$2),
+                            selected: _rangePreset == spec.$1,
+                            onSelected: (_) => _applyPreset(spec.$1),
+                          ),
+                      ],
+                    ),
                   ],
                 ),
               ),
@@ -259,7 +347,11 @@ class _OrganizationDashboardScreenState
                   padding: const EdgeInsets.all(20),
                   child: Column(
                     children: [
-                      const Icon(Icons.info_outline, size: 36, color: Colors.orange),
+                      Icon(
+                        _isUnauthorized ? Icons.lock_outline : Icons.info_outline,
+                        size: 36,
+                        color: _isUnauthorized ? Colors.red : Colors.orange,
+                      ),
                       const SizedBox(height: 8),
                       Text(_error!, textAlign: TextAlign.center),
                       const SizedBox(height: 10),
@@ -273,14 +365,21 @@ class _OrganizationDashboardScreenState
                 ),
               )
             else ...[
-              // Aggregated KPI Section
               const Text(
                 'Organization KPIs (Authorized Total)',
                 style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 8),
               _buildTotalsWrap(totals),
-              const SizedBox(height: 20),
+              const SizedBox(height: 18),
+
+              _buildOrganizationCharts(
+                totals: totals,
+                charts: charts,
+                companies: companies,
+                comparisonPermitted: comparisonPermitted,
+              ),
+              const SizedBox(height: 18),
 
               if (companies.isNotEmpty) ...[
                 Text(
@@ -322,32 +421,37 @@ class _OrganizationDashboardScreenState
           Colors.orange.shade800,
         ),
         _kpiTile(
+          'Income vs Expenses',
+          '${FormatService.formatCurrency(fin['income_total'] ?? 0)} In',
+          'Expenses: ${FormatService.formatCurrency(fin['expenses_total'] ?? 0)}',
+          Icons.swap_vert_circle_outlined,
+          Colors.indigo.shade700,
+        ),
+        _kpiTile(
           'Cash & Bank Balance',
           FormatService.formatCurrency(fin['cash_bank_balance'] ?? 0),
-          'Active payment accounts',
+          'Across authorized accounts',
           Icons.account_balance,
           Colors.teal.shade700,
         ),
       ],
-      if (hr != null) ...[
+      if (hr != null)
         _kpiTile(
-          'Employees & Attendance',
+          'Employees & Payroll',
           '${hr['active_employees'] ?? 0} Active',
-          'Present today: ${hr['present_today'] ?? 0} • Payroll Due: ${FormatService.formatCurrency(hr['payroll_balance_due'] ?? 0)}',
+          'Latest Present: ${hr['present_today'] ?? 0} • Payroll Due: ${FormatService.formatCurrency(hr['payroll_balance_due'] ?? 0)}',
           Icons.people_outline,
-          Colors.indigo.shade700,
+          Colors.blue.shade700,
         ),
-      ],
-      if (inv != null) ...[
+      if (inv != null)
         _kpiTile(
           'Inventory & Production',
           '${inv['products_count'] ?? 0} Products',
-          'Stock: ${FormatService.formatNumber(inv['total_primary_stock'] ?? 0)} • Prod this month: ${inv['production_entries_this_month'] ?? 0}',
+          'Stock: ${FormatService.formatNumber(inv['total_primary_stock'] ?? 0)} • Prod: ${inv['production_entries_this_month'] ?? 0}',
           Icons.inventory_2_outlined,
           Colors.blueGrey.shade700,
         ),
-      ],
-      if (ast != null) ...[
+      if (ast != null)
         _kpiTile(
           'Assets & Compliance',
           '${ast['total_assets'] ?? 0} Assets',
@@ -355,7 +459,6 @@ class _OrganizationDashboardScreenState
           Icons.precision_manufacturing_outlined,
           Colors.deepPurple.shade700,
         ),
-      ],
     ];
 
     if (cards.isEmpty) {
@@ -367,10 +470,172 @@ class _OrganizationDashboardScreenState
       );
     }
 
-    return Wrap(
-      spacing: 10,
-      runSpacing: 10,
-      children: cards,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final w = constraints.maxWidth;
+        final cols = w >= 1000 ? 3 : (w >= 560 ? 2 : 1);
+        final spacing = 12.0;
+        final itemW = (w - spacing * (cols - 1)) / cols;
+        return Wrap(
+          spacing: spacing,
+          runSpacing: spacing,
+          children: cards.map((k) => SizedBox(width: itemW, child: k)).toList(),
+        );
+      },
+    );
+  }
+
+  Widget _buildOrganizationCharts({
+    required Map<String, dynamic> totals,
+    required Map<String, dynamic> charts,
+    required List<Map<String, dynamic>> companies,
+    required bool comparisonPermitted,
+  }) {
+    final fin = totals['finance'] is Map ? Map<String, dynamic>.from(totals['finance']) : null;
+    final trend = (charts['monthly_financial_trend'] as List<dynamic>? ?? [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final compList = (charts['company_comparison'] as List<dynamic>? ?? [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+
+    final panels = <Widget>[];
+    if (fin != null && trend.isNotEmpty) {
+      final labels = trend.map((m) => (m['label'] ?? '').toString()).toList();
+      final salesVals = trend.map((m) => ((m['sales'] as num?) ?? 0).toDouble()).toList();
+      final purVals = trend.map((m) => ((m['purchases'] as num?) ?? 0).toDouble()).toList();
+      final incVals = trend.map((m) => ((m['income'] as num?) ?? 0).toDouble()).toList();
+      final expVals = trend.map((m) => ((m['expenses'] as num?) ?? 0).toDouble()).toList();
+      final hasSalesPurMonthly = salesVals.any((v) => v > 0) || purVals.any((v) => v > 0);
+      final totalSales = ((fin['sales_total'] as num?) ?? 0).toDouble();
+      final totalPur = ((fin['purchases_total'] as num?) ?? 0).toDouble();
+      final salesPurGroups = hasSalesPurMonthly
+          ? [
+              for (int i = 0; i < labels.length; i++)
+                ChartSeriesBarGroup(label: labels[i], values: [salesVals[i], purVals[i]]),
+            ]
+          : (totalSales > 0 || totalPur > 0)
+              ? [ChartSeriesBarGroup(label: 'Period Total', values: [totalSales, totalPur])]
+              : <ChartSeriesBarGroup>[];
+
+      panels.add(
+        DashboardChartCard(
+          title: 'Organization Financial Trends',
+          subtitle: 'Combined Sales, Income & Expenses over recent months',
+          legend: [
+            ChartSeriesMeta('Sales', Colors.teal.shade700),
+            ChartSeriesMeta('Income', Colors.green.shade600),
+            ChartSeriesMeta('Expenses', Colors.red.shade600),
+          ],
+          child: DashboardTrendLineChart(
+            labels: labels,
+            seriesValues: [salesVals, incVals, expVals],
+            series: [
+              ChartSeriesMeta('Sales', Colors.teal.shade700),
+              ChartSeriesMeta('Income', Colors.green.shade600),
+              ChartSeriesMeta('Expenses', Colors.red.shade600),
+            ],
+            valueFormatter: (v) => FormatService.formatCurrency(v),
+          ),
+        ),
+      );
+
+      panels.add(
+        DashboardChartCard(
+          title: 'Organization Sales vs Purchases',
+          subtitle: '6-month billing vs procurement across authorized companies',
+          legend: [
+            ChartSeriesMeta('Sales', Colors.teal.shade600),
+            ChartSeriesMeta('Purchases', Colors.orange.shade700),
+          ],
+          child: DashboardGroupedBarChart(
+            groups: salesPurGroups,
+            series: [
+              ChartSeriesMeta('Sales', Colors.teal.shade600),
+              ChartSeriesMeta('Purchases', Colors.orange.shade700),
+            ],
+            valueFormatter: (v) => FormatService.formatCurrency(v),
+          ),
+        ),
+      );
+    }
+
+    if (comparisonPermitted && compList.length > 1) {
+      final hasFinCmp = compList.any((c) => c['sales_total'] != null);
+      if (hasFinCmp) {
+        panels.add(
+          DashboardChartCard(
+            title: 'Company-Wise Sales vs Purchases',
+            subtitle: 'Tap a bar group to inspect exact values per company',
+            legend: [
+              ChartSeriesMeta('Sales', Colors.teal.shade600),
+              ChartSeriesMeta('Purchases', Colors.orange.shade700),
+            ],
+            child: DashboardGroupedBarChart(
+              groups: compList.map((c) {
+                return ChartSeriesBarGroup(
+                  label: (c['company_code'] ?? c['company_name'] ?? '').toString(),
+                  values: [
+                    ((c['sales_total'] as num?) ?? 0).toDouble(),
+                    ((c['purchases_total'] as num?) ?? 0).toDouble(),
+                  ],
+                );
+              }).toList(),
+              series: [
+                ChartSeriesMeta('Sales', Colors.teal.shade600),
+                ChartSeriesMeta('Purchases', Colors.orange.shade700),
+              ],
+              valueFormatter: (v) => FormatService.formatCurrency(v),
+            ),
+          ),
+        );
+      }
+      final hasHrCmp = compList.any((c) => c['active_employees'] != null);
+      if (hasHrCmp) {
+        panels.add(
+          DashboardChartCard(
+            title: 'Company-Wise Workforce & Assets',
+            subtitle: 'Active employees and physical assets per company',
+            legend: [
+              ChartSeriesMeta('Employees', Colors.indigo.shade600),
+              ChartSeriesMeta('Assets', Colors.deepPurple.shade500),
+            ],
+            child: DashboardGroupedBarChart(
+              groups: compList.map((c) {
+                return ChartSeriesBarGroup(
+                  label: (c['company_code'] ?? c['company_name'] ?? '').toString(),
+                  values: [
+                    ((c['active_employees'] as num?) ?? 0).toDouble(),
+                    ((c['total_assets'] as num?) ?? 0).toDouble(),
+                  ],
+                );
+              }).toList(),
+              series: [
+                ChartSeriesMeta('Employees', Colors.indigo.shade600),
+                ChartSeriesMeta('Assets', Colors.deepPurple.shade500),
+              ],
+              valueFormatter: (v) => v.toInt().toString(),
+            ),
+          ),
+        );
+      }
+    }
+
+    if (panels.isEmpty) return const SizedBox.shrink();
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final w = constraints.maxWidth;
+        final cols = w >= 920 ? 2 : 1;
+        final spacing = 14.0;
+        final itemW = (w - spacing * (cols - 1)) / cols;
+        return Wrap(
+          spacing: spacing,
+          runSpacing: spacing,
+          children: panels.map((p) => SizedBox(width: itemW, child: p)).toList(),
+        );
+      },
     );
   }
 
@@ -381,45 +646,42 @@ class _OrganizationDashboardScreenState
     IconData icon,
     Color color,
   ) {
-    return SizedBox(
-      width: 260,
-      child: Card(
-        elevation: 1,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  CircleAvatar(
-                    radius: 16,
-                    backgroundColor: color.withValues(alpha: 0.12),
-                    child: Icon(icon, size: 18, color: color),
+    return Card(
+      elevation: 1.5,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                CircleAvatar(
+                  radius: 16,
+                  backgroundColor: color.withValues(alpha: 0.12),
+                  child: Icon(icon, size: 18, color: color),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                    overflow: TextOverflow.ellipsis,
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      title,
-                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Text(
-                value,
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: color),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                subtitle,
-                style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700),
-              ),
-            ],
-          ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              value,
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: color),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              subtitle,
+              style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700),
+            ),
+          ],
         ),
       ),
     );
@@ -429,6 +691,8 @@ class _OrganizationDashboardScreenState
     final fin = c['finance'] is Map ? Map<String, dynamic>.from(c['finance']) : null;
     final hr = c['hr'] is Map ? Map<String, dynamic>.from(c['hr']) : null;
     final ast = c['assets'] is Map ? Map<String, dynamic>.from(c['assets']) : null;
+    final cname = (c['company_name'] ?? c['name'] ?? 'Company').toString();
+    final ccode = (c['company_code'] ?? c['code'] ?? '').toString();
 
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
@@ -450,12 +714,12 @@ class _OrganizationDashboardScreenState
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        (c['name'] ?? c['company_name'] ?? 'Company').toString(),
+                        cname,
                         style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
                       ),
-                      if ((c['code'] ?? '').toString().isNotEmpty)
+                      if (ccode.isNotEmpty)
                         Text(
-                          'Code: ${c['code']}',
+                          'Code: $ccode',
                           style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
                         ),
                     ],

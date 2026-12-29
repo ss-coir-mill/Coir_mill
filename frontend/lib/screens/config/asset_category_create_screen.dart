@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../../services/asset_config_service.dart';
+import '../../widgets/app_standard_dropdown.dart';
 import '../../widgets/form_validation_helper.dart';
 
 /// Single Full-Page Asset Category Creation & Editing Workflow
@@ -11,7 +12,8 @@ import '../../widgets/form_validation_helper.dart';
 /// 4. Integrated Maintenance Configuration (Fields, Document Requirements & Form Preview)
 class AssetCategoryCreateScreen extends StatefulWidget {
   final Map<String, dynamic>? categoryToEdit;
-  const AssetCategoryCreateScreen({super.key, this.categoryToEdit});
+  final AssetConfigService? configService;
+  const AssetCategoryCreateScreen({super.key, this.categoryToEdit, this.configService});
 
   @override
   State<AssetCategoryCreateScreen> createState() => _AssetCategoryCreateScreenState();
@@ -19,7 +21,7 @@ class AssetCategoryCreateScreen extends StatefulWidget {
 
 class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
   final _coordinator = FormValidationCoordinator();
-  final AssetConfigService _configService = AssetConfigService();
+  late final AssetConfigService _configService = widget.configService ?? AssetConfigService();
 
   bool _isSaving = false;
   bool _isLoadingData = true;
@@ -1267,15 +1269,13 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  value: selectedType,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Field Type',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(_fieldTypeLabel(t)))).toList(),
+                AppStandardDropdown<String>(
+                  value: _fieldTypes.contains(selectedType) ? selectedType : null,
+                  items: _fieldTypes,
+                  itemLabel: _fieldTypeLabel,
+                  labelText: 'Field Type',
+                  isDense: true,
+                  enableSearch: false,
                   onChanged: (v) {
                     if (v != null) {
                       setDlgState(() {
@@ -1362,6 +1362,122 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
               },
               child: const Text('Save Field'),
             ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  bool get _isAssetPictureEnabled {
+    return _categoryFields.any((f) =>
+        (f['field_type']?.toString().toLowerCase() ?? '') == 'asset_picture' ||
+        (f['field_code']?.toString().toLowerCase() ?? '') == 'asset_picture');
+  }
+
+  bool get _isAssetPictureRequired {
+    for (final f in _categoryFields) {
+      if ((f['field_type']?.toString().toLowerCase() ?? '') == 'asset_picture' ||
+          (f['field_code']?.toString().toLowerCase() ?? '') == 'asset_picture') {
+        return f['is_required'] == true;
+      }
+    }
+    return false;
+  }
+
+  void _toggleAssetPictureField(bool enabled) {
+    setState(() {
+      if (enabled) {
+        if (!_isAssetPictureEnabled) {
+          _categoryFields.insert(0, {
+            'lookup_field_id': null,
+            'field_name': 'Asset Picture',
+            'field_code': 'asset_picture',
+            'field_type': 'asset_picture',
+            'unit': null,
+            'is_required': false,
+            'is_expiry_date': false,
+            'sort_order': 0,
+            'source': 'custom',
+          });
+        }
+      } else {
+        _categoryFields.removeWhere((f) =>
+            (f['field_type']?.toString().toLowerCase() ?? '') == 'asset_picture' ||
+            (f['field_code']?.toString().toLowerCase() ?? '') == 'asset_picture');
+      }
+    });
+  }
+
+  void _toggleAssetPictureRequired(bool required) {
+    setState(() {
+      if (required && !_isAssetPictureEnabled) {
+        _toggleAssetPictureField(true);
+      }
+      for (final f in _categoryFields) {
+        if ((f['field_type']?.toString().toLowerCase() ?? '') == 'asset_picture' ||
+            (f['field_code']?.toString().toLowerCase() ?? '') == 'asset_picture') {
+          f['is_required'] = required;
+        }
+      }
+    });
+  }
+
+  Widget _buildAssetPictureOptionCard() {
+    final enabled = _isAssetPictureEnabled;
+    final requiredPic = _isAssetPictureRequired;
+    return Card(
+      key: const Key('category_asset_picture_config_card'),
+      margin: const EdgeInsets.only(bottom: 14),
+      elevation: 0,
+      color: enabled ? Colors.teal.shade50 : Colors.grey.shade50,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(
+          color: enabled ? Colors.teal.shade400 : Colors.grey.shade300,
+          width: enabled ? 1.4 : 1.0,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SwitchListTile(
+              key: const Key('category_asset_picture_switch'),
+              contentPadding: EdgeInsets.zero,
+              secondary: CircleAvatar(
+                backgroundColor: enabled ? Colors.teal.shade700 : Colors.grey.shade300,
+                child: const Icon(Icons.add_a_photo_outlined, color: Colors.white, size: 20),
+              ),
+              title: const Text(
+                'Asset Picture (Camera & Gallery Upload)',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+              ),
+              subtitle: const Text(
+                'Allow users to take a photo or choose a picture for each asset. Shows thumbnail in Asset List, Details & Expiry Alerts.',
+                style: TextStyle(fontSize: 11.5),
+              ),
+              value: enabled,
+              onChanged: _toggleAssetPictureField,
+            ),
+            if (enabled) ...[
+              const Divider(height: 12),
+              Row(
+                children: [
+                  Checkbox(
+                    key: const Key('category_asset_picture_required_chk'),
+                    value: requiredPic,
+                    onChanged: (v) => _toggleAssetPictureRequired(v ?? false),
+                  ),
+                  const Expanded(
+                    child: Text(
+                      'Make Asset Picture mandatory when creating/editing an asset',
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ],
         ),
       ),
@@ -1977,15 +2093,11 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                         if (isNarrow) {
                           return Column(
                             children: [
-                              DropdownButtonFormField<String>(
-                                value: _selectedCategoryGroup,
-                                isExpanded: true,
-                                decoration: appInputDecoration(
-                                  label: 'Industry Group',
-                                  required: true,
-                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                                ),
-                                items: _categoryGroups.map((g) => DropdownMenuItem(value: g, child: Text(g, overflow: TextOverflow.ellipsis, maxLines: 1))).toList(),
+                              AppStandardDropdown<String>(
+                                value: _categoryGroups.contains(_selectedCategoryGroup) ? _selectedCategoryGroup : null,
+                                items: _categoryGroups,
+                                labelText: 'Industry Group',
+                                isRequired: true,
                                 validator: (v) => AppValidators.requiredDropdown(v, 'Industry Group'),
                                 onChanged: (v) {
                                   if (v != null) _onCategoryGroupChanged(v);
@@ -1999,15 +2111,11 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                         return Row(
                           children: [
                             Expanded(
-                              child: DropdownButtonFormField<String>(
-                                value: _selectedCategoryGroup,
-                                isExpanded: true,
-                                decoration: appInputDecoration(
-                                  label: 'Industry Group',
-                                  required: true,
-                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                                ),
-                                items: _categoryGroups.map((g) => DropdownMenuItem(value: g, child: Text(g, overflow: TextOverflow.ellipsis, maxLines: 1))).toList(),
+                              child: AppStandardDropdown<String>(
+                                value: _categoryGroups.contains(_selectedCategoryGroup) ? _selectedCategoryGroup : null,
+                                items: _categoryGroups,
+                                labelText: 'Industry Group',
+                                isRequired: true,
                                 validator: (v) => AppValidators.requiredDropdown(v, 'Industry Group'),
                                 onChanged: (v) {
                                   if (v != null) _onCategoryGroupChanged(v);
@@ -2056,8 +2164,8 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
             ),
             const SizedBox(height: 28),
 
-            // ── STEP 2: ASSET FIELDS ─────────────────────────────────────────
-            _buildSectionHeader('2', 'Asset Fields', 'Unified field configuration: standard core fields, library suggestions, and custom attributes'),
+            // ── STEP 2: ASSET FIELDS & ASSET PICTURE ─────────────────────────
+            _buildSectionHeader('2', 'Asset Fields & Asset Picture', 'Enable Asset Picture upload and configure standard, library, or custom attributes'),
             Card(
               elevation: 1,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -2066,6 +2174,7 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    _buildAssetPictureOptionCard(),
                     // ── Subsection 2.1: Choose or Add Asset Fields ────────────────
                     _buildSubSectionHeader(
                       icon: Icons.tune,
@@ -2194,24 +2303,17 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                       LayoutBuilder(
                         builder: (context, constraints) {
                           final isNarrow = constraints.maxWidth < 600;
-                          final categoryDropdown = DropdownButtonFormField<String>(
+                          final categoryDropdown = AppStandardDropdown<String>(
                             value: _availableLibraryCategories.contains(_selectedLibraryCategory) ? _selectedLibraryCategory : 'All',
-                            isExpanded: true,
-                            decoration: InputDecoration(
-                              labelText: 'Industry Group Filter',
-                              isDense: true,
-                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                            ),
-                            items: _availableLibraryCategories.map((cat) {
+                            items: _availableLibraryCategories,
+                            itemLabel: (cat) {
                               final count = cat == 'All'
                                   ? _libraryFields.length
                                   : _libraryFields.where((f) => (f['category'] ?? '') == cat).length;
-                              return DropdownMenuItem(
-                                value: cat,
-                                child: Text('$cat ($count)', style: const TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
-                              );
-                            }).toList(),
+                              return '$cat ($count)';
+                            },
+                            labelText: 'Industry Group Filter',
+                            isDense: true,
                             onChanged: (v) {
                               if (v != null) setState(() => _selectedLibraryCategory = v);
                             },
@@ -2368,6 +2470,19 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                                       ),
                                       onPressed: () => setState(() => _showCustomFieldForm = !_showCustomFieldForm),
                                     ),
+                                    OutlinedButton.icon(
+                                      key: const Key('quick_add_asset_picture_btn'),
+                                      icon: Icon(
+                                        _isAssetPictureEnabled ? Icons.check_circle : Icons.add_a_photo_outlined,
+                                        size: 15,
+                                        color: _isAssetPictureEnabled ? Colors.teal.shade800 : Colors.indigo.shade700,
+                                      ),
+                                      label: Text(
+                                        _isAssetPictureEnabled ? 'Asset Picture Added' : 'Add Asset Picture',
+                                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                                      ),
+                                      onPressed: () => _toggleAssetPictureField(!_isAssetPictureEnabled),
+                                    ),
                                   ],
                                 ),
                               ],
@@ -2403,11 +2518,13 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                                               Row(
                                                 children: [
                                                   Expanded(
-                                                    child: DropdownButtonFormField<String>(
-                                                      value: _customFieldType,
-                                                      isExpanded: true,
-                                                      decoration: const InputDecoration(labelText: 'Type', isDense: true, border: OutlineInputBorder()),
-                                                      items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(_fieldTypeLabel(t), overflow: TextOverflow.ellipsis))).toList(),
+                                                    child: AppStandardDropdown<String>(
+                                                      value: _fieldTypes.contains(_customFieldType) ? _customFieldType : null,
+                                                      items: _fieldTypes,
+                                                      itemLabel: _fieldTypeLabel,
+                                                      labelText: 'Type',
+                                                      isDense: true,
+                                                      enableSearch: false,
                                                       onChanged: (v) {
                                                         if (v != null) {
                                                           setState(() {
@@ -2442,11 +2559,13 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                                             const SizedBox(width: 10),
                                             Expanded(
                                               flex: 2,
-                                              child: DropdownButtonFormField<String>(
-                                                value: _customFieldType,
-                                                isExpanded: true,
-                                                decoration: const InputDecoration(labelText: 'Type', isDense: true, border: OutlineInputBorder()),
-                                                items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(_fieldTypeLabel(t), overflow: TextOverflow.ellipsis))).toList(),
+                                              child: AppStandardDropdown<String>(
+                                                value: _fieldTypes.contains(_customFieldType) ? _customFieldType : null,
+                                                items: _fieldTypes,
+                                                itemLabel: _fieldTypeLabel,
+                                                labelText: 'Type',
+                                                isDense: true,
+                                                enableSearch: false,
                                                 onChanged: (v) {
                                                   if (v != null) {
                                                     setState(() {
@@ -3208,11 +3327,13 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                                         Row(
                                           children: [
                                             Expanded(
-                                              child: DropdownButtonFormField<String>(
-                                                value: _customMaintFieldType,
-                                                isExpanded: true,
-                                                decoration: const InputDecoration(labelText: 'Type', isDense: true, border: OutlineInputBorder()),
-                                                items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(_fieldTypeLabel(t), overflow: TextOverflow.ellipsis))).toList(),
+                                              child: AppStandardDropdown<String>(
+                                                value: _fieldTypes.contains(_customMaintFieldType) ? _customMaintFieldType : null,
+                                                items: _fieldTypes,
+                                                itemLabel: _fieldTypeLabel,
+                                                labelText: 'Type',
+                                                isDense: true,
+                                                enableSearch: false,
                                                 onChanged: (v) {
                                                   if (v != null) setState(() => _customMaintFieldType = v);
                                                 },
@@ -3242,11 +3363,13 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                                       const SizedBox(width: 10),
                                       Expanded(
                                         flex: 2,
-                                        child: DropdownButtonFormField<String>(
-                                          value: _customMaintFieldType,
-                                          isExpanded: true,
-                                          decoration: const InputDecoration(labelText: 'Type', isDense: true, border: OutlineInputBorder()),
-                                          items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(_fieldTypeLabel(t), overflow: TextOverflow.ellipsis))).toList(),
+                                        child: AppStandardDropdown<String>(
+                                          value: _fieldTypes.contains(_customMaintFieldType) ? _customMaintFieldType : null,
+                                          items: _fieldTypes,
+                                          itemLabel: _fieldTypeLabel,
+                                          labelText: 'Type',
+                                          isDense: true,
+                                          enableSearch: false,
                                           onChanged: (v) {
                                             if (v != null) {
                                               setState(() {

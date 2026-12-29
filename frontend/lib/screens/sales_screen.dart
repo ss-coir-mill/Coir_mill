@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../providers/company_provider.dart';
+import '../widgets/app_standard_dropdown.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
 import '../widgets/form_validation_helper.dart';
 
@@ -169,30 +170,27 @@ class _SalesListTabState extends State<SalesListTab> {
                   ],
                 ),
                 const SizedBox(height: 20),
-                DropdownButtonFormField<int?>(
+                AppStandardDropdown<int?>(
                   value: _selectedClientId,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: "Client",
-                    border: OutlineInputBorder(),
-                  ),
-                  items: [
-                    const DropdownMenuItem(
-                      value: null,
-                      child: Text("All Clients", overflow: TextOverflow.ellipsis),
-                    ),
-                    ..._clients.map(
-                      (c) => DropdownMenuItem(
-                        value: c['id'] as int?,
-                        child: Text(c['company_name']?.toString() ?? '', overflow: TextOverflow.ellipsis),
-                      ),
-                    ),
+                  items: <int?>[
+                    null,
+                    ..._clients.map((c) => c['id'] as int?),
                   ],
+                  labelText: 'Client',
+                  hintText: 'All Clients',
+                  itemLabel: (cid) {
+                    if (cid == null) return 'All Clients';
+                    final c = _clients.firstWhere(
+                      (item) => item['id'] == cid,
+                      orElse: () => <String, dynamic>{},
+                    );
+                    return c['company_name']?.toString() ?? 'Client #$cid';
+                  },
                   onChanged: (v) {
-                  setSheetState(() => _selectedClientId = v);
-                  setState(() => _selectedClientId = v);
-                },
-              ),
+                    setSheetState(() => _selectedClientId = v);
+                    setState(() => _selectedClientId = v);
+                  },
+                ),
               const SizedBox(height: 16),
               OutlinedButton.icon(
                 style: OutlinedButton.styleFrom(
@@ -3037,16 +3035,22 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
                 Row(
                   children: [
                     Expanded(
-                      child: DropdownButtonFormField<int>(
+                      child: AppStandardDropdown<int>(
                         value: _selectedClientId,
-                        isExpanded: true,
-                        decoration: appInputDecoration(
-                          label: "Client",
-                          required: true,
-                          hintText: "Select client",
-                        ),
+                        items: clientItems.map((d) => d.value).whereType<int>().toList(),
+                        labelText: 'Client',
+                        hintText: 'Select client',
+                        isRequired: true,
+                        enabled: !_isSaving,
                         validator: (v) => AppValidators.requiredDropdown(v, 'Client'),
-                        items: clientItems,
+                        itemLabel: (cid) {
+                          for (final c in _clientsList) {
+                            if (_toIntVal(c['id']) == cid) {
+                              return c['company_name']?.toString() ?? 'Client #$cid';
+                            }
+                          }
+                          return 'Client #$cid';
+                        },
                         onChanged: _isSaving
                             ? null
                             : (v) => setState(() => _selectedClientId = v),
@@ -3214,19 +3218,27 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
                           ],
                         ),
                         const SizedBox(height: 10),
-                        DropdownButtonFormField<int>(
+                        AppStandardDropdown<int>(
                           key: Key('so_item_${i}_product'),
                           value: it.productId,
-                          isExpanded: true,
-                          decoration: appInputDecoration(
-                            label: "Product",
-                            required: true,
-                            hintText: "Select Product",
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                          ),
+                          items: productDropdownItems.map((d) => d.value).whereType<int>().toList(),
+                          labelText: 'Product',
+                          hintText: 'Select Product',
+                          isRequired: true,
+                          enabled: !_isSaving,
                           validator: (v) => AppValidators.requiredDropdown(v, 'Product'),
-                          hint: const Text("Select Product"),
-                          items: productDropdownItems,
+                          itemLabel: (pid) {
+                            final prod = widget.products.cast<Map<String, dynamic>?>().firstWhere(
+                              (p) => _toIntVal(p?['id']) == pid,
+                              orElse: () => null,
+                            );
+                            return prod != null
+                                ? CalculationService.formatProductDisplayName(
+                                    prod['name'] ?? 'Product #$pid',
+                                    product: prod,
+                                  )
+                                : 'Product #$pid';
+                          },
                           onChanged: _isSaving
                               ? null
                               : (v) => _onProductSelected(it, v),
@@ -3240,23 +3252,25 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
                                 : null;
                             return Padding(
                               padding: const EdgeInsets.only(top: 10),
-                              child: DropdownButtonFormField<int?>(
+                              child: AppStandardDropdown<int?>(
                                 key: Key('so_item_${i}_subtype'),
-                                initialValue: validSub,
-                                isExpanded: true,
-                                decoration: const InputDecoration(
-                                  labelText: "Sub-Type",
-                                  isDense: true,
-                                  border: OutlineInputBorder(),
-                                  contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                                ),
-                                items: [
-                                  const DropdownMenuItem<int?>(value: null, child: Text("None")),
-                                  ...subTypes.map((st) => DropdownMenuItem<int?>(
-                                        value: _toIntVal(st['id']),
-                                        child: Text((st['name'] ?? '').toString(), overflow: TextOverflow.ellipsis),
-                                      )),
+                                value: validSub,
+                                items: <int?>[
+                                  null,
+                                  ...subTypes.map((st) => _toIntVal(st['id'])),
                                 ],
+                                labelText: 'Sub-Type',
+                                hintText: 'None',
+                                enabled: !_isSaving,
+                                itemLabel: (sid) {
+                                  if (sid == null) return 'None';
+                                  for (final st in subTypes) {
+                                    if (_toIntVal(st['id']) == sid) {
+                                      return (st['name'] ?? '').toString();
+                                    }
+                                  }
+                                  return '';
+                                },
                                 onChanged: _isSaving
                                     ? null
                                     : (val) => setState(() {
@@ -3770,14 +3784,12 @@ Future<Map<String, dynamic>?> showQuickClientFormDialog(
                             onChanged: (v) => b['ifsc'] = v,
                             decoration: const InputDecoration(labelText: 'IFSC'),
                           ),
-                          DropdownButtonFormField<String>(
+                          AppStandardDropdown<String>(
                             value: ['Savings', 'Current'].contains(b['ac_type']) ? b['ac_type'] : 'Savings',
-                            isExpanded: true,
-                            decoration: const InputDecoration(labelText: 'A/C Type'),
-                            items: const [
-                              DropdownMenuItem(value: 'Savings', child: Text('Savings', overflow: TextOverflow.ellipsis)),
-                              DropdownMenuItem(value: 'Current', child: Text('Current', overflow: TextOverflow.ellipsis)),
-                            ],
+                            items: const ['Savings', 'Current'],
+                            labelText: 'A/C Type',
+                            hintText: 'Select A/C Type',
+                            enableSearch: false,
                             onChanged: (v) => setDialogState(() => b['ac_type'] = v ?? 'Savings'),
                           ),
                           TextFormField(

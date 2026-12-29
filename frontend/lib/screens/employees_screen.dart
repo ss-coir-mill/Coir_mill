@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:pdf/pdf.dart';
@@ -10,7 +11,9 @@ import '../services/format_service.dart';
 import '../services/sync_service.dart';
 import '../utils/employee_type_helper.dart';
 import '../providers/company_provider.dart';
+import '../widgets/app_standard_dropdown.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
+import '../widgets/document_capture_helper.dart';
 import '../widgets/searchable_lookup_dropdown.dart';
 import 'config_screen.dart';
 import '../widgets/employee_report_tab.dart';
@@ -22,6 +25,197 @@ import '../widgets/request_edit_delete_dialog.dart';
 import '../widgets/remark_display.dart';
 import '../widgets/styled_tab_bar.dart';
 import 'financial_period_ledger_screen.dart';
+
+Widget _buildEmployeeAvatar(
+  ApiService api, {
+  required String name,
+  String? profilePicUrl,
+  Uint8List? previewBytes,
+  double radius = 22,
+  VoidCallback? onTap,
+}) {
+  final trimmed = name.trim();
+  final initials = trimmed.isEmpty
+      ? ''
+      : trimmed
+          .split(RegExp(r'\s+'))
+          .where((p) => p.isNotEmpty)
+          .take(2)
+          .map((p) => p[0].toUpperCase())
+          .join();
+  final ImageProvider? provider = previewBytes != null
+      ? MemoryImage(previewBytes)
+      : api.buildMediaImageProvider(profilePicUrl);
+
+  final Widget avatar = CircleAvatar(
+    radius: radius,
+    backgroundColor: Colors.teal.shade50,
+    backgroundImage: provider,
+    child: provider == null
+        ? (initials.isNotEmpty
+            ? Text(
+                initials,
+                style: TextStyle(
+                  color: Colors.teal.shade800,
+                  fontWeight: FontWeight.bold,
+                  fontSize: radius * 0.65,
+                ),
+              )
+            : Icon(Icons.person, color: Colors.teal.shade700, size: radius))
+        : null,
+  );
+  if (onTap == null) return avatar;
+  return InkWell(
+    onTap: onTap,
+    borderRadius: BorderRadius.circular(radius + 4),
+    child: avatar,
+  );
+}
+
+Future<PickedDocumentAttachment?> _pickEmployeePhotoFromFile(BuildContext context) async {
+  const maxBytes = 5 * 1024 * 1024;
+  const allowedExts = {'jpg', 'jpeg', 'png', 'webp', 'gif'};
+  final picked = await DocumentCaptureHelper.pickFile(context, maxBytes: maxBytes);
+  if (picked == null) return null;
+  final ext = picked.fileName.contains('.')
+      ? picked.fileName.split('.').last.toLowerCase()
+      : '';
+  if (!allowedExts.contains(ext) && !picked.mimeType.startsWith('image/')) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please select an image file (JPG, PNG, WEBP, or GIF).'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+    return null;
+  }
+  return picked;
+}
+
+Future<void> _showEmployeePhotoViewerDialog(
+  BuildContext context, {
+  required String name,
+  Uint8List? previewBytes,
+  String? profilePicUrl,
+}) async {
+  final api = Provider.of<ApiService>(context, listen: false);
+  final provider = previewBytes != null
+      ? MemoryImage(previewBytes) as ImageProvider
+      : api.buildMediaImageProvider(profilePicUrl);
+  if (provider == null) return;
+  bool downloading = false;
+
+  await showDialog<void>(
+    context: context,
+    builder: (dlgCtx) => StatefulBuilder(
+      builder: (ctx, setDlgState) => Dialog(
+        insetPadding: const EdgeInsets.all(16),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 560, maxHeight: 620),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+                child: Row(
+                  children: [
+                    const Icon(Icons.person_outline, color: Colors.teal),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        name.isNotEmpty ? name : 'Employee Photo',
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close),
+                      onPressed: () => Navigator.pop(dlgCtx),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              Flexible(
+                child: Container(
+                  width: double.infinity,
+                  color: Colors.black12,
+                  padding: const EdgeInsets.all(12),
+                  child: InteractiveViewer(
+                    child: Image(
+                      image: provider,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, __, ___) => const Center(
+                        child: Text('Unable to load employee photo'),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const Divider(height: 1),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(dlgCtx),
+                      child: const Text('Close'),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton.icon(
+                      key: const Key('employee_photo_download_btn'),
+                      onPressed: downloading
+                          ? null
+                          : () async {
+                              setDlgState(() => downloading = true);
+                              try {
+                                final bytes = previewBytes ?? await api.downloadMediaBytes(profilePicUrl!);
+                                final safeName = '${name.replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')}_photo.jpg';
+                                if (ctx.mounted) {
+                                  await DocumentCaptureHelper.saveDocumentBytes(
+                                    ctx,
+                                    bytes: bytes,
+                                    fileName: safeName,
+                                    mimeType: 'image/jpeg',
+                                  );
+                                }
+                              } catch (e) {
+                                if (ctx.mounted) {
+                                  ScaffoldMessenger.of(ctx).showSnackBar(
+                                    SnackBar(
+                                      content: Text('Download failed: $e'),
+                                      backgroundColor: Colors.red,
+                                    ),
+                                  );
+                                }
+                              } finally {
+                                if (ctx.mounted) {
+                                  setDlgState(() => downloading = false);
+                                }
+                              }
+                            },
+                      icon: downloading
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                            )
+                          : const Icon(Icons.download, size: 18),
+                      label: const Text('Download Picture'),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
 
 String getWageRateUnit(String wageType) {
   switch (wageType) {
@@ -380,6 +574,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
     String selectedWageType = wageTypes.isNotEmpty ? wageTypes.first : 'Daily';
     String conversionMode = 'auto';
     double autoConversionRate = 0.0;
+    PickedDocumentAttachment? pendingPhoto;
     String? errorMessage;
     final coordinator = FormValidationCoordinator();
 
@@ -455,6 +650,95 @@ class _EmployeesTabState extends State<EmployeesTab> {
                               ),
                             ),
                           ),
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 12),
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: Colors.teal.withValues(alpha: 0.05),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: Colors.teal.shade200),
+                          ),
+                          child: Row(
+                            children: [
+                              _buildEmployeeAvatar(
+                                api,
+                                name: nameCtrl.text.trim(),
+                                previewBytes: pendingPhoto?.bytes,
+                                radius: 28,
+                                onTap: pendingPhoto != null
+                                    ? () => _showEmployeePhotoViewerDialog(
+                                          context,
+                                          name: nameCtrl.text.trim(),
+                                          previewBytes: pendingPhoto!.bytes,
+                                        )
+                                    : null,
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      'Profile Picture (Optional)',
+                                      style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 6,
+                                      children: [
+                                        OutlinedButton.icon(
+                                          key: const Key('add_emp_take_photo_btn'),
+                                          style: OutlinedButton.styleFrom(
+                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                            visualDensity: VisualDensity.compact,
+                                          ),
+                                          icon: const Icon(Icons.camera_alt_outlined, size: 15),
+                                          label: const Text('Take Photo', style: TextStyle(fontSize: 12)),
+                                          onPressed: () async {
+                                            final picked = await DocumentCaptureHelper.takePhotoWithPreview(context);
+                                            if (picked != null) {
+                                              setDialogState(() => pendingPhoto = picked);
+                                            }
+                                          },
+                                        ),
+                                        OutlinedButton.icon(
+                                          key: const Key('add_emp_choose_photo_btn'),
+                                          style: OutlinedButton.styleFrom(
+                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                            visualDensity: VisualDensity.compact,
+                                          ),
+                                          icon: const Icon(Icons.photo_library_outlined, size: 15),
+                                          label: Text(
+                                            pendingPhoto != null ? 'Replace' : 'Choose Photo',
+                                            style: const TextStyle(fontSize: 12),
+                                          ),
+                                          onPressed: () async {
+                                            final picked = await _pickEmployeePhotoFromFile(context);
+                                            if (picked != null) {
+                                              setDialogState(() => pendingPhoto = picked);
+                                            }
+                                          },
+                                        ),
+                                        if (pendingPhoto != null)
+                                          TextButton.icon(
+                                            style: TextButton.styleFrom(
+                                              foregroundColor: Colors.red,
+                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                              visualDensity: VisualDensity.compact,
+                                            ),
+                                            icon: const Icon(Icons.close, size: 15),
+                                            label: const Text('Remove', style: TextStyle(fontSize: 12)),
+                                            onPressed: () => setDialogState(() => pendingPhoto = null),
+                                          ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                         TextFormField(
                           controller: nameCtrl,
                           decoration: appInputDecoration(
@@ -474,7 +758,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
                       items: designations,
                       lookupCategory: 'Designation',
                       labelText: 'Designation',
-                      hintText: 'Search or select designation',
+                      hintText: 'Select Designation',
                       addButtonLabel: '+ Add Designation',
                       onAddPressed: (navCtx) => Navigator.push<String>(
                         navCtx,
@@ -581,31 +865,50 @@ class _EmployeesTabState extends State<EmployeesTab> {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
+                    SearchableLookupDropdown(
                       key: const Key('emp_add_type_dropdown'),
                       value: selectedEmployeeType,
-                      isExpanded: true,
-                      decoration: InputDecoration(
-                        labelText: 'Employee Type *',
-                        border: const OutlineInputBorder(),
-                        isDense: true,
-                        helperText: EmployeeTypeHelper.subtitleHint(selectedEmployeeType),
-                      ),
                       items: EmployeeTypeHelper.assignableOptions(
                         configured: employeeTypes,
                         currentValue: selectedEmployeeType,
-                      )
-                          .map(
-                            (et) => DropdownMenuItem<String>(
-                              value: et,
-                              child: Text(et, overflow: TextOverflow.ellipsis),
-                            ),
-                          )
-                          .toList(),
+                      ),
+                      lookupCategory: 'Employee Type',
+                      labelText: 'Employee Type',
+                      hintText: 'Select Employee Type',
+                      helperText: EmployeeTypeHelper.subtitleHint(selectedEmployeeType),
+                      isRequired: true,
+                      allowClear: false,
+                      addButtonLabel: '+ Add Employee Type',
+                      validator: (v) => AppValidators.requiredDropdown(v, 'Employee Type'),
+                      onAddPressed: (navCtx) => Navigator.push<String>(
+                        navCtx,
+                        MaterialPageRoute(
+                          builder: (_) => const HrLookupConfigScreen(
+                            category: 'Employee Type',
+                            title: 'Employee Type Configuration',
+                            subtitle: 'Settings & Config → HR & Payroll → Employee Type Configuration',
+                            descriptionText:
+                                'Configure Employee Types (Company Employee, External Employee, Intern / Trainee, '
+                                'Temporary / Seasonal, Consultant, or custom types). New types appear in filters and collapsible groups across Employees and Attendance.',
+                            autoOpenAdd: true,
+                          ),
+                        ),
+                      ),
+                      onRefreshRequested: () async {
+                        final fresh = await api.getActiveEmployeeTypes();
+                        if (mounted) {
+                          setDialogState(() => employeeTypes = fresh);
+                        }
+                        return fresh;
+                      },
                       onChanged: (val) {
-                        if (val != null) {
+                        final next = (val ?? '').trim();
+                        if (next.isNotEmpty) {
                           setDialogState(() {
-                            selectedEmployeeType = val;
+                            selectedEmployeeType = next;
+                            if (!employeeTypes.any((e) => e.toLowerCase() == next.toLowerCase())) {
+                              employeeTypes = [...employeeTypes, next];
+                            }
                           });
                         }
                       },
@@ -837,7 +1140,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
 
                     Navigator.pop(context);
                     try {
-                      await api.addEmployee({
+                      final created = await api.addEmployeeReturningRecord({
                         'name': name,
                         'designation': selectedDesignation,
                         'phone': phoneCtrl.text.trim(),
@@ -854,6 +1157,25 @@ class _EmployeesTabState extends State<EmployeesTab> {
                         'emergency_contact': emergencyContactCtrl.text.trim(),
                         'aadhaar_number': aadhaarCtrl.text.trim(),
                       });
+                      final createdId = int.tryParse('${created?['id'] ?? ''}');
+                      if (pendingPhoto != null && createdId != null) {
+                        try {
+                          await api.uploadEmployeeProfilePictureBytes(
+                            createdId,
+                            pendingPhoto!.bytes,
+                            pendingPhoto!.fileName,
+                          );
+                        } catch (picErr) {
+                          if (mounted) {
+                            ScaffoldMessenger.of(this.context).showSnackBar(
+                              SnackBar(
+                                content: Text('Employee added, but picture upload failed: $picErr'),
+                                backgroundColor: Colors.orange.shade800,
+                              ),
+                            );
+                          }
+                        }
+                      }
                     } catch (e) {
                       if (mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(
@@ -955,6 +1277,19 @@ class _EmployeesTabState extends State<EmployeesTab> {
         ),
         child: ListTile(
           onTap: () => _openEmployeeDetails(emp),
+          leading: _buildEmployeeAvatar(
+            api,
+            name: (emp['name'] ?? '').toString(),
+            profilePicUrl: emp['profile_pic']?.toString(),
+            radius: 22,
+            onTap: (emp['profile_pic'] != null && emp['profile_pic'].toString().trim().isNotEmpty)
+                ? () => _showEmployeePhotoViewerDialog(
+                      context,
+                      name: (emp['name'] ?? '').toString(),
+                      profilePicUrl: emp['profile_pic'].toString(),
+                    )
+                : () => _openEmployeeDetails(emp),
+          ),
           title: Row(
             children: [
               Expanded(
@@ -1157,25 +1492,18 @@ class _EmployeesTabState extends State<EmployeesTab> {
                 child: Row(
                   children: [
                     Expanded(
-                      child: DropdownButtonFormField<String>(
+                      child: AppStandardDropdown<String>(
                         key: const Key('emp_category_filter_dropdown'),
                         value: activeCategory,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Employee Category',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                          contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                        ),
-                        items: categories.map((cat) {
+                        items: categories,
+                        labelText: 'Employee Category',
+                        hintText: 'Select Employee Category',
+                        itemLabel: (cat) {
                           final count = allActiveEmployees
                               .where((e) => _matchesEmployeeFilters(e, activeCategory: cat, activeEmpType: activeEmpType))
                               .length;
-                          return DropdownMenuItem<String>(
-                            value: cat,
-                            child: Text('$cat ($count)', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
-                          );
-                        }).toList(),
+                          return '$cat ($count)';
+                        },
                         onChanged: (v) {
                           if (v != null) setState(() => _selectedCategory = v);
                         },
@@ -1183,25 +1511,18 @@ class _EmployeesTabState extends State<EmployeesTab> {
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: DropdownButtonFormField<String>(
+                      child: AppStandardDropdown<String>(
                         key: const Key('emp_type_filter_dropdown'),
                         value: activeEmpType,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Employee Type',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                          contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                        ),
-                        items: empTypes.map((et) {
+                        items: empTypes,
+                        labelText: 'Employee Type',
+                        hintText: 'Select Employee Type',
+                        itemLabel: (et) {
                           final count = allActiveEmployees
                               .where((e) => _matchesEmployeeFilters(e, activeCategory: activeCategory, activeEmpType: et))
                               .length;
-                          return DropdownMenuItem<String>(
-                            value: et,
-                            child: Text('$et ($count)', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
-                          );
-                        }).toList(),
+                          return '$et ($count)';
+                        },
                         onChanged: (v) {
                           if (v != null) setState(() => _selectedEmployeeType = v);
                         },
@@ -1413,6 +1734,8 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
   late TextEditingController _emergencyContactCtrl;
   late TextEditingController _aadhaarCtrl;
   bool _isActive = true;
+  String? _profilePicUrl;
+  bool _isUploadingPhoto = false;
 
   // Accounts state
   List<Map<String, dynamic>> _accountHistory = [];
@@ -1525,6 +1848,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     _joiningDateCtrl = TextEditingController(
       text: emp['joining_date']?.toString() ?? '',
     );
+    _profilePicUrl = emp['profile_pic']?.toString();
     _bloodGroupCtrl = TextEditingController(
       text: emp['blood_group']?.toString() ?? '',
     );
@@ -2013,16 +2337,11 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                     },
                   )
                 else ...[
-                  DropdownButtonFormField<String>(
+                  AppStandardDropdown<String>(
                     value: selectedAccount,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Payment Account',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: accountNames
-                        .map((a) => DropdownMenuItem(value: a, child: Text(a, overflow: TextOverflow.ellipsis)))
-                        .toList(),
+                    items: accountNames,
+                    labelText: 'Payment Account',
+                    hintText: 'Select Payment Account',
                     onChanged: (v) {
                       if (v != null) setDlgState(() => selectedAccount = v);
                     },
@@ -2302,6 +2621,191 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                   child: AppRequiredLegend(),
                 ),
                 ValidationSummaryBanner(coordinator: _infoCoordinator),
+                Builder(
+                  builder: (photoCtx) {
+                    final cp = Provider.of<CompanyProvider>(photoCtx, listen: false);
+                    final canEditPhoto = !cp.isReadOnly &&
+                        (cp.isSuperAdmin ||
+                            cp.isCompanyAdmin ||
+                            cp.hasPermission('hr', 'update') ||
+                            cp.hasPermission('hr', 'manage') ||
+                            cp.hasPermission('hr.employees', 'edit'));
+                    final empId = int.tryParse('${_empData['id'] ?? ''}');
+                    final hasPic = _profilePicUrl != null && _profilePicUrl!.trim().isNotEmpty;
+                    return Container(
+                      key: const Key('employee_edit_photo_card'),
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Colors.teal.withValues(alpha: 0.05),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.teal.shade200),
+                      ),
+                      child: Row(
+                        children: [
+                          _buildEmployeeAvatar(
+                            api,
+                            name: _nameCtrl.text.trim(),
+                            profilePicUrl: _profilePicUrl,
+                            radius: 32,
+                            onTap: hasPic
+                                ? () => _showEmployeePhotoViewerDialog(
+                                      photoCtx,
+                                      name: _nameCtrl.text.trim(),
+                                      profilePicUrl: _profilePicUrl,
+                                    )
+                                : null,
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Employee Profile Picture (Optional)',
+                                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
+                                ),
+                                const SizedBox(height: 4),
+                                if (_isUploadingPhoto)
+                                  const LinearProgressIndicator(minHeight: 3)
+                                else
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 6,
+                                    children: [
+                                      if (hasPic)
+                                        ActionChip(
+                                          key: const Key('emp_photo_view_btn'),
+                                          avatar: const Icon(Icons.zoom_in, size: 16),
+                                          label: const Text('View / Download', style: TextStyle(fontSize: 12)),
+                                          visualDensity: VisualDensity.compact,
+                                          onPressed: () => _showEmployeePhotoViewerDialog(
+                                            photoCtx,
+                                            name: _nameCtrl.text.trim(),
+                                            profilePicUrl: _profilePicUrl,
+                                          ),
+                                        ),
+                                      if (canEditPhoto && empId != null) ...[
+                                        ActionChip(
+                                          key: const Key('emp_photo_take_btn'),
+                                          avatar: const Icon(Icons.camera_alt_outlined, size: 16),
+                                          label: const Text('Take Photo', style: TextStyle(fontSize: 12)),
+                                          visualDensity: VisualDensity.compact,
+                                          onPressed: () async {
+                                            final picked = await DocumentCaptureHelper.takePhotoWithPreview(photoCtx);
+                                            if (picked == null) return;
+                                            setState(() => _isUploadingPhoto = true);
+                                            setTabState(() {});
+                                            try {
+                                              final newUrl = await api.uploadEmployeeProfilePictureBytes(
+                                                empId,
+                                                picked.bytes,
+                                                picked.fileName,
+                                              );
+                                              if (mounted) {
+                                                setState(() {
+                                                  _profilePicUrl = newUrl;
+                                                  _empData['profile_pic'] = newUrl;
+                                                  _isUploadingPhoto = false;
+                                                });
+                                                setTabState(() {});
+                                                widget.onEmployeeUpdated();
+                                              }
+                                            } catch (e) {
+                                              if (mounted) {
+                                                setState(() => _isUploadingPhoto = false);
+                                                setTabState(() {});
+                                                ScaffoldMessenger.of(photoCtx).showSnackBar(
+                                                  SnackBar(content: Text('$e'), backgroundColor: Colors.red),
+                                                );
+                                              }
+                                            }
+                                          },
+                                        ),
+                                        ActionChip(
+                                          key: const Key('emp_photo_choose_btn'),
+                                          avatar: const Icon(Icons.photo_library_outlined, size: 16),
+                                          label: Text(
+                                            hasPic ? 'Replace Picture' : 'Choose Photo',
+                                            style: const TextStyle(fontSize: 12),
+                                          ),
+                                          visualDensity: VisualDensity.compact,
+                                          onPressed: () async {
+                                            final picked = await _pickEmployeePhotoFromFile(photoCtx);
+                                            if (picked == null) return;
+                                            setState(() => _isUploadingPhoto = true);
+                                            setTabState(() {});
+                                            try {
+                                              final newUrl = await api.uploadEmployeeProfilePictureBytes(
+                                                empId,
+                                                picked.bytes,
+                                                picked.fileName,
+                                              );
+                                              if (mounted) {
+                                                setState(() {
+                                                  _profilePicUrl = newUrl;
+                                                  _empData['profile_pic'] = newUrl;
+                                                  _isUploadingPhoto = false;
+                                                });
+                                                setTabState(() {});
+                                                widget.onEmployeeUpdated();
+                                              }
+                                            } catch (e) {
+                                              if (mounted) {
+                                                setState(() => _isUploadingPhoto = false);
+                                                setTabState(() {});
+                                                ScaffoldMessenger.of(photoCtx).showSnackBar(
+                                                  SnackBar(content: Text('$e'), backgroundColor: Colors.red),
+                                                );
+                                              }
+                                            }
+                                          },
+                                        ),
+                                        if (hasPic)
+                                          ActionChip(
+                                            key: const Key('emp_photo_delete_btn'),
+                                            avatar: const Icon(Icons.delete_outline, size: 16, color: Colors.red),
+                                            label: const Text(
+                                              'Remove',
+                                              style: TextStyle(fontSize: 12, color: Colors.red),
+                                            ),
+                                            visualDensity: VisualDensity.compact,
+                                            onPressed: () async {
+                                              setState(() => _isUploadingPhoto = true);
+                                              setTabState(() {});
+                                              try {
+                                                await api.deleteEmployeeProfilePicture(empId);
+                                                if (mounted) {
+                                                  setState(() {
+                                                    _profilePicUrl = null;
+                                                    _empData['profile_pic'] = null;
+                                                    _isUploadingPhoto = false;
+                                                  });
+                                                  setTabState(() {});
+                                                  widget.onEmployeeUpdated();
+                                                }
+                                              } catch (e) {
+                                                if (mounted) {
+                                                  setState(() => _isUploadingPhoto = false);
+                                                  setTabState(() {});
+                                                  ScaffoldMessenger.of(photoCtx).showSnackBar(
+                                                    SnackBar(content: Text('$e'), backgroundColor: Colors.red),
+                                                  );
+                                                }
+                                              }
+                                            },
+                                          ),
+                                      ],
+                                    ],
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
                 TextFormField(
                   controller: _nameCtrl,
                   decoration: appInputDecoration(
@@ -2318,7 +2822,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                   items: _designations,
                   lookupCategory: 'Designation',
                   labelText: 'Designation',
-                  hintText: 'Search or select designation',
+                  hintText: 'Select Designation',
                   addButtonLabel: '+ Add Designation',
                   onAddPressed: (navCtx) => Navigator.push<String>(
                     navCtx,
@@ -2482,26 +2986,48 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                     configured: _employeeTypes,
                     currentValue: _selectedEmployeeType,
                   );
-                  return DropdownButtonFormField<String>(
+                  return SearchableLookupDropdown(
                     key: const Key('emp_edit_type_dropdown'),
                     value: _selectedEmployeeType,
-                    isExpanded: true,
-                    decoration: InputDecoration(
-                      labelText: 'Employee Type',
-                      border: const OutlineInputBorder(),
-                      helperText: EmployeeTypeHelper.subtitleHint(_selectedEmployeeType),
+                    items: empTypeItems,
+                    lookupCategory: 'Employee Type',
+                    labelText: 'Employee Type',
+                    hintText: 'Select Employee Type',
+                    helperText: EmployeeTypeHelper.subtitleHint(_selectedEmployeeType),
+                    allowClear: false,
+                    addButtonLabel: '+ Add Employee Type',
+                    onAddPressed: (navCtx) => Navigator.push<String>(
+                      navCtx,
+                      MaterialPageRoute(
+                        builder: (_) => const HrLookupConfigScreen(
+                          category: 'Employee Type',
+                          title: 'Employee Type Configuration',
+                          subtitle: 'Settings & Config → HR & Payroll → Employee Type Configuration',
+                          descriptionText:
+                              'Configure Employee Types (Company Employee, External Employee, Intern / Trainee, '
+                              'Temporary / Seasonal, Consultant, or custom types). New types appear in filters and collapsible groups across Employees and Attendance.',
+                          autoOpenAdd: true,
+                        ),
+                      ),
                     ),
-                    items: empTypeItems
-                        .map(
-                          (et) => DropdownMenuItem<String>(
-                            value: et,
-                            child: Text(et, overflow: TextOverflow.ellipsis),
-                          ),
-                        )
-                        .toList(),
+                    onRefreshRequested: () async {
+                      final api = Provider.of<ApiService>(context, listen: false);
+                      final fresh = await api.getActiveEmployeeTypes();
+                      if (mounted) {
+                        setState(() => _employeeTypes = fresh);
+                        setTabState(() {});
+                      }
+                      return fresh;
+                    },
                     onChanged: (val) {
-                      if (val != null) {
-                        setState(() => _selectedEmployeeType = val);
+                      final next = (val ?? '').trim();
+                      if (next.isNotEmpty) {
+                        setState(() {
+                          _selectedEmployeeType = next;
+                          if (!_employeeTypes.any((e) => e.toLowerCase() == next.toLowerCase())) {
+                            _employeeTypes = [..._employeeTypes, next];
+                          }
+                        });
                         setTabState(() {});
                       }
                     },
@@ -3914,6 +4440,22 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         appBar: AppBar(
           title: Row(
             children: [
+              Padding(
+                padding: const EdgeInsets.only(right: 10),
+                child: _buildEmployeeAvatar(
+                  Provider.of<ApiService>(context, listen: false),
+                  name: _empData['name']?.toString() ?? '',
+                  profilePicUrl: _profilePicUrl,
+                  radius: 18,
+                  onTap: (_profilePicUrl != null && _profilePicUrl!.trim().isNotEmpty)
+                      ? () => _showEmployeePhotoViewerDialog(
+                            context,
+                            name: _empData['name']?.toString() ?? 'Employee',
+                            profilePicUrl: _profilePicUrl,
+                          )
+                      : null,
+                ),
+              ),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,

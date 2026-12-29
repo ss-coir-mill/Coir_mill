@@ -1,4 +1,5 @@
 import 'maintenance_form_screen.dart';
+import '../../widgets/app_standard_dropdown.dart';
 import '../../widgets/asset_picture_widget.dart';
 import '../../widgets/document_capture_helper.dart';
 import '../../providers/company_provider.dart';
@@ -367,31 +368,24 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     if (assetRequirements.isNotEmpty) ...[
-                      DropdownButtonFormField<int?>(
+                      AppStandardDropdown<int?>(
                         key: const Key('asset_doc_requirement_dropdown'),
                         value: selectedReqId,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Document Type / Requirement',
-                          isDense: true,
-                          border: OutlineInputBorder(),
-                        ),
-                        items: [
-                          const DropdownMenuItem<int?>(
-                            value: null,
-                            child: Text('General / Unlinked Document'),
-                          ),
-                          ...assetRequirements.map((dr) {
-                            final id = dr['id'] as int?;
-                            return DropdownMenuItem<int?>(
-                              value: id,
-                              child: Text(
-                                (dr['document_name'] ?? 'Document').toString(),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            );
-                          }),
+                        items: <int?>[
+                          null,
+                          ...assetRequirements.map((dr) => dr['id'] as int?),
                         ],
+                        labelText: 'Document Type / Requirement',
+                        hintText: 'General / Unlinked Document',
+                        enabled: !isUploading,
+                        itemLabel: (id) {
+                          if (id == null) return 'General / Unlinked Document';
+                          final hit = assetRequirements.firstWhere(
+                            (r) => r['id'] == id,
+                            orElse: () => {},
+                          );
+                          return (hit['document_name'] ?? 'Document').toString();
+                        },
                         onChanged: isUploading
                             ? null
                             : (val) {
@@ -416,18 +410,13 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
                       ),
                       const SizedBox(height: 12),
                     ],
-                    DropdownButtonFormField<String>(
+                    AppStandardDropdown<String>(
                       key: const Key('asset_doc_category_dropdown'),
                       value: categoryOptions.contains(selectedCategory) ? selectedCategory : 'General',
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Category',
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                      items: categoryOptions
-                          .map((c) => DropdownMenuItem(value: c, child: Text(c)))
-                          .toList(),
+                      items: categoryOptions,
+                      labelText: 'Category',
+                      hintText: 'Select Category',
+                      enabled: !isUploading,
                       onChanged: isUploading
                           ? null
                           : (val) => setModalState(() => selectedCategory = val ?? 'General'),

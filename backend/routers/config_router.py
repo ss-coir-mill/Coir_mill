@@ -4,7 +4,7 @@ import time
 import uuid
 from typing import Optional
 from datetime import datetime
-from fastapi import APIRouter, Body, Depends, UploadFile, File, HTTPException, Response
+from fastapi import APIRouter, Body, Depends, UploadFile, File, HTTPException, Query, Response
 from sqlalchemy import func, inspect, or_, text
 from sqlalchemy.orm import Session
 import models, schemas, database, auth
@@ -446,27 +446,48 @@ async def upload_logo(
 @router.get("/company/logo/{filename}")
 def get_company_logo(
     filename: str,
+    download: int = Query(0),
     reg_db: Session = Depends(get_registry_db),
 ):
-    """Streams persisted company logo from DB (with disk fallback)."""
+    """Streams persisted company logo from DB (with non-destructive disk backfill)."""
     safe_name = os.path.basename(filename)
     found = get_media_blob(reg_db, storage_key=safe_name, media_category="company_logo")
     if not found:
         found = get_media_blob(reg_db, storage_key=safe_name)
     if found:
-        data_bytes, media_type, _ = found
+        data_bytes, media_type, orig_name = found
+        dl_name = orig_name or safe_name
+        disp = "attachment" if download else "inline"
         return Response(
             content=data_bytes,
             media_type=media_type,
-            headers={"Cache-Control": "public, max-age=3600"},
+            headers={
+                "Content-Disposition": f'{disp}; filename="{dl_name}"',
+                "Cache-Control": "public, max-age=3600",
+            },
         )
     for disk_path in (
         os.path.join("uploads", "company_logos", safe_name),
         os.path.join("uploads", safe_name),
     ):
         if os.path.isfile(disk_path):
+            try:
+                with open(disk_path, "rb") as fh:
+                    raw_bytes = fh.read()
+                if raw_bytes:
+                    upsert_media_blob(
+                        reg_db,
+                        media_category="company_logo",
+                        storage_key=safe_name,
+                        original_filename=safe_name,
+                        content_type=None,
+                        blob_data=raw_bytes,
+                    )
+                    reg_db.commit()
+            except Exception:
+                pass
             from fastapi.responses import FileResponse
-            return FileResponse(disk_path)
+            return FileResponse(disk_path, filename=safe_name if download else None)
     raise HTTPException(status_code=404, detail="Company logo not found")
 
 

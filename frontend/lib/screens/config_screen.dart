@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../services/sync_service.dart';
+import '../widgets/app_standard_dropdown.dart';
 import '../widgets/appearance_format_settings_sections.dart';
 import '../widgets/custom_scaffold.dart';
 import '../widgets/device_permission_onboarding_dialog.dart';
@@ -1020,17 +1021,14 @@ class _AppConfigListState extends State<AppConfigList> {
                     ),
                     if (isPaymentMode) ...[
                       const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
+                      AppStandardDropdown<String>(
                         key: const Key('pm_mode_type_dropdown'),
-                        initialValue: selectedModeType,
-                        isExpanded: true,
-                        decoration: appInputDecoration(
-                          label: 'Mode Category',
-                          required: true,
-                        ),
-                        items: _paymentModeCategories
-                            .map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis)))
-                            .toList(),
+                        value: selectedModeType,
+                        items: _paymentModeCategories,
+                        labelText: 'Mode Category',
+                        hintText: 'Select Mode Category',
+                        isRequired: true,
+                        enabled: !isSaving,
                         validator: (v) => AppValidators.requiredDropdown(v, 'Mode Category'),
                         onChanged: isSaving
                             ? null
@@ -1670,20 +1668,23 @@ class _CompanyProfileTabState extends State<CompanyProfileTab> {
     if (image != null) {
       setState(() => _isLoading = true);
       final api = Provider.of<ApiService>(context, listen: false);
-      bool ok = await api.uploadLogo(image.path);
+      final bytes = await image.readAsBytes();
+      final fname = image.name.trim().isNotEmpty ? image.name : 'company_logo.png';
+      final uploadedUrl = await api.uploadLogoBytes(bytes, fname);
+      final ok = uploadedUrl != null;
       if (ok) {
-        // refresh global state
-        await Provider.of<CompanyProvider>(
-          context,
-          listen: false,
-        ).fetchCompanyInfo(api);
+        final cp = Provider.of<CompanyProvider>(context, listen: false);
+        await cp.fetchCompanyInfo(api);
+        await cp.refreshProfile(api);
       }
+      if (!mounted) return;
       setState(() => _isLoading = false);
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(ok ? 'Logo uploaded' : 'Upload failed')),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(ok ? 'Company logo uploaded and updated.' : 'Logo upload failed.'),
+          backgroundColor: ok ? Colors.green : Colors.red,
+        ),
+      );
     }
   }
 
@@ -1990,18 +1991,16 @@ class _ProductionRatiosTabState extends State<ProductionRatiosTab> {
                       style: TextStyle(fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(height: 8),
-                    DropdownButtonFormField<int>(
+                    AppStandardDropdown<int>(
                       value: selectedProduct,
-                      isExpanded: true,
-                      decoration: appInputDecoration(label: 'Finished Good', required: true),
-                      items: finishedGoods
-                          .map(
-                            (p) => DropdownMenuItem<int>(
-                              value: p['id'],
-                              child: Text(p['name']),
-                            ),
-                          )
-                          .toList(),
+                      items: finishedGoods.map((p) => p['id'] as int).toList(),
+                      labelText: 'Finished Good',
+                      hintText: 'Select Finished Good',
+                      isRequired: true,
+                      itemLabel: (pid) {
+                        final p = finishedGoods.firstWhere((item) => item['id'] == pid, orElse: () => null);
+                        return p != null ? p['name'].toString() : 'Product #$pid';
+                      },
                       validator: (v) => AppValidators.requiredDropdown(v, 'Finished Good'),
                       onChanged: (v) {
                         setDialogState(() => selectedProduct = v);
@@ -2025,22 +2024,19 @@ class _ProductionRatiosTabState extends State<ProductionRatiosTab> {
                         ),
                         const SizedBox(width: 8),
                         Expanded(
-                          child: DropdownButtonFormField<String>(
+                          child: AppStandardDropdown<String>(
                             value: fgUnit,
-                            isExpanded: true,
-                            items: fgUnits.map((u) {
-                              String label = u;
-                              if (u == 'Primary')
-                                label = fg?['primary_unit'] ?? 'Primary';
-                              if (u == 'Secondary')
-                                label = fg?['secondary_unit'] ?? 'Secondary';
-                              return DropdownMenuItem(
-                                value: u,
-                                child: Text(label, overflow: TextOverflow.ellipsis),
-                              );
-                            }).toList(),
-                            onChanged: (v) => setDialogState(() => fgUnit = v!),
-                            decoration: appInputDecoration(label: "Unit", required: true),
+                            items: fgUnits,
+                            labelText: 'Unit',
+                            hintText: 'Select Unit',
+                            isRequired: true,
+                            enableSearch: false,
+                            itemLabel: (u) {
+                              if (u == 'Primary') return (fg?['primary_unit'] ?? 'Primary').toString();
+                              if (u == 'Secondary') return (fg?['secondary_unit'] ?? 'Secondary').toString();
+                              return u;
+                            },
+                            onChanged: (v) => setDialogState(() => fgUnit = v ?? fgUnit),
                           ),
                         ),
                       ],
@@ -2052,18 +2048,16 @@ class _ProductionRatiosTabState extends State<ProductionRatiosTab> {
                       style: TextStyle(fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(height: 8),
-                    DropdownButtonFormField<int>(
+                    AppStandardDropdown<int>(
                       value: selectedMaterial,
-                      isExpanded: true,
-                      decoration: appInputDecoration(label: 'Raw Material', required: true),
-                      items: rawMaterials
-                          .map(
-                            (p) => DropdownMenuItem<int>(
-                              value: p['id'],
-                              child: Text(p['name']),
-                            ),
-                          )
-                          .toList(),
+                      items: rawMaterials.map((p) => p['id'] as int).toList(),
+                      labelText: 'Raw Material',
+                      hintText: 'Select Raw Material',
+                      isRequired: true,
+                      itemLabel: (pid) {
+                        final p = rawMaterials.firstWhere((item) => item['id'] == pid, orElse: () => null);
+                        return p != null ? p['name'].toString() : 'Material #$pid';
+                      },
                       validator: (v) => AppValidators.requiredDropdown(v, 'Raw Material'),
                       onChanged: (v) {
                         setDialogState(() => selectedMaterial = v);
@@ -2087,22 +2081,19 @@ class _ProductionRatiosTabState extends State<ProductionRatiosTab> {
                         ),
                         const SizedBox(width: 8),
                         Expanded(
-                          child: DropdownButtonFormField<String>(
+                          child: AppStandardDropdown<String>(
                             value: rmUnit,
-                            isExpanded: true,
-                            items: rmUnits.map((u) {
-                              String label = u;
-                              if (u == 'Primary')
-                                label = rm?['primary_unit'] ?? 'Primary';
-                              if (u == 'Secondary')
-                                label = rm?['secondary_unit'] ?? 'Secondary';
-                              return DropdownMenuItem(
-                                value: u,
-                                child: Text(label, overflow: TextOverflow.ellipsis),
-                              );
-                            }).toList(),
-                            onChanged: (v) => setDialogState(() => rmUnit = v!),
-                            decoration: appInputDecoration(label: "Unit", required: true),
+                            items: rmUnits,
+                            labelText: 'Unit',
+                            hintText: 'Select Unit',
+                            isRequired: true,
+                            enableSearch: false,
+                            itemLabel: (u) {
+                              if (u == 'Primary') return (rm?['primary_unit'] ?? 'Primary').toString();
+                              if (u == 'Secondary') return (rm?['secondary_unit'] ?? 'Secondary').toString();
+                              return u;
+                            },
+                            onChanged: (v) => setDialogState(() => rmUnit = v ?? rmUnit),
                           ),
                         ),
                       ],

@@ -10,6 +10,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:printing/printing.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../services/pdf_invoice_service.dart';
+import '../utils/web_camera_capture_stub.dart'
+    if (dart.library.js_interop) '../utils/web_camera_capture_web.dart';
 
 class PickedDocumentAttachment {
   final String fileName;
@@ -140,6 +142,8 @@ class DocumentCaptureHelper {
       try {
         if (cameraCaptureOverride != null) {
           captured = await cameraCaptureOverride();
+        } else if (kIsWeb) {
+          captured = await captureWebCameraPhoto(context);
         } else {
           final picker = ImagePicker();
           captured = await picker.pickImage(
@@ -149,6 +153,15 @@ class DocumentCaptureHelper {
             maxHeight: 1920,
           );
         }
+      } on CameraCaptureCancelledException {
+        return null;
+      } on CameraCaptureErrorException catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(e.message), backgroundColor: Colors.orange.shade800),
+          );
+        }
+        return null;
       } on PlatformException catch (e) {
         final code = e.code.toLowerCase();
         final isDenied = code.contains('denied') ||
@@ -160,6 +173,18 @@ class DocumentCaptureHelper {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text(msg), backgroundColor: Colors.orange.shade800),
+          );
+        }
+        return null;
+      } on StateError {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text(
+                'Device camera capture is not supported in this desktop session. Please use Choose File or capture from Mobile/Web.',
+              ),
+              backgroundColor: Colors.orange.shade800,
+            ),
           );
         }
         return null;

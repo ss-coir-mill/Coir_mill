@@ -118,6 +118,7 @@ def ensure_inapp_notification_tables(db: Session) -> None:
                 models.InAppNotification.__table__,
                 models.InAppNotificationUserState.__table__,
                 models.InAppNotificationWatermark.__table__,
+                models.NotificationActionConfig.__table__,
             ],
             checkfirst=True,
         )
@@ -254,6 +255,21 @@ class InAppNotificationService:
             resolved_org_id, resolved_comp_name = _resolve_company_meta(db, company_id, organisation_id)
             if company_name:
                 resolved_comp_name = company_name
+
+            resolved_action_key = resolve_notification_action_key(
+                notification_type=notification_type,
+                module=module,
+                section=section,
+                action=action,
+                entity_type=entity_type,
+            )
+            if resolved_action_key and not is_action_notification_enabled(
+                db,
+                action_key=resolved_action_key,
+                company_id=company_id,
+                organisation_id=resolved_org_id,
+            ):
+                return None
 
             u_id = actor_user_id if actor_user_id is not None else getattr(actor, "id", None)
             u_name = actor_name
@@ -805,4 +821,322 @@ def emit_from_audit_hook(
         invalidate_dashboard_cache(company_id)
     except Exception:
         pass
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Configurable Business Action Notification Catalog + Mandatory Security Notice
+# ─────────────────────────────────────────────────────────────────────────────
+
+NOTIFICATION_ACTION_CATALOG: list[dict[str, Any]] = [
+    # HR & Payroll
+    {"action_key": "hr.employees.create", "module": "HR & Payroll", "section": "Employees", "label": "Create Employee", "description": "Notify when a new employee profile is added.", "default_enabled": True},
+    {"action_key": "hr.employees.update", "module": "HR & Payroll", "section": "Employees", "label": "Edit Employee", "description": "Notify when employee profile, type, or photo is updated.", "default_enabled": True},
+    {"action_key": "hr.employees.delete", "module": "HR & Payroll", "section": "Employees", "label": "Delete Employee", "description": "Notify when an employee is deactivated or deleted.", "default_enabled": True},
+    {"action_key": "hr.attendance.create", "module": "HR & Payroll", "section": "Attendance", "label": "Create Attendance", "description": "Notify when daily attendance or permission hours are recorded.", "default_enabled": True},
+    {"action_key": "hr.attendance.update", "module": "HR & Payroll", "section": "Attendance", "label": "Edit Attendance", "description": "Notify when attendance or holiday entries are updated.", "default_enabled": True},
+    {"action_key": "hr.attendance.delete", "module": "HR & Payroll", "section": "Attendance", "label": "Delete Attendance", "description": "Notify when attendance or holiday entries are removed.", "default_enabled": True},
+    {"action_key": "hr.job_work.create", "module": "HR & Payroll", "section": "Job Work", "label": "Create Job Work", "description": "Notify when a piece-rate or job work entry is created.", "default_enabled": True},
+    {"action_key": "hr.job_work.update", "module": "HR & Payroll", "section": "Job Work", "label": "Edit Job Work", "description": "Notify when a job work entry is modified.", "default_enabled": True},
+    {"action_key": "hr.job_work.delete", "module": "HR & Payroll", "section": "Job Work", "label": "Delete Job Work", "description": "Notify when a job work entry is deleted.", "default_enabled": True},
+    {"action_key": "hr.advances.create", "module": "HR & Payroll", "section": "Employee Advances", "label": "Create Advance", "description": "Notify when an employee advance is issued.", "default_enabled": True},
+    {"action_key": "hr.advances.update", "module": "HR & Payroll", "section": "Employee Advances", "label": "Edit Advance", "description": "Notify when an employee advance is updated.", "default_enabled": True},
+    {"action_key": "hr.advances.delete", "module": "HR & Payroll", "section": "Employee Advances", "label": "Delete Advance", "description": "Notify when an employee advance is removed.", "default_enabled": True},
+    {"action_key": "hr.payroll.create", "module": "HR & Payroll", "section": "Payroll", "label": "Create Payroll", "description": "Notify when a payroll period is generated.", "default_enabled": True},
+    {"action_key": "hr.payroll.paid", "module": "HR & Payroll", "section": "Payroll", "label": "Pay / Update Payroll", "description": "Notify when salary is paid or payroll is updated.", "default_enabled": True},
+    {"action_key": "hr.payroll.delete", "module": "HR & Payroll", "section": "Payroll", "label": "Delete Payroll", "description": "Notify when payroll or settlement entries are deleted.", "default_enabled": True},
+    # Billing & Operations
+    {"action_key": "purchases.vendors.manage", "module": "Billing & Operations", "section": "Purchases — Vendors", "label": "Create / Edit Vendor", "description": "Notify when a vendor is added or updated.", "default_enabled": True},
+    {"action_key": "purchases.invoices.create", "module": "Billing & Operations", "section": "Purchases", "label": "Create Purchase", "description": "Notify when a purchase order or purchase invoice is created.", "default_enabled": True},
+    {"action_key": "purchases.invoices.update", "module": "Billing & Operations", "section": "Purchases", "label": "Edit / Pay Purchase", "description": "Notify when a purchase invoice or vendor payment is updated.", "default_enabled": True},
+    {"action_key": "purchases.invoices.delete", "module": "Billing & Operations", "section": "Purchases", "label": "Delete Purchase", "description": "Notify when a purchase record is deleted.", "default_enabled": True},
+    {"action_key": "sales.clients.manage", "module": "Billing & Operations", "section": "Sales — Clients", "label": "Create / Edit Client", "description": "Notify when a client is added or updated.", "default_enabled": True},
+    {"action_key": "sales.invoices.create", "module": "Billing & Operations", "section": "Sales", "label": "Create Invoice", "description": "Notify when a GST or sales invoice is created.", "default_enabled": True},
+    {"action_key": "sales.invoices.update", "module": "Billing & Operations", "section": "Sales", "label": "Edit / Collect Invoice", "description": "Notify when a sales invoice or receipt is recorded or updated.", "default_enabled": True},
+    {"action_key": "sales.invoices.delete", "module": "Billing & Operations", "section": "Sales", "label": "Delete Invoice", "description": "Notify when a sales invoice is deleted or cancelled.", "default_enabled": True},
+    {"action_key": "inventory.products.create", "module": "Billing & Operations", "section": "Inventory & Production", "label": "Create Product / Stock / Production", "description": "Notify when products, production entries, or stock adjustments are recorded.", "default_enabled": True},
+    {"action_key": "inventory.products.update", "module": "Billing & Operations", "section": "Inventory & Production", "label": "Edit Product / Stock / Production", "description": "Notify when products, production entries, or stock adjustments are updated.", "default_enabled": True},
+    {"action_key": "inventory.products.delete", "module": "Billing & Operations", "section": "Inventory & Production", "label": "Delete Product / Stock / Production", "description": "Notify when products, production logs, or adjustments are deleted.", "default_enabled": True},
+    # Daily Ledger
+    {"action_key": "ledger.transactions.create", "module": "Daily Ledger", "section": "Transactions & Accounts", "label": "Create Transaction", "description": "Notify when a general, transfer, or account transaction is created.", "default_enabled": True},
+    {"action_key": "ledger.transactions.update", "module": "Daily Ledger", "section": "Transactions & Accounts", "label": "Edit Transaction", "description": "Notify when a transaction, account, or party balance is updated.", "default_enabled": True},
+    {"action_key": "ledger.transactions.delete", "module": "Daily Ledger", "section": "Transactions & Accounts", "label": "Delete / Reverse Transaction", "description": "Notify when a ledger transaction is deleted or reversed.", "default_enabled": True},
+    {"action_key": "ledger.periods.manage", "module": "Daily Ledger", "section": "Financial Periods", "label": "Period Open / Close / Balances", "description": "Notify when financial periods or opening balances are created, closed, or reopened.", "default_enabled": True},
+    # Asset Management
+    {"action_key": "assets.registry.create", "module": "Asset Management", "section": "Asset Registry", "label": "Create Asset", "description": "Notify when a new asset is registered.", "default_enabled": True},
+    {"action_key": "assets.registry.update", "module": "Asset Management", "section": "Asset Registry", "label": "Edit Asset / Picture / Document", "description": "Notify when an asset profile, picture, or document is updated.", "default_enabled": True},
+    {"action_key": "assets.registry.delete", "module": "Asset Management", "section": "Asset Registry", "label": "Delete Asset", "description": "Notify when an asset or document is decommissioned or deleted.", "default_enabled": True},
+    {"action_key": "assets.maintenance.create", "module": "Asset Management", "section": "Asset Maintenance", "label": "Log Maintenance", "description": "Notify when an asset maintenance ticket is logged.", "default_enabled": True},
+    {"action_key": "assets.maintenance.update", "module": "Asset Management", "section": "Asset Maintenance", "label": "Edit / Pay Maintenance", "description": "Notify when maintenance details or payments are updated.", "default_enabled": True},
+    {"action_key": "assets.maintenance.delete", "module": "Asset Management", "section": "Asset Maintenance", "label": "Delete Maintenance", "description": "Notify when a maintenance ticket is deleted.", "default_enabled": True},
+    {"action_key": "assets.expiry_reminder", "module": "Asset Management", "section": "Asset Expiry Reminders", "label": "Asset & Document Expiry Reminders", "description": "Generate scheduled reminders before or after asset document and maintenance expiry dates.", "default_enabled": True},
+    # Administration & System
+    {"action_key": "admin.org_company.manage", "module": "Administration & System", "section": "Organizations & Companies", "label": "Create / Edit Org or Company", "description": "Notify when organizations or companies are added or updated.", "default_enabled": True},
+    {"action_key": "admin.users_roles.manage", "module": "Administration & System", "section": "Users & Roles", "label": "Create / Edit User or Role", "description": "Notify when non-security user profile or role assignments change.", "default_enabled": True},
+    {"action_key": "system.app_update", "module": "Administration & System", "section": "Application Updates", "label": "App Update Notifications", "description": "Notify when a new Trakly application version is published.", "default_enabled": True},
+]
+
+MANDATORY_SECURITY_NOTIFICATIONS: list[dict[str, str]] = [
+    {"key": "security.auth_credentials", "label": "Password & Credential Security Changes", "description": "Always active for security compliance."},
+    {"key": "security.verification_governance", "label": "Verification Seals, Rejections & Unlock Approvals", "description": "Always active to protect financial governance."},
+    {"key": "security.system_critical", "label": "Critical System & RBAC Escalation Alerts", "description": "Always active and cannot be disabled."},
+]
+
+_VALID_ACTION_KEYS: set[str] = {item["action_key"] for item in NOTIFICATION_ACTION_CATALOG}
+
+
+def resolve_notification_action_key(
+    *,
+    notification_type: Optional[str],
+    module: Optional[str],
+    section: Optional[str],
+    action: Optional[str],
+    entity_type: Optional[str],
+) -> Optional[str]:
+    """Maps a notification emit payload to a configurable action_key, or None for mandatory security alerts."""
+    ntype = (notification_type or "").strip().lower()
+    mod_l = (module or "").strip().lower()
+    sec_l = (section or "").strip().lower()
+    act_l = (action or "").strip().lower()
+    etype = (entity_type or "").strip().lower()
+
+    if ntype in ("security", "security_mandatory", "system_security"):
+        return None
+    if any(tok in sec_l or tok in act_l for tok in ("security", "password", "unlock", "verify", "reject", "approved")):
+        if etype in ("users", "verification", "record_verifications", "") and "security" in mod_l:
+            return None
+
+    if ntype == "asset_expiry":
+        return "assets.expiry_reminder"
+    if ntype == "app_update":
+        return "system.app_update"
+
+    is_create = any(w in act_l for w in ("create", "add", "added", "log", "disburse"))
+    is_delete = any(w in act_l for w in ("delete", "remove", "decommission", "cancel", "reverse"))
+    is_paid = any(w in act_l for w in ("paid", "pay", "settle", "collect"))
+
+    entity_prefix_map: dict[str, str] = {
+        "employees": "hr.employees",
+        "attendances": "hr.attendance",
+        "holidays": "hr.attendance",
+        "job_work_entries": "hr.job_work",
+        "job_works": "hr.job_work",
+        "wage_records": "hr.advances",
+        "payrolls": "hr.payroll",
+        "payroll_periods": "hr.payroll",
+        "vendors": "purchases.vendors",
+        "raw_material_purchases": "purchases.invoices",
+        "purchase_invoices": "purchases.invoices",
+        "clients": "sales.clients",
+        "gst_invoices": "sales.invoices",
+        "invoices": "sales.invoices",
+        "products": "inventory.products",
+        "product_entries": "inventory.products",
+        "stock_adjustments": "inventory.products",
+        "transactions": "ledger.transactions",
+        "accounts": "ledger.transactions",
+        "other_parties": "ledger.transactions",
+        "financial_periods": "ledger.periods",
+        "period_opening_balances": "ledger.periods",
+        "universal_assets": "assets.registry",
+        "universal_asset_documents": "assets.registry",
+        "asset_maintenance_records": "assets.maintenance",
+        "organisations": "admin.org_company",
+        "organizations": "admin.org_company",
+        "companies": "admin.org_company",
+        "users": "admin.users_roles",
+        "roles": "admin.users_roles",
+    }
+
+    base = entity_prefix_map.get(etype)
+    if not base:
+        if "employee" in mod_l or "hr" in mod_l:
+            if "attendance" in sec_l or "holiday" in sec_l:
+                base = "hr.attendance"
+            elif "payroll" in sec_l:
+                base = "hr.payroll"
+            elif "advance" in sec_l:
+                base = "hr.advances"
+            elif "job" in sec_l:
+                base = "hr.job_work"
+            else:
+                base = "hr.employees"
+        elif "asset" in mod_l:
+            base = "assets.maintenance" if "maint" in sec_l else "assets.registry"
+        elif "ledger" in mod_l:
+            base = "ledger.periods" if "period" in sec_l else "ledger.transactions"
+        elif "purchase" in mod_l or "purchase" in sec_l:
+            base = "purchases.vendors" if "vendor" in sec_l else "purchases.invoices"
+        elif "sales" in mod_l or "sales" in sec_l:
+            base = "sales.clients" if "client" in sec_l else "sales.invoices"
+        elif "inventory" in mod_l or "production" in mod_l:
+            base = "inventory.products"
+
+    if not base:
+        return None
+    if base in ("purchases.vendors", "sales.clients", "ledger.periods", "admin.org_company", "admin.users_roles"):
+        return f"{base}.manage"
+    if base == "hr.payroll":
+        if is_delete:
+            return "hr.payroll.delete"
+        if is_paid or not is_create:
+            return "hr.payroll.paid"
+        return "hr.payroll.create"
+
+    if is_delete and f"{base}.delete" in _VALID_ACTION_KEYS:
+        return f"{base}.delete"
+    if is_create and f"{base}.create" in _VALID_ACTION_KEYS:
+        return f"{base}.create"
+    if f"{base}.update" in _VALID_ACTION_KEYS:
+        return f"{base}.update"
+    return None
+
+
+def is_action_notification_enabled(
+    db: Session,
+    *,
+    action_key: str,
+    company_id: Optional[int] = None,
+    organisation_id: Optional[int] = None,
+) -> bool:
+    """Evaluates Company -> Organization -> System precedence for action notifications."""
+    if not action_key or action_key not in _VALID_ACTION_KEYS:
+        return True
+    ensure_inapp_notification_tables(db)
+    try:
+        rows = db.query(models.NotificationActionConfig).filter(
+            models.NotificationActionConfig.action_key == action_key
+        ).all()
+        if not rows:
+            return True
+        if company_id:
+            for r in rows:
+                if r.scope == "company" and r.company_id == company_id:
+                    return bool(r.enabled)
+        if organisation_id:
+            for r in rows:
+                if r.scope == "organisation" and r.organisation_id == organisation_id:
+                    return bool(r.enabled)
+        for r in rows:
+            if r.scope == "system":
+                return bool(r.enabled)
+    except Exception:
+        pass
+    return True
+
+
+def get_notification_action_configs(
+    db: Session,
+    *,
+    scope: str = "company",
+    organisation_id: Optional[int] = None,
+    company_id: Optional[int] = None,
+) -> dict[str, Any]:
+    ensure_inapp_notification_tables(db)
+    norm_scope = (scope or "company").strip().lower()
+    if norm_scope == "organization":
+        norm_scope = "organisation"
+
+    sys_map: dict[str, bool] = {}
+    org_map: dict[str, bool] = {}
+    comp_map: dict[str, bool] = {}
+    rows = db.query(models.NotificationActionConfig).all()
+    for r in rows:
+        if r.scope == "system":
+            sys_map[r.action_key] = bool(r.enabled)
+        elif r.scope == "organisation" and organisation_id and r.organisation_id == organisation_id:
+            org_map[r.action_key] = bool(r.enabled)
+        elif r.scope == "company" and company_id and r.company_id == company_id:
+            comp_map[r.action_key] = bool(r.enabled)
+
+    items: list[dict[str, Any]] = []
+    for meta in NOTIFICATION_ACTION_CATALOG:
+        key = meta["action_key"]
+        default_val = bool(meta.get("default_enabled", True))
+        if norm_scope == "system":
+            eff = sys_map.get(key, default_val)
+            explicit = key in sys_map
+        elif norm_scope == "organisation":
+            eff = org_map.get(key, sys_map.get(key, default_val))
+            explicit = key in org_map
+        else:
+            eff = comp_map.get(key, org_map.get(key, sys_map.get(key, default_val)))
+            explicit = key in comp_map
+        items.append({
+            "action_key": key,
+            "module": meta["module"],
+            "section": meta["section"],
+            "label": meta["label"],
+            "description": meta["description"],
+            "enabled": eff,
+            "is_overridden": explicit,
+            "configurable": True,
+        })
+
+    return {
+        "scope": norm_scope,
+        "organisation_id": organisation_id,
+        "company_id": company_id,
+        "items": items,
+        "mandatory_security": MANDATORY_SECURITY_NOTIFICATIONS,
+    }
+
+
+def save_notification_action_configs(
+    db: Session,
+    *,
+    scope: str,
+    organisation_id: Optional[int],
+    company_id: Optional[int],
+    items: list[dict[str, Any]],
+    actor_user_id: Optional[int] = None,
+) -> dict[str, Any]:
+    ensure_inapp_notification_tables(db)
+    norm_scope = (scope or "company").strip().lower()
+    if norm_scope == "organization":
+        norm_scope = "organisation"
+    target_org_id = organisation_id if norm_scope == "organisation" else None
+    target_comp_id = company_id if norm_scope == "company" else None
+    now = datetime.datetime.utcnow()
+
+    for entry in items:
+        key = str(entry.get("action_key") or "").strip()
+        if key not in _VALID_ACTION_KEYS:
+            continue
+        enabled_val = bool(entry.get("enabled", True))
+        q = db.query(models.NotificationActionConfig).filter(
+            models.NotificationActionConfig.scope == norm_scope,
+            models.NotificationActionConfig.action_key == key,
+        )
+        if target_org_id is not None:
+            q = q.filter(models.NotificationActionConfig.organisation_id == target_org_id)
+        else:
+            q = q.filter(models.NotificationActionConfig.organisation_id.is_(None))
+        if target_comp_id is not None:
+            q = q.filter(models.NotificationActionConfig.company_id == target_comp_id)
+        else:
+            q = q.filter(models.NotificationActionConfig.company_id.is_(None))
+        existing = q.first()
+        if existing:
+            existing.enabled = enabled_val
+            existing.updated_by = actor_user_id
+            existing.updated_at = now
+        else:
+            db.add(
+                models.NotificationActionConfig(
+                    scope=norm_scope,
+                    organisation_id=target_org_id,
+                    company_id=target_comp_id,
+                    action_key=key,
+                    enabled=enabled_val,
+                    updated_by=actor_user_id,
+                    updated_at=now,
+                )
+            )
+    db.commit()
+    return get_notification_action_configs(
+        db,
+        scope=norm_scope,
+        organisation_id=organisation_id,
+        company_id=company_id,
+    )
 

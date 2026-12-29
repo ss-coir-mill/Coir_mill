@@ -100,6 +100,7 @@ InputDecoration appInputDecoration({
   bool filled = true,
   Color? fillColor,
   InputBorder? border,
+  FloatingLabelBehavior? floatingLabelBehavior,
 }) {
   return InputDecoration(
     label: AppRequiredLabel(label, isRequired: required),
@@ -115,9 +116,10 @@ InputDecoration appInputDecoration({
     alignLabelWithHint: alignLabelWithHint,
     filled: filled,
     fillColor: fillColor,
+    floatingLabelBehavior: floatingLabelBehavior,
     errorMaxLines: 3,
     helperMaxLines: 2,
-    border: border ?? const OutlineInputBorder(),
+    border: border ?? OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
   );
 }
 
@@ -171,7 +173,7 @@ InputDecoration withRequiredDecoration(
     focusedErrorBorder: base.focusedErrorBorder,
     disabledBorder: base.disabledBorder,
     enabledBorder: base.enabledBorder,
-    border: base.border,
+    border: base.border ?? OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
     enabled: base.enabled,
     semanticCounterText: base.semanticCounterText,
     alignLabelWithHint: base.alignLabelWithHint,

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/company_provider.dart';
+import '../widgets/app_standard_dropdown.dart';
 import '../widgets/form_validation_helper.dart';
 import '../services/api_service.dart';
 import '../services/format_service.dart';
@@ -889,11 +890,13 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
                 ),
               ),
               const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
+              AppStandardDropdown<String>(
                 key: const Key('pa_type_dropdown'),
-                initialValue: _accType,
-                isExpanded: true,
-                items: _availableTypes.map((e) => DropdownMenuItem(value: e, child: Text(e, overflow: TextOverflow.ellipsis))).toList(),
+                value: _accType,
+                items: _availableTypes,
+                labelText: 'Account Type',
+                hintText: 'Select Account Type',
+                isRequired: true,
                 onChanged: (val) {
                   setState(() {
                     _accType = val ?? _accType;
@@ -902,7 +905,6 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
                   _coordinator.onFormChanged();
                 },
                 validator: (v) => AppValidators.requiredDropdown(v, 'Account Type'),
-                decoration: appInputDecoration(label: 'Account Type', required: true),
               ),
               const SizedBox(height: 12),
               if (accountKind == PaymentAccountKind.bank) ...[

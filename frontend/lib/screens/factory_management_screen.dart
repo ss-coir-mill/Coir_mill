@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../services/format_service.dart';
 import '../services/sync_service.dart';
+import '../widgets/app_standard_dropdown.dart';
 import '../widgets/custom_scaffold.dart';
 import '../widgets/styled_tab_bar.dart';
 import '../widgets/asset_dialogs.dart';
@@ -214,34 +215,28 @@ class _FactoryManagementScreenState extends State<FactoryManagementScreen>
                 ),
               ),
               SizedBox(
-                width: 160,
-                child: DropdownButtonFormField<String>(
-                  decoration: const InputDecoration(labelText: 'Asset Type'),
-                  value: _factoryAssetTypeFilter,
-                  isExpanded: true,
-                  items: types
-                      .map((t) => DropdownMenuItem(value: t, child: Text(
-                        t, 
-                        overflow: TextOverflow.ellipsis,
-                      )))
-                      .toList(),
-                  onChanged: (val) => setState(() => _factoryAssetTypeFilter = val!),
+                width: 170,
+                child: AppStandardDropdown<String>(
+                  value: types.contains(_factoryAssetTypeFilter)
+                      ? _factoryAssetTypeFilter
+                      : null,
+                  items: types,
+                  labelText: 'Asset Type',
+                  hintText: 'Select Type',
+                  onChanged: (val) => setState(() => _factoryAssetTypeFilter = val ?? _factoryAssetTypeFilter),
                 ),
               ),
               SizedBox(
-                width: 160,
-                child: DropdownButtonFormField<String>(
-                  decoration: const InputDecoration(labelText: 'Status'),
-                  value: _factoryAssetStatusFilter,
-                  isExpanded: true,
-                  items: statuses
-                      .map((s) => DropdownMenuItem(value: s, child: Text(
-                        s,
-                        overflow: TextOverflow.ellipsis,
-                      )))
-                      .toList(),
+                width: 165,
+                child: AppStandardDropdown<String>(
+                  value: statuses.contains(_factoryAssetStatusFilter)
+                      ? _factoryAssetStatusFilter
+                      : null,
+                  items: statuses,
+                  labelText: 'Status',
+                  hintText: 'Select Status',
                   onChanged: (val) =>
-                      setState(() => _factoryAssetStatusFilter = val!),
+                      setState(() => _factoryAssetStatusFilter = val ?? _factoryAssetStatusFilter),
                 ),
               ),
               ElevatedButton.icon(
@@ -517,22 +512,22 @@ class _FactoryManagementScreenState extends State<FactoryManagementScreen>
           padding: const EdgeInsets.all(16),
           child: LayoutBuilder(
             builder: (ctx, box) {
-              final dd = DropdownButtonFormField<String>(
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Filter by Asset',
-                ),
-                value: _maintenanceFactoryAssetFilter,
-                items: factoryAssetOptions
-                    .map(
-                      (o) => DropdownMenuItem(
-                        value: o['id'].toString(),
-                        child: Text(o['name'].toString(), overflow: TextOverflow.ellipsis),
-                      ),
-                    )
-                    .toList(),
+              final dd = AppStandardDropdown<String>(
+                value: factoryAssetOptions.any((o) => o['id'].toString() == _maintenanceFactoryAssetFilter)
+                    ? _maintenanceFactoryAssetFilter
+                    : null,
+                items: factoryAssetOptions.map((o) => o['id'].toString()).toList(),
+                labelText: 'Filter by Asset',
+                hintText: 'Select Asset',
+                itemLabel: (idStr) {
+                  final match = factoryAssetOptions.firstWhere(
+                    (o) => o['id'].toString() == idStr,
+                    orElse: () => <String, String>{},
+                  );
+                  return (match['name'] ?? idStr).toString();
+                },
                 onChanged: (val) =>
-                    setState(() => _maintenanceFactoryAssetFilter = val!),
+                    setState(() => _maintenanceFactoryAssetFilter = val ?? _maintenanceFactoryAssetFilter),
               );
               final btn = ElevatedButton.icon(
                 onPressed: () => _showMaintenanceDialog(),

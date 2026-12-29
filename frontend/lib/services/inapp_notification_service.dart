@@ -5,9 +5,8 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_service.dart';
+import 'local_notification_service.dart';
 import 'sync_service.dart';
-import '../utils/web_permission_stub.dart'
-    if (dart.library.js_interop) '../utils/web_permission_web.dart';
 
 /// Centralized, real-time Notification Feed state & API wrapper for Trakly.
 class InAppNotificationFeed extends ChangeNotifier {
@@ -89,6 +88,7 @@ class InAppNotificationFeed extends ChangeNotifier {
     _unreadCount = 0;
     _lastNotifiedId = null;
     _boundToken = null;
+    LocalNotificationService.instance.resetForAccountSwitch();
     notifyListeners();
   }
 
@@ -99,6 +99,7 @@ class InAppNotificationFeed extends ChangeNotifier {
       if (tok.isEmpty) return;
       if (_boundToken != null && _boundToken != tok) {
         _lastNotifiedId = null;
+        await LocalNotificationService.instance.resetForAccountSwitch();
       }
       _boundToken = tok;
 
@@ -115,16 +116,37 @@ class InAppNotificationFeed extends ChangeNotifier {
         final latestId = (data['latest_id'] as num?)?.toInt();
         final latestTitle = data['latest_title']?.toString() ?? '';
         final latestMsg = data['latest_message']?.toString() ?? '';
+        final latestType = (data['latest_type'] ?? '').toString().toLowerCase();
 
         final bool changed = cnt != _unreadCount;
         _unreadCount = cnt;
 
-        if (kIsWeb &&
+        final skipWebAppUpdate = kIsWeb && latestType == 'app_update';
+        if (!skipWebAppUpdate &&
             latestId != null &&
             _lastNotifiedId != null &&
             latestId > _lastNotifiedId! &&
             latestTitle.isNotEmpty) {
-          showWebBrowserNotification(title: latestTitle, body: latestMsg);
+          final activeCid = companyId ?? prefs.getInt('company_id') ?? 0;
+          await LocalNotificationService.instance.dispatchIfNew(
+            notificationId: latestId,
+            title: latestTitle,
+            body: latestMsg,
+            scopeKey: 'c$activeCid',
+            payload: {
+              'id': latestId,
+              'notification_type': data['latest_type'],
+              'module': data['latest_module'],
+              'target_route': data['latest_target_route'],
+              'entity_id': data['latest_entity_id'],
+              'entity_type': data['latest_entity_type'],
+              'company_id': data['latest_company_id'],
+              'required_permission': data['latest_required_permission'],
+              'target_params': data['latest_target_params'],
+              'title': latestTitle,
+              'message': latestMsg,
+            },
+          );
         }
         if (latestId != null) {
           _lastNotifiedId = latestId;

@@ -1275,6 +1275,15 @@ class FormatService extends ChangeNotifier {
         surfaceTintColor: Colors.transparent,
         textStyle: scaledText(14),
       ),
+      dropdownMenuTheme: DropdownMenuThemeData(
+        menuStyle: MenuStyle(
+          backgroundColor: WidgetStatePropertyAll(surfaceBg),
+          surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+          shape: WidgetStatePropertyAll(
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          ),
+        ),
+      ),
       listTileTheme: ListTileThemeData(
         textColor: textColor,
         iconColor: isDark ? mutedTextColor : Colors.blueGrey,

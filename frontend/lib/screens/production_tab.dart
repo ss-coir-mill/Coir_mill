@@ -6,6 +6,7 @@ import '../services/calculation_service.dart';
 import '../services/format_service.dart';
 import '../services/sync_service.dart';
 import '../providers/company_provider.dart';
+import '../widgets/app_standard_dropdown.dart';
 import '../widgets/remark_display.dart';
 import '../widgets/form_validation_helper.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -139,21 +140,9 @@ class _ProductionTabState extends State<ProductionTab> {
                   ],
                 ),
                 const SizedBox(height: 20),
-                DropdownButtonFormField<int?>(
-                  value: (_selectedProductId != null && _products.any((p) => p['id'] == _selectedProductId))
-                      ? _selectedProductId
-                      : null,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: "Product",
-                    border: OutlineInputBorder(),
-                  ),
-                  items: [
-                    const DropdownMenuItem(
-                      value: null,
-                      child: Text("All Products", overflow: TextOverflow.ellipsis),
-                    ),
-                    ..._products
+                Builder(
+                  builder: (ctx) {
+                    final filterProducts = _products
                         .where(
                           (p) =>
                               p['product_type'] == null ||
@@ -162,21 +151,36 @@ class _ProductionTabState extends State<ProductionTab> {
                                       .toLowerCase()
                                       .contains('raw material'),
                         )
-                        .map(
-                          (p) => DropdownMenuItem(
-                            value: p['id'] as int?,
-                            child: Text(
-                              CalculationService.formatProductDisplayName(p['name'], product: p),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ),
-                  ],
-                  onChanged: (v) {
-                  setSheetState(() => _selectedProductId = v);
-                  setState(() => _selectedProductId = v);
-                },
-              ),
+                        .toList();
+                    final validId = (_selectedProductId != null &&
+                            _products.any((p) => p['id'] == _selectedProductId))
+                        ? _selectedProductId
+                        : null;
+                    return AppStandardDropdown<int?>(
+                      value: validId,
+                      items: <int?>[
+                        null,
+                        ...filterProducts.map((p) => p['id'] as int?),
+                      ],
+                      labelText: 'Product',
+                      hintText: 'All Products',
+                      itemLabel: (pid) {
+                        if (pid == null) return 'All Products';
+                        final p = filterProducts.firstWhere(
+                          (item) => item['id'] == pid,
+                          orElse: () => null,
+                        );
+                        return p != null
+                            ? CalculationService.formatProductDisplayName(p['name'], product: p)
+                            : 'Product #$pid';
+                      },
+                      onChanged: (v) {
+                        setSheetState(() => _selectedProductId = v);
+                        setState(() => _selectedProductId = v);
+                      },
+                    );
+                  },
+                ),
               const SizedBox(height: 16),
               OutlinedButton.icon(
                 style: OutlinedButton.styleFrom(
@@ -1215,27 +1219,24 @@ class _ProductionAddEditDialogState extends State<ProductionAddEditDialog> {
                       child: Text(_errorMessage!, style: TextStyle(color: Colors.red.shade900, fontSize: 12)),
                     ),
                   ],
-                  DropdownButtonFormField<int>(
+                  AppStandardDropdown<int>(
                     key: const Key('prod_product_dropdown'),
                     value: _selectedProdId,
-                    isExpanded: true,
-                    decoration: appInputDecoration(
-                      label: "Product to Produce",
-                      required: true,
-                      hintText: "Select product",
-                    ),
+                    items: _candidateProducts.map((p) => _toInt(p['id'])).whereType<int>().toList(),
+                    labelText: 'Product to Produce',
+                    hintText: 'Select product',
+                    isRequired: true,
+                    enabled: !_saving,
                     validator: (v) => AppValidators.requiredDropdown(v, 'Product'),
-                    items: _candidateProducts
-                        .map(
-                          (p) => DropdownMenuItem<int>(
-                            value: _toInt(p['id']),
-                            child: Text(
-                              CalculationService.formatProductDisplayName(p['name'], product: p),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        )
-                        .toList(),
+                    itemLabel: (pid) {
+                      final p = _candidateProducts.firstWhere(
+                        (item) => _toInt(item['id']) == pid,
+                        orElse: () => null,
+                      );
+                      return p != null
+                          ? CalculationService.formatProductDisplayName(p['name'], product: p)
+                          : 'Product #$pid';
+                    },
                     onChanged: _saving ? null : _onProductChanged,
                   ),
                 if (hasSec) ...[
@@ -1467,23 +1468,23 @@ class _ProductionAddEditDialogState extends State<ProductionAddEditDialog> {
                           Row(
                             children: [
                               Expanded(
-                                child: DropdownButtonFormField<int>(
+                                child: AppStandardDropdown<int>(
                                   value: (_manualRmId != null && _rawMaterialProducts.any((p) => _toInt(p['id']) == _manualRmId))
                                       ? _manualRmId
                                       : (_rawMaterialProducts.isNotEmpty ? _toInt(_rawMaterialProducts.first['id']) : null),
-                                  isExpanded: true,
-                                  decoration: const InputDecoration(
-                                    labelText: "Raw Material",
-                                    isDense: true,
-                                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                  ),
-                                  items: _rawMaterialProducts.map((p) => DropdownMenuItem<int>(
-                                    value: _toInt(p['id']),
-                                    child: Text(
-                                      "${CalculationService.formatProductDisplayName(p['name'], product: p)} (${(p['stock_primary'] as num?)?.toStringAsFixed(1) ?? '0'} in stock)",
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  )).toList(),
+                                  items: _rawMaterialProducts.map((p) => _toInt(p['id'])).whereType<int>().toList(),
+                                  labelText: 'Raw Material',
+                                  hintText: 'Select Raw Material',
+                                  enabled: !_saving,
+                                  itemLabel: (rid) {
+                                    final p = _rawMaterialProducts.firstWhere(
+                                      (item) => _toInt(item['id']) == rid,
+                                      orElse: () => null,
+                                    );
+                                    return p != null
+                                        ? "${CalculationService.formatProductDisplayName(p['name'], product: p)} (${(p['stock_primary'] as num?)?.toStringAsFixed(1) ?? '0'} in stock)"
+                                        : 'Raw Material #$rid';
+                                  },
                                   onChanged: _saving ? null : (v) => setState(() => _manualRmId = v),
                                 ),
                               ),
@@ -1545,23 +1546,21 @@ class _ProductionAddEditDialogState extends State<ProductionAddEditDialog> {
                     ),
                   ),
                 const SizedBox(height: 8),
-                DropdownButtonFormField<int>(
+                AppStandardDropdown<int>(
                   value: _selectedEmpId,
-                  isExpanded: true,
-                  decoration: appInputDecoration(
-                    label: "Handled by Employee",
-                    required: true,
-                    hintText: "Select employee",
-                  ),
+                  items: widget.employees.map((e) => _toInt(e['id'])).whereType<int>().toList(),
+                  labelText: 'Handled by Employee',
+                  hintText: 'Select employee',
+                  isRequired: true,
+                  enabled: !_saving,
                   validator: (v) => AppValidators.requiredDropdown(v, 'Handled by Employee'),
-                  items: widget.employees
-                      .map(
-                        (e) => DropdownMenuItem<int>(
-                          value: _toInt(e['id']),
-                          child: Text(e['name']?.toString() ?? 'Employee #${e['id']}', overflow: TextOverflow.ellipsis),
-                        ),
-                      )
-                      .toList(),
+                  itemLabel: (eid) {
+                    final e = widget.employees.firstWhere(
+                      (item) => _toInt(item['id']) == eid,
+                      orElse: () => null,
+                    );
+                    return e != null ? (e['name']?.toString() ?? 'Employee #$eid') : 'Employee #$eid';
+                  },
                   onChanged: _saving ? null : (v) => setState(() => _selectedEmpId = v),
                 ),
                 ListTile(

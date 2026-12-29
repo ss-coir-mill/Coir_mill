@@ -1,12 +1,15 @@
-from fastapi import APIRouter, Body, Depends, HTTPException, Header
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Header, Query, Response, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from datetime import datetime
 from typing import Optional
 import json
+import os
+import time
 import uuid
 import models, schemas, auth, database
+from services.media_storage_service import get_media_blob, upsert_media_blob
 from tenant_db_manager import TenantDatabaseManager, get_current_company, get_registry_db, get_tenant_db
 from rbac import require_permission
 from services.lock_manager import LockManager
@@ -385,6 +388,9 @@ def update_transaction(
     for k, v in update_fields.items():
         if k in source_link_keys and v is None:
             continue
+        if k == "attachment_path":
+            txn.attachment_path = (str(v).strip() or None) if v is not None else None
+            continue
         if v is not None and hasattr(txn, k):
             setattr(txn, k, v)
     txn.updated_at = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
@@ -686,6 +692,7 @@ def create_multi_split_ledger_transaction(
         rec_id = int(uuid.uuid4().int % 2000000000) or 1
 
     now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    attachment_path = str(payload.get("attachment_path") or "").strip() or None
     split_group = f"{src_mod}_{rec_id}"
     created_rows: list[models.Transaction] = []
     affected_accounts = set()
@@ -724,6 +731,7 @@ def create_multi_split_ledger_transaction(
             reference=sp.get("reference_no") or ref_base,
             description=desc_i,
             remarks=remarks,
+            attachment_path=attachment_path,
             source_module=src_mod,
             source_section=src_sec,
             source_record_id=rec_id,
@@ -783,6 +791,7 @@ def create_multi_split_ledger_transaction(
                 "description": t.description,
                 "detail": t.detail,
                 "reference": t.reference,
+                "attachment_path": getattr(t, "attachment_path", None),
                 "source_record_id": t.source_record_id,
                 "party_type": t.party_type,
                 "party_id": t.party_id,
@@ -825,6 +834,7 @@ def get_multi_split_ledger_transaction(
         "detail": det0.get("particulars") or det0.get("note") or rows[0].detail,
         "description": rows[0].description,
         "remarks": rows[0].remarks,
+        "attachment_path": getattr(rows[0], "attachment_path", None),
         "party_type": getattr(rows[0], "party_type", None) or det0.get("party_type"),
         "party_id": getattr(rows[0], "party_id", None) or det0.get("party_id"),
         "party_name": getattr(rows[0], "party_name", None) or det0.get("party_name"),
@@ -894,6 +904,11 @@ def update_multi_split_ledger_transaction(
     detail_txt = str(payload.get("detail") or "").strip()
     description = str(payload.get("description") or existing_txns[0].description or category).strip()
     remarks = str(payload.get("remarks") if "remarks" in payload else (existing_txns[0].remarks or "")).strip() or None
+    attachment_path = (
+        str(payload.get("attachment_path") or "").strip() or None
+        if "attachment_path" in payload
+        else getattr(existing_txns[0], "attachment_path", None)
+    )
     if "party_type" in payload or "party_id" in payload:
         party_type, party_id, party_name = _resolve_and_validate_txn_party(db, company_id, payload)
     else:
@@ -947,6 +962,7 @@ def update_multi_split_ledger_transaction(
             tx.reference = sp.get("reference_no") or tx.reference
             tx.description = desc_i
             tx.remarks = remarks
+            tx.attachment_path = attachment_path
             tx.party_type = party_type
             tx.party_id = party_id
             tx.party_name = party_name
@@ -967,6 +983,7 @@ def update_multi_split_ledger_transaction(
                 reference=sp.get("reference_no"),
                 description=desc_i,
                 remarks=remarks,
+                attachment_path=attachment_path,
                 source_module=src_mod,
                 source_section=existing_txns[0].source_section or "GENERAL_TRANSACTION",
                 source_record_id=source_record_id,
@@ -1077,6 +1094,92 @@ def delete_multi_split_ledger_transaction(
         recalculate_account_balance(db, company_id, acc_nm, reg_db=reg_db)
     db.commit()
     return {"status": "deleted", "source_record_id": source_record_id, "deleted_count": len(rows)}
+
+
+@router.post("/transactions/upload-attachment")
+async def upload_ledger_transaction_attachment(
+    file: UploadFile = File(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("ledger", "create", fallback="ledger.update")),
+    db: Session = Depends(get_tenant_db),
+):
+    """Stores an optional supporting document (PDF/image) for a Daily Ledger General Transaction."""
+    allowed_exts = {".pdf", ".jpg", ".jpeg", ".png", ".webp", ".gif"}
+    orig_name = os.path.basename(file.filename or "document.pdf")
+    _, ext = os.path.splitext(orig_name)
+    ext = ext.lower()
+    content_type = (file.content_type or "").lower()
+    if ext not in allowed_exts and not (content_type.startswith("image/") or content_type == "application/pdf"):
+        raise HTTPException(status_code=400, detail="Unsupported document type. Use PDF, JPG, PNG, or WEBP.")
+    if ext not in allowed_exts:
+        ext = ".pdf" if content_type == "application/pdf" else ".jpg"
+
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded document is empty.")
+    if len(raw_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Supporting document exceeds 10 MB limit.")
+
+    filename = f"ledger_c{company_id}_{int(time.time())}_{uuid.uuid4().hex[:8]}{ext}"
+    upsert_media_blob(
+        db,
+        media_category="ledger_attachment",
+        storage_key=filename,
+        original_filename=orig_name,
+        content_type=file.content_type or ("application/pdf" if ext == ".pdf" else "image/jpeg"),
+        blob_data=raw_bytes,
+        company_id=company_id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        user_id=getattr(current_user, "id", None),
+    )
+    try:
+        folder = os.path.join("uploads", "ledger_attachments", f"c{company_id}")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, filename), "wb+") as buf:
+            buf.write(raw_bytes)
+    except Exception:
+        pass
+    db.commit()
+    return {
+        "status": "success",
+        "attachment_path": f"/ledger/transactions/attachments/{filename}",
+        "file_name": orig_name,
+        "size_bytes": len(raw_bytes),
+    }
+
+
+@router.get("/transactions/attachments/{filename}")
+def get_ledger_transaction_attachment(
+    filename: str,
+    download: int = Query(0),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("ledger", "read")),
+    db: Session = Depends(get_tenant_db),
+):
+    """Retrieves an uploaded ledger supporting document with company isolation."""
+    safe_name = os.path.basename(filename)
+    if f"c{company_id}_" not in safe_name:
+        raise HTTPException(status_code=404, detail="Supporting document not found")
+    found = get_media_blob(db, storage_key=safe_name, media_category="ledger_attachment")
+    headers = {"Cache-Control": "private, max-age=3600"}
+    if found:
+        data_bytes, media_type, orig_name = found
+        dl_name = orig_name or safe_name
+        disp = "attachment" if download else "inline"
+        headers["Content-Disposition"] = f'{disp}; filename="{dl_name}"'
+        return Response(
+            content=data_bytes,
+            media_type=media_type or "application/octet-stream",
+            headers=headers,
+        )
+    disk_path = os.path.join("uploads", "ledger_attachments", f"c{company_id}", safe_name)
+    if os.path.isfile(disk_path):
+        from fastapi.responses import FileResponse
+        return FileResponse(
+            disk_path,
+            filename=safe_name if download else None,
+        )
+    raise HTTPException(status_code=404, detail="Supporting document not found")
 
 
 def _get_company_org_id(company: models.Company) -> Optional[int]:

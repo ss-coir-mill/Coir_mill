@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../services/asset_maintenance_service.dart';
+import 'app_standard_dropdown.dart';
 import 'document_capture_helper.dart';
 import 'form_validation_helper.dart';
 
@@ -268,11 +269,11 @@ class _MaintenanceDocumentDialogState extends State<MaintenanceDocumentDialog> {
                               const SizedBox(width: 12),
                               Expanded(
                                 flex: 2,
-                                child: DropdownButtonFormField<String>(
-                                  value: _category,
-                                  isExpanded: true,
-                                  decoration: appInputDecoration(label: 'Category', required: false),
-                                  items: _categories.map((c) => DropdownMenuItem(value: c, child: Text(c, overflow: TextOverflow.ellipsis))).toList(),
+                                child: AppStandardDropdown<String>(
+                                  value: _categories.contains(_category) ? _category : null,
+                                  items: _categories,
+                                  labelText: 'Category',
+                                  hintText: 'Select Category',
                                   onChanged: (val) => setState(() => _category = val ?? _category),
                                 ),
                               ),

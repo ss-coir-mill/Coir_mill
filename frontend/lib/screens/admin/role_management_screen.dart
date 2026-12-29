@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../providers/company_provider.dart';
 import '../../services/api_service.dart';
+import '../../widgets/app_standard_dropdown.dart';
 import '../../widgets/custom_scaffold.dart';
 import '../../widgets/form_validation_helper.dart';
 
@@ -128,48 +129,42 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                       ),
                       const SizedBox(height: 12),
                       // Scope Selection Dropdown (includes System, Organisation, and Company)
-                      DropdownButtonFormField<String>(
-                        value: selectedScope,
-                        isExpanded: true,
-                        decoration: appInputDecoration(
-                          label: 'Scope',
-                          required: true,
-                          prefixIcon: const Icon(Icons.layers_outlined, color: Colors.teal),
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                        ),
-                        items: [
-                          if (isSuperAdmin)
-                            const DropdownMenuItem(
-                              value: 'system',
-                              child: Text('System Level (Global / Platform-wide)', overflow: TextOverflow.ellipsis),
-                            ),
-                          if (hasOrgManage)
-                            const DropdownMenuItem(
-                              value: 'organisation',
-                              child: Text('Organisation Level (All companies in Org)', overflow: TextOverflow.ellipsis),
-                            ),
-                          const DropdownMenuItem(
-                            value: 'company',
-                            child: Text('Company Level (Company-specific)', overflow: TextOverflow.ellipsis),
-                          ),
-                          const DropdownMenuItem(
-                            value: 'read_only',
-                            child: Text('Read Only (View-only access)', overflow: TextOverflow.ellipsis),
-                          ),
-                        ],
-                        validator: (v) => AppValidators.requiredDropdown(v, 'Scope'),
-                        onChanged: (val) {
-                          if (val != null) {
-                            setDialogState(() {
-                              selectedScope = val;
-                              if (val != 'system' && selectedOrgId == null && _organisations.isNotEmpty) {
-                                selectedOrgId = _organisations.first['id'] is int
-                                    ? _organisations.first['id'] as int
-                                    : int.tryParse(_organisations.first['id'].toString());
+                      Builder(
+                        builder: (_) {
+                          final scopeOpts = <String>[
+                            if (isSuperAdmin) 'system',
+                            if (hasOrgManage) 'organisation',
+                            'company',
+                            'read_only',
+                          ];
+                          return AppStandardDropdown<String>(
+                            value: scopeOpts.contains(selectedScope) ? selectedScope : null,
+                            items: scopeOpts,
+                            labelText: 'Scope',
+                            hintText: 'Select Scope',
+                            isRequired: true,
+                            prefixIcon: Icons.layers_outlined,
+                            itemLabel: (val) {
+                              if (val == 'system') return 'System Level (Global / Platform-wide)';
+                              if (val == 'organisation') return 'Organisation Level (All companies in Org)';
+                              if (val == 'company') return 'Company Level (Company-specific)';
+                              return 'Read Only (View-only access)';
+                            },
+                            validator: (v) => AppValidators.requiredDropdown(v, 'Scope'),
+                            onChanged: (val) {
+                              if (val != null) {
+                                setDialogState(() {
+                                  selectedScope = val;
+                                  if (val != 'system' && selectedOrgId == null && _organisations.isNotEmpty) {
+                                    selectedOrgId = _organisations.first['id'] is int
+                                        ? _organisations.first['id'] as int
+                                        : int.tryParse(_organisations.first['id'].toString());
+                                  }
+                                });
+                                coordinator.onFormChanged();
                               }
-                            });
-                            coordinator.onFormChanged();
-                          }
+                            },
+                          );
                         },
                       ),
                       const SizedBox(height: 12),
@@ -197,29 +192,26 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                             ),
                           )
                         else ...[
-                          DropdownButtonFormField<int>(
+                          AppStandardDropdown<int>(
                             value: _organisations.any((o) => (o['id'] is int ? o['id'] : int.tryParse(o['id'].toString())) == selectedOrgId)
                                 ? selectedOrgId
                                 : (_organisations.first['id'] is int
                                     ? _organisations.first['id'] as int
                                     : int.tryParse(_organisations.first['id'].toString())),
-                            isExpanded: true,
-                            decoration: appInputDecoration(
-                              label: 'Organization',
-                              required: true,
-                              prefixIcon: const Icon(Icons.corporate_fare, color: Colors.teal),
-                              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                            ),
-                            items: _organisations.map((org) {
-                              final id = org['id'] is int ? org['id'] as int : int.parse(org['id'].toString());
-                              return DropdownMenuItem<int>(
-                                value: id,
-                                child: Text(
-                                  org['name']?.toString() ?? 'Org #$id',
-                                  overflow: TextOverflow.ellipsis,
-                                ),
+                            items: _organisations
+                                .map((org) => org['id'] is int ? org['id'] as int : int.parse(org['id'].toString()))
+                                .toList(),
+                            labelText: 'Organization',
+                            hintText: 'Select Organization',
+                            isRequired: true,
+                            prefixIcon: Icons.corporate_fare,
+                            itemLabel: (id) {
+                              final m = _organisations.firstWhere(
+                                (o) => (o['id'] is int ? o['id'] : int.tryParse(o['id'].toString())) == id,
+                                orElse: () => <String, dynamic>{},
                               );
-                            }).toList(),
+                              return m['name']?.toString() ?? 'Org #$id';
+                            },
                             validator: (v) => AppValidators.requiredDropdown(v, 'Organization'),
                             onChanged: (val) {
                               if (val != null) {
@@ -376,29 +368,26 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                       const SizedBox(height: 8),
                       ValidationSummaryBanner(coordinator: coordinator),
                       if (hasOrgManage && _organisations.isNotEmpty && role['scope'] != 'system') ...[
-                        DropdownButtonFormField<int>(
+                        AppStandardDropdown<int>(
                           value: _organisations.any((o) => (o['id'] is int ? o['id'] : int.tryParse(o['id'].toString())) == selectedOrgId)
                               ? selectedOrgId
                               : (_organisations.first['id'] is int
                                   ? _organisations.first['id'] as int
                                   : int.tryParse(_organisations.first['id'].toString())),
-                          isExpanded: true,
-                          decoration: appInputDecoration(
-                            label: 'Organization',
-                            required: true,
-                            prefixIcon: const Icon(Icons.corporate_fare, color: Colors.teal),
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                          ),
-                          items: _organisations.map((org) {
-                            final id = org['id'] is int ? org['id'] as int : int.parse(org['id'].toString());
-                            return DropdownMenuItem<int>(
-                              value: id,
-                              child: Text(
-                                org['name']?.toString() ?? 'Org #$id',
-                                overflow: TextOverflow.ellipsis,
-                              ),
+                          items: _organisations
+                              .map((org) => org['id'] is int ? org['id'] as int : int.parse(org['id'].toString()))
+                              .toList(),
+                          labelText: 'Organization',
+                          hintText: 'Select Organization',
+                          isRequired: true,
+                          prefixIcon: Icons.corporate_fare,
+                          itemLabel: (id) {
+                            final m = _organisations.firstWhere(
+                              (o) => (o['id'] is int ? o['id'] : int.tryParse(o['id'].toString())) == id,
+                              orElse: () => <String, dynamic>{},
                             );
-                          }).toList(),
+                            return m['name']?.toString() ?? 'Org #$id';
+                          },
                           validator: (v) => AppValidators.requiredDropdown(v, 'Organization'),
                           onChanged: (val) {
                             if (val != null) {

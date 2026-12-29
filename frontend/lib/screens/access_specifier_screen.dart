@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../providers/company_provider.dart';
+import '../widgets/app_standard_dropdown.dart';
 import '../widgets/custom_scaffold.dart';
 
 class AccessSpecifierScreen extends StatefulWidget {
@@ -271,28 +272,30 @@ class _AccessSpecifierScreenState extends State<AccessSpecifierScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  DropdownButtonFormField<int>(
+                  AppStandardDropdown<int>(
                     value: selectedUserId,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: "Select User", border: OutlineInputBorder()),
-                    items: availableUsers.map((u) {
-                      return DropdownMenuItem<int>(
-                        value: u['id'] as int,
-                        child: Text("${u['username']} (${u['role'] ?? 'User'})", overflow: TextOverflow.ellipsis),
+                    items: availableUsers.map((u) => u['id'] as int).toList(),
+                    labelText: 'Select User',
+                    hintText: 'Select User',
+                    itemLabel: (uid) {
+                      final u = availableUsers.firstWhere(
+                        (item) => item['id'] == uid,
+                        orElse: () => {},
                       );
-                    }).toList(),
+                      return u.isNotEmpty
+                          ? "${u['username']} (${u['role'] ?? 'User'})"
+                          : 'User #$uid';
+                    },
                     onChanged: (val) => setDlgState(() => selectedUserId = val),
                   ),
                   const SizedBox(height: 16),
-                  DropdownButtonFormField<String>(
+                  AppStandardDropdown<String>(
                     value: selectedRole,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: "Company Role", border: OutlineInputBorder()),
-                    items: (_availableRoles.isNotEmpty
-                            ? _availableRoles.map((r) => r['name']?.toString() ?? 'OrgAdmin').toSet().toList()
-                            : ['OrgAdmin', 'SuperAdmin'])
-                        .map((r) => DropdownMenuItem(value: r, child: Text(r, overflow: TextOverflow.ellipsis)))
-                        .toList(),
+                    items: _availableRoles.isNotEmpty
+                        ? _availableRoles.map((r) => r['name']?.toString() ?? 'OrgAdmin').toSet().toList()
+                        : const ['OrgAdmin', 'SuperAdmin'],
+                    labelText: 'Company Role',
+                    hintText: 'Select Company Role',
                     onChanged: (val) => setDlgState(() => selectedRole = val ?? 'OrgAdmin'),
                   ),
                 ],
@@ -349,15 +352,13 @@ class _AccessSpecifierScreenState extends State<AccessSpecifierScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  DropdownButtonFormField<String>(
+                  AppStandardDropdown<String>(
                     value: newRole,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: "Company Role", border: OutlineInputBorder()),
-                    items: (_availableRoles.isNotEmpty
-                            ? _availableRoles.map((r) => r['name']?.toString() ?? 'User').toSet().toList()
-                            : ['CompanyAdmin', 'Admin', 'Manager', 'Accountant', 'SalesUser', 'PurchaseUser', 'HRUser', 'Staff', 'ReadOnly', 'User'])
-                        .map((r) => DropdownMenuItem(value: r, child: Text(r, overflow: TextOverflow.ellipsis)))
-                        .toList(),
+                    items: _availableRoles.isNotEmpty
+                        ? _availableRoles.map((r) => r['name']?.toString() ?? 'User').toSet().toList()
+                        : const ['CompanyAdmin', 'Admin', 'Manager', 'Accountant', 'SalesUser', 'PurchaseUser', 'HRUser', 'Staff', 'ReadOnly', 'User'],
+                    labelText: 'Company Role',
+                    hintText: 'Select Company Role',
                     onChanged: (val) => setDlgState(() => newRole = val ?? currentRole),
                   ),
                 ],
@@ -415,16 +416,20 @@ class _AccessSpecifierScreenState extends State<AccessSpecifierScreen> {
                           const SizedBox(width: 8),
                           const Text("Company: ", style: TextStyle(fontWeight: FontWeight.bold)),
                           Expanded(
-                            child: DropdownButton<int>(
-                              value: _selectedCompanyId,
-                              isExpanded: true,
-                              underline: const SizedBox.shrink(),
-                              items: companies.map((c) {
-                                return DropdownMenuItem<int>(
-                                  value: c['id'] as int,
-                                  child: Text("${c['name']} (${c['code'] ?? ''})", overflow: TextOverflow.ellipsis),
+                            child: AppStandardDropdown<int>(
+                              value: companies.any((c) => c['id'] == _selectedCompanyId)
+                                  ? _selectedCompanyId
+                                  : null,
+                              items: companies.map((c) => c['id'] as int).toList(),
+                              labelText: 'Company',
+                              hintText: 'Select Company',
+                              itemLabel: (id) {
+                                final match = companies.firstWhere(
+                                  (c) => c['id'] == id,
+                                  orElse: () => <String, dynamic>{},
                                 );
-                              }).toList(),
+                                return "${match['name'] ?? 'Company'} (${match['code'] ?? ''})";
+                              },
                               onChanged: (val) {
                                 if (val != null) {
                                   setState(() {

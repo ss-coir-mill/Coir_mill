@@ -79,17 +79,17 @@ void main() {
 
   group('AppUpdateDialog Role Visibility & SuperAdmin VPS Controls', () {
     const sampleUpdate = AppUpdateInfo(
-      latestVersion: '1.0.20',
-      buildNumber: 21,
-      tag: 'v1.0.20',
+      latestVersion: '9.9.9',
+      buildNumber: 999,
+      tag: 'v9.9.9',
       releaseNotes: 'VPS safe updater & API URL alignment.',
       mandatory: false,
       apkUrl: 'https://api.am.veininfotech.com/app/download-apk',
       directApkUrl: '',
       repoReleasesUrl: 'https://am.veininfotech.com',
-      backendVersion: '1.0.19',
-      webVersion: '1.0.19',
-      androidVersion: '1.0.20',
+      backendVersion: '9.9.9',
+      webVersion: '9.9.9',
+      androidVersion: '9.9.9',
       vpsUpdaterConfigured: true,
     );
 

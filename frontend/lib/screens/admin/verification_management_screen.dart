@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../providers/company_provider.dart';
+import '../../widgets/app_standard_dropdown.dart';
 import '../../services/api_service.dart';
 import '../../services/governance_service.dart';
 import '../../widgets/custom_scaffold.dart';
@@ -1841,37 +1842,73 @@ class _VerificationManagementScreenState
                       if (!availableSections.contains(_selectedSectionFilter)) {
                         _selectedSectionFilter = 'all';
                       }
-                      return DropdownButton<String>(
-                        value: _selectedSectionFilter,
-                        items: availableSections.map((sec) => DropdownMenuItem(
-                          value: sec,
-                          child: Text(sec == 'all' ? 'All Sections' : sec),
-                        )).toList(),
-                        onChanged: (val) {
-                          if (val != null) {
-                            setState(() => _selectedSectionFilter = val);
-                            _loadAllData();
-                          }
-                        },
+                      return SizedBox(
+                        width: 210,
+                        child: AppStandardDropdown<String>(
+                          value: availableSections.contains(_selectedSectionFilter)
+                              ? _selectedSectionFilter
+                              : 'all',
+                          items: availableSections,
+                          labelText: 'Section',
+                          hintText: 'All Sections',
+                          itemLabel: (sec) => sec == 'all' ? 'All Sections' : sec,
+                          onChanged: (val) {
+                            if (val != null) {
+                              setState(() => _selectedSectionFilter = val);
+                              _loadAllData();
+                            }
+                          },
+                        ),
                       );
                     },
                   ),
-                  DropdownButton<String>(
-                    value: _selectedStatusFilter,
-                    items: const [
-                      DropdownMenuItem(value: 'all', child: Text('All Statuses')),
-                      DropdownMenuItem(value: 'PENDING_VERIFICATION', child: Text('Pending Verification')),
-                      DropdownMenuItem(value: 'AWAITING_ASSIGNMENT', child: Text('Awaiting Assignment')),
-                      DropdownMenuItem(value: 'VERIFIED', child: Text('Verified & Sealed')),
-                      DropdownMenuItem(value: 'REJECTED', child: Text('Rejected')),
-                      DropdownMenuItem(value: 'EXEMPT', child: Text('Exempt')),
-                    ],
-                    onChanged: (val) {
-                      if (val != null) {
-                        setState(() => _selectedStatusFilter = val);
-                        _loadAllData();
-                      }
-                    },
+                  SizedBox(
+                    width: 210,
+                    child: AppStandardDropdown<String>(
+                      value: const [
+                        'all',
+                        'PENDING_VERIFICATION',
+                        'AWAITING_ASSIGNMENT',
+                        'VERIFIED',
+                        'REJECTED',
+                        'EXEMPT',
+                      ].contains(_selectedStatusFilter)
+                          ? _selectedStatusFilter
+                          : 'all',
+                      items: const [
+                        'all',
+                        'PENDING_VERIFICATION',
+                        'AWAITING_ASSIGNMENT',
+                        'VERIFIED',
+                        'REJECTED',
+                        'EXEMPT',
+                      ],
+                      labelText: 'Status',
+                      hintText: 'All Statuses',
+                      enableSearch: false,
+                      itemLabel: (s) {
+                        switch (s) {
+                          case 'PENDING_VERIFICATION':
+                            return 'Pending Verification';
+                          case 'AWAITING_ASSIGNMENT':
+                            return 'Awaiting Assignment';
+                          case 'VERIFIED':
+                            return 'Verified & Sealed';
+                          case 'REJECTED':
+                            return 'Rejected';
+                          case 'EXEMPT':
+                            return 'Exempt';
+                          default:
+                            return 'All Statuses';
+                        }
+                      },
+                      onChanged: (val) {
+                        if (val != null) {
+                          setState(() => _selectedStatusFilter = val);
+                          _loadAllData();
+                        }
+                      },
+                    ),
                   ),
                   ElevatedButton.icon(
                     onPressed: _loadAllData,
@@ -2106,16 +2143,18 @@ class _VerificationManagementScreenState
               children: [
                 const Text('This unlocks the record temporarily for correction by factory staff:'),
                 const SizedBox(height: 12),
-                DropdownButtonFormField<int>(
-                  value: durationMinutes,
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Unlock Duration', border: OutlineInputBorder()),
-                  items: const [
-                    DropdownMenuItem(value: 15, child: Text('15 Minutes', overflow: TextOverflow.ellipsis)),
-                    DropdownMenuItem(value: 30, child: Text('30 Minutes (Recommended)', overflow: TextOverflow.ellipsis)),
-                    DropdownMenuItem(value: 60, child: Text('1 Hour', overflow: TextOverflow.ellipsis)),
-                    DropdownMenuItem(value: 120, child: Text('2 Hours', overflow: TextOverflow.ellipsis)),
-                  ],
+                AppStandardDropdown<int>(
+                  value: const [15, 30, 60, 120].contains(durationMinutes) ? durationMinutes : 30,
+                  items: const [15, 30, 60, 120],
+                  labelText: 'Unlock Duration',
+                  hintText: 'Select Duration',
+                  enableSearch: false,
+                  itemLabel: (m) {
+                    if (m == 30) return '30 Minutes (Recommended)';
+                    if (m == 60) return '1 Hour';
+                    if (m == 120) return '2 Hours';
+                    return '$m Minutes';
+                  },
                   onChanged: (val) => setDialogState(() => durationMinutes = val ?? 30),
                 ),
                 const SizedBox(height: 12),
@@ -2251,21 +2290,37 @@ class _VerificationManagementScreenState
             runSpacing: 8,
             children: [
               const Text('Pending Edit & Deletion Approvals', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-              DropdownButton<String>(
-                value: _requestStatusFilter,
-                items: const [
-                  DropdownMenuItem(value: 'all', child: Text('All Requests')),
-                  DropdownMenuItem(value: 'PENDING', child: Text('Pending Only')),
-                  DropdownMenuItem(value: 'APPROVED', child: Text('Approved / Unlocked')),
-                  DropdownMenuItem(value: 'REJECTED', child: Text('Rejected')),
-                  DropdownMenuItem(value: 'COMPLETED', child: Text('Completed')),
-                ],
-                onChanged: (val) {
-                  if (val != null) {
-                    setState(() => _requestStatusFilter = val);
-                    _loadAllData();
-                  }
-                },
+              SizedBox(
+                width: 210,
+                child: AppStandardDropdown<String>(
+                  value: const ['all', 'PENDING', 'APPROVED', 'REJECTED', 'COMPLETED'].contains(_requestStatusFilter)
+                      ? _requestStatusFilter
+                      : 'all',
+                  items: const ['all', 'PENDING', 'APPROVED', 'REJECTED', 'COMPLETED'],
+                  labelText: 'Request Status',
+                  hintText: 'All Requests',
+                  enableSearch: false,
+                  itemLabel: (s) {
+                    switch (s) {
+                      case 'PENDING':
+                        return 'Pending Only';
+                      case 'APPROVED':
+                        return 'Approved / Unlocked';
+                      case 'REJECTED':
+                        return 'Rejected';
+                      case 'COMPLETED':
+                        return 'Completed';
+                      default:
+                        return 'All Requests';
+                    }
+                  },
+                  onChanged: (val) {
+                    if (val != null) {
+                      setState(() => _requestStatusFilter = val);
+                      _loadAllData();
+                    }
+                  },
+                ),
               ),
             ],
           ),
@@ -2434,16 +2489,19 @@ class _VerificationManagementScreenState
                     if (isAllow) ...[
                       const Text('Record will be unlocked temporarily for correction:'),
                       const SizedBox(height: 10),
-                      DropdownButtonFormField<int>(
-                        value: durationMinutes,
-                        isExpanded: true,
-                        decoration: appInputDecoration(label: 'Unlock Duration', required: true),
-                        items: const [
-                          DropdownMenuItem(value: 15, child: Text('15 Minutes', overflow: TextOverflow.ellipsis)),
-                          DropdownMenuItem(value: 30, child: Text('30 Minutes (Standard)', overflow: TextOverflow.ellipsis)),
-                          DropdownMenuItem(value: 60, child: Text('1 Hour', overflow: TextOverflow.ellipsis)),
-                          DropdownMenuItem(value: 120, child: Text('2 Hours', overflow: TextOverflow.ellipsis)),
-                        ],
+                      AppStandardDropdown<int>(
+                        value: const [15, 30, 60, 120].contains(durationMinutes) ? durationMinutes : 30,
+                        items: const [15, 30, 60, 120],
+                        labelText: 'Unlock Duration',
+                        hintText: 'Select Duration',
+                        isRequired: true,
+                        enableSearch: false,
+                        itemLabel: (m) {
+                          if (m == 30) return '30 Minutes (Standard)';
+                          if (m == 60) return '1 Hour';
+                          if (m == 120) return '2 Hours';
+                          return '$m Minutes';
+                        },
                         onChanged: (val) => setModalState(() => durationMinutes = val ?? 30),
                       ),
                       const SizedBox(height: 12),

@@ -17,6 +17,7 @@ import 'user_management_screen.dart';
 import 'role_management_screen.dart';
 import 'audit_log_screen.dart';
 import 'notification_provider_dashboard_screen.dart';
+import 'system_dashboard_screen.dart';
 
 class SuperAdminLandingScreen extends StatefulWidget {
   final List<Map<String, dynamic>>? initialOrganisations;
@@ -42,7 +43,6 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
   Map<int, List<Map<String, dynamic>>> _orgCompaniesMap = {};
 
   Map<String, dynamic>? _selectedOrg;
-  Map<String, dynamic>? _systemSummary;
   bool _isLoadingOrgCompanies = false;
   bool _checkedOnboarding = false;
   String _searchQuery = '';
@@ -163,7 +163,6 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
       final orgList = await _api.fetchOrganisations();
       // Fetch all companies
       final compList = await _api.fetchCompanies();
-      final sysSummary = await _api.getSystemDashboardSummary();
 
       final map = <int, List<Map<String, dynamic>>>{};
       for (final c in compList) {
@@ -179,7 +178,6 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
           _organisations = orgList;
           _allCompanies = compList;
           _orgCompaniesMap = map;
-          _systemSummary = sysSummary;
           _isLoading = false;
 
           // If an organization was previously active, pre-select it
@@ -856,18 +854,14 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
   }
 
   Widget _buildKpiStatsRow() {
-    final totalOrgs = _organisations.length;
-    final totalCompanies = _allCompanies.length;
-    final activeCompanies = _allCompanies.where((c) => c['status'] == 'Active' || c['is_active'] == 1).length;
-
     return LayoutBuilder(
       builder: (context, constraints) {
         final w = constraints.maxWidth;
 
         final orgCard = _buildKpiCard(
-          title: 'Organizations',
-          value: totalOrgs.toString(),
-          subtitle: 'Tap to view organizations ->',
+          title: 'Organizations Directory',
+          value: 'Organizations',
+          subtitle: 'Tap to browse & manage organizations ->',
           icon: Icons.corporate_fare,
           color: Colors.indigo,
           onTap: () {
@@ -884,9 +878,9 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
         );
 
         final compCard = _buildKpiCard(
-          title: 'Companies',
-          value: totalCompanies.toString(),
-          subtitle: '$activeCompanies active • Tap to view companies ->',
+          title: 'Companies Directory',
+          value: 'Companies',
+          subtitle: 'Tap to browse & open any company ->',
           icon: Icons.business,
           color: Colors.teal,
           onTap: () {
@@ -902,7 +896,51 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
           },
         );
 
-        final Widget baseGrid = w >= 520
+        final sysDashCard = Card(
+          elevation: 1.5,
+          color: Colors.indigo.shade900,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          child: InkWell(
+            key: const Key('system_home_open_dashboard_btn'),
+            borderRadius: BorderRadius.circular(14),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const SystemDashboardScreen()),
+              );
+            },
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              child: Row(
+                children: [
+                  CircleAvatar(
+                    backgroundColor: Colors.white24,
+                    child: Icon(Icons.insights, color: Colors.tealAccent),
+                  ),
+                  SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'System Dashboard',
+                          style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
+                        ),
+                        Text(
+                          'Open system-wide analytics, organization & asset charts',
+                          style: TextStyle(color: Colors.white70, fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Icon(Icons.arrow_forward_ios, size: 16, color: Colors.tealAccent),
+                ],
+              ),
+            ),
+          ),
+        );
+
+        final Widget dirGrid = w >= 520
             ? Row(
                 children: [
                   Expanded(child: orgCard),
@@ -918,35 +956,11 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                 ],
               );
 
-        final sys = _systemSummary;
-        if (sys == null) return baseGrid;
-
-        final activeUsers = (sys['active_users'] as num?)?.toInt() ?? 0;
-        final totalEmployees = (sys['total_employees'] as num?)?.toInt() ?? 0;
-        final totalAssets = (sys['total_assets'] as num?)?.toInt() ?? 0;
-
         return Column(
           children: [
-            baseGrid,
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 10,
-              runSpacing: 8,
-              children: [
-                Chip(
-                  avatar: const Icon(Icons.group_outlined, size: 16),
-                  label: Text('Active Users: $activeUsers'),
-                ),
-                Chip(
-                  avatar: const Icon(Icons.badge_outlined, size: 16),
-                  label: Text('Total Employees: $totalEmployees'),
-                ),
-                Chip(
-                  avatar: const Icon(Icons.precision_manufacturing_outlined, size: 16),
-                  label: Text('Total Assets: $totalAssets'),
-                ),
-              ],
-            ),
+            sysDashCard,
+            const SizedBox(height: 12),
+            dirGrid,
           ],
         );
       },
@@ -1056,9 +1070,21 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                   },
                 ),
                 _buildToolCard(
-                  title: 'Global Dashboard',
-                  subtitle: 'Switch directly into financial reporting mode',
-                  icon: Icons.dashboard_outlined,
+                  title: 'System Dashboard',
+                  subtitle: 'View system-wide statistics & charts',
+                  icon: Icons.insights,
+                  color: Colors.deepPurple,
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const SystemDashboardScreen()),
+                    );
+                  },
+                ),
+                _buildToolCard(
+                  title: 'Global Home',
+                  subtitle: 'Open global workspace without company filter',
+                  icon: Icons.home_outlined,
                   color: Colors.amber.shade800,
                   onTap: _continueInGlobalMode,
                 ),

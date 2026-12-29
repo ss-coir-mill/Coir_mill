@@ -11,6 +11,7 @@ import '../services/api_service.dart';
 import '../services/calculation_service.dart';
 import '../services/format_service.dart';
 import '../services/transaction_service.dart';
+import 'app_standard_dropdown.dart';
 import 'contextual_lookup_dropdown.dart';
 import 'form_validation_helper.dart';
 import 'payment_splits_editor.dart';
@@ -1142,27 +1143,30 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                       child: Text(_errorMessage!, style: TextStyle(color: Colors.red.shade900, fontSize: 12)),
                                     ),
                                   ],
-                                  DropdownButtonFormField<int?>(
+                                  AppStandardDropdown<int?>(
                                     key: const Key('bulk_party_dropdown'),
                                     value: _parties.any((p) => (p['id'] as num?)?.toInt() == _selectedPartyId)
                                         ? _selectedPartyId
                                         : null,
-                                    isExpanded: true,
-                                    decoration: appInputDecoration(
-                                      label: widget.isPurchase ? 'Select Vendor' : 'Select Client',
-                                      required: true,
-                                      hintText: widget.isPurchase ? 'Choose vendor' : 'Choose client',
-                                    ),
+                                    items: _parties
+                                        .map((p) => (p['id'] as num?)?.toInt())
+                                        .toList(),
+                                    labelText: widget.isPurchase ? 'Select Vendor' : 'Select Client',
+                                    hintText: widget.isPurchase ? 'Choose vendor' : 'Choose client',
+                                    isRequired: true,
+                                    enabled: !_saving,
+                                    itemLabel: (id) {
+                                      final p = _parties.firstWhere(
+                                        (e) => (e['id'] as num?)?.toInt() == id,
+                                        orElse: () => <String, dynamic>{},
+                                      );
+                                      return widget.isPurchase
+                                          ? (p['name'] ?? 'Vendor #$id').toString()
+                                          : (p['company_name'] ?? p['name_board'] ?? 'Client #$id').toString();
+                                    },
                                     validator: (val) => val == null
                                         ? (widget.isPurchase ? 'Please select a vendor' : 'Please select a client')
                                         : null,
-                                    items: _parties.map((p) {
-                                      final id = (p['id'] as num?)?.toInt();
-                                      final name = widget.isPurchase
-                                          ? (p['name'] ?? 'Vendor #$id').toString()
-                                          : (p['company_name'] ?? p['name_board'] ?? 'Client #$id').toString();
-                                      return DropdownMenuItem<int?>(value: id, child: Text(name));
-                                    }).toList(),
                                     onChanged: _saving ? null : (val) => _selectParty(val),
                                   ),
                                   const SizedBox(height: 12),

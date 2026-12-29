@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../providers/company_provider.dart';
 import '../../services/api_service.dart';
 import '../../services/governance_service.dart';
+import '../../widgets/app_standard_dropdown.dart';
 import '../../widgets/custom_scaffold.dart';
 import '../../widgets/styled_tab_bar.dart';
 
@@ -1272,37 +1273,30 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
         ),
         const SizedBox(height: 10),
         if (_selectorMode == 'user') ...[
-          DropdownButtonFormField<int>(
-            initialValue: _selectedUserId,
-            isExpanded: true,
-            decoration: InputDecoration(
-              labelText: 'User with Role',
-              hintText: 'Select Specific User with Role',
-              prefixIcon: const Icon(Icons.person_search_outlined),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            ),
-            items: availableUsers.map<DropdownMenuItem<int>>((u) {
-              final uid = (u['id'] is int) ? u['id'] as int : (int.tryParse(u['id'].toString()) ?? 0);
+          AppStandardDropdown<int>(
+            value: availableUsers.any((u) => ((u['id'] is int) ? u['id'] : int.tryParse(u['id'].toString())) == _selectedUserId)
+                ? _selectedUserId
+                : null,
+            items: availableUsers
+                .map((u) => (u['id'] is int) ? u['id'] as int : (int.tryParse(u['id'].toString()) ?? 0))
+                .toList(),
+            labelText: 'User with Role',
+            hintText: 'Select Specific User with Role',
+            prefixIcon: Icons.person_search_outlined,
+            itemLabel: (uid) {
+              final u = availableUsers.firstWhere(
+                (e) => ((e['id'] is int) ? e['id'] : int.tryParse(e['id'].toString())) == uid,
+                orElse: () => <String, dynamic>{},
+              );
               final uName = (u['name'] ?? u['full_name'] ?? '').toString().trim();
               final uUsername = (u['username'] ?? '').toString().trim();
               final displayName = uName.isNotEmpty ? uName : (uUsername.isNotEmpty ? uUsername : 'User $uid');
               final roleStr = (u['role'] ?? 'No role').toString();
               final matchedRole = _findRoleForUser(u);
               final scope = (matchedRole?['scope'] ?? 'company').toString().toUpperCase();
-
-              final isVerif = _isUserAuthorizedVerifier(uid);
-              final verifTag = isVerif ? ' [VERIFIER • GOV ON]' : '';
-
-              return DropdownMenuItem<int>(
-                value: uid,
-                child: Text(
-                  '$displayName (@$uUsername) — $roleStr ($scope)$verifTag',
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
-                ),
-              );
-            }).toList(),
+              final verifTag = _isUserAuthorizedVerifier(uid) ? ' [VERIFIER • GOV ON]' : '';
+              return '$displayName (@$uUsername) — $roleStr ($scope)$verifTag';
+            },
             onChanged: (val) {
               if (val != null) {
                 final targetUser = availableUsers.firstWhere(
@@ -1316,36 +1310,39 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
             },
           ),
         ] else ...[
-          DropdownButtonFormField<int>(
-            initialValue: _selectedRoleId,
-            isExpanded: true,
-            decoration: InputDecoration(
-              labelText: 'Select Role to Configure',
-              prefixIcon: const Icon(Icons.shield_outlined),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            ),
-            items: _roles.where((r) {
-              if (!isSuper && _isSystemRole(r)) return false;
-              if (!isSuper && (r['scope'] ?? '').toString().toLowerCase() == 'system') return false;
-              if (cp.isCompanyLevelUser && ((r['scope'] ?? '').toString().toLowerCase() == 'organisation' || (r['scope'] ?? '').toString().toLowerCase() == 'organization')) return false;
-              return true;
-            }).map((r) {
-              final name = r['name'] ?? 'Role ${r['id']}';
-              final scope = (r['scope'] ?? 'company').toString().toUpperCase();
-              return DropdownMenuItem<int>(
-                value: r['id'] as int,
-                child: Text('$name ($scope)', overflow: TextOverflow.ellipsis),
+          Builder(
+            builder: (_) {
+              final filteredRoles = _roles.where((r) {
+                if (!isSuper && _isSystemRole(r)) return false;
+                if (!isSuper && (r['scope'] ?? '').toString().toLowerCase() == 'system') return false;
+                if (cp.isCompanyLevelUser && ((r['scope'] ?? '').toString().toLowerCase() == 'organisation' || (r['scope'] ?? '').toString().toLowerCase() == 'organization')) return false;
+                return true;
+              }).toList();
+              return AppStandardDropdown<int>(
+                value: filteredRoles.any((r) => r['id'] == _selectedRoleId) ? _selectedRoleId : null,
+                items: filteredRoles.map((r) => r['id'] as int).toList(),
+                labelText: 'Select Role to Configure',
+                hintText: 'Select Role',
+                prefixIcon: Icons.shield_outlined,
+                itemLabel: (rid) {
+                  final r = filteredRoles.firstWhere(
+                    (e) => e['id'] == rid,
+                    orElse: () => <String, dynamic>{},
+                  );
+                  final name = r['name'] ?? 'Role $rid';
+                  final scope = (r['scope'] ?? 'company').toString().toUpperCase();
+                  return '$name ($scope)';
+                },
+                onChanged: (val) {
+                  if (val != null) {
+                    setState(() {
+                      _selectedUserId = null;
+                      _selectedUser = null;
+                    });
+                    _selectRole(val);
+                  }
+                },
               );
-            }).toList(),
-            onChanged: (val) {
-              if (val != null) {
-                setState(() {
-                  _selectedUserId = null;
-                  _selectedUser = null;
-                });
-                _selectRole(val);
-              }
             },
           ),
         ],
@@ -2149,21 +2146,28 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                     onChanged: (v) => setState(() => _permissionSearchQuery = v),
                   ),
                   const SizedBox(height: 8),
-                  DropdownButtonFormField<String>(
-                    initialValue: _selectedRiskFilter,
-                    isDense: true,
-                    decoration: InputDecoration(
-                      labelText: 'Risk Level Filter',
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    ),
-                    items: const [
-                      DropdownMenuItem(value: 'all', child: Text('All Risk Levels')),
-                      DropdownMenuItem(value: 'critical', child: Text('🔴 Critical / Financial')),
-                      DropdownMenuItem(value: 'operational', child: Text('🟡 Operational')),
-                      DropdownMenuItem(value: 'config', child: Text('🟣 Master Config')),
-                      DropdownMenuItem(value: 'standard', child: Text('🟢 Standard Read')),
-                    ],
+                  AppStandardDropdown<String>(
+                    value: const ['all', 'critical', 'operational', 'config', 'standard'].contains(_selectedRiskFilter)
+                        ? _selectedRiskFilter
+                        : 'all',
+                    items: const ['all', 'critical', 'operational', 'config', 'standard'],
+                    labelText: 'Risk Level Filter',
+                    hintText: 'All Risk Levels',
+                    enableSearch: false,
+                    itemLabel: (r) {
+                      switch (r) {
+                        case 'critical':
+                          return '🔴 Critical / Financial';
+                        case 'operational':
+                          return '🟡 Operational';
+                        case 'config':
+                          return '🟣 Master Config';
+                        case 'standard':
+                          return '🟢 Standard Read';
+                        default:
+                          return 'All Risk Levels';
+                      }
+                    },
                     onChanged: (v) {
                       if (v != null) setState(() => _selectedRiskFilter = v);
                     },
@@ -2186,19 +2190,34 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                   ),
                 ),
                 const SizedBox(width: 8),
-                DropdownButton<String>(
-                  value: _selectedRiskFilter,
-                  underline: const SizedBox(),
-                  items: const [
-                    DropdownMenuItem(value: 'all', child: Text('All Risk Levels')),
-                    DropdownMenuItem(value: 'critical', child: Text('🔴 Critical')),
-                    DropdownMenuItem(value: 'operational', child: Text('🟡 Operational')),
-                    DropdownMenuItem(value: 'config', child: Text('🟣 Config')),
-                    DropdownMenuItem(value: 'standard', child: Text('🟢 Standard')),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) setState(() => _selectedRiskFilter = v);
-                  },
+                SizedBox(
+                  width: 190,
+                  child: AppStandardDropdown<String>(
+                    value: const ['all', 'critical', 'operational', 'config', 'standard'].contains(_selectedRiskFilter)
+                        ? _selectedRiskFilter
+                        : 'all',
+                    items: const ['all', 'critical', 'operational', 'config', 'standard'],
+                    labelText: 'Risk Level',
+                    hintText: 'All Risk Levels',
+                    enableSearch: false,
+                    itemLabel: (r) {
+                      switch (r) {
+                        case 'critical':
+                          return '🔴 Critical';
+                        case 'operational':
+                          return '🟡 Operational';
+                        case 'config':
+                          return '🟣 Config';
+                        case 'standard':
+                          return '🟢 Standard';
+                        default:
+                          return 'All Risk Levels';
+                      }
+                    },
+                    onChanged: (v) {
+                      if (v != null) setState(() => _selectedRiskFilter = v);
+                    },
+                  ),
                 ),
               ],
             );
@@ -3116,11 +3135,17 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
             'dash_home_branch',
             'Dashboard & Alerts',
             children: [
-              leaf('system.dashboard.view', customTitle: 'View Home / Dashboard & KPIs'),
+              leaf('system.dashboard.view', customTitle: 'View Company Dashboard & KPIs'),
+              leaf('system.dashboard.org.view', customTitle: 'View Organization Dashboard & Summary'),
+              leaf('system.dashboard.org.select_company', customTitle: 'Select Company from Organization Dashboard'),
+              leaf('notifications.view', customTitle: 'View Notifications Center & Alerts'),
+              leaf('notifications.mark_read', customTitle: 'Mark Notifications Read / Unread'),
+              leaf('notifications.manage', customTitle: 'Manage & Dismiss Notifications'),
               leaf(
                 'assets.expiry_notifications.view',
                 customTitle: 'View Expiry Date Notifications (1M, 15d, 7d, 3/2/1d & Expiry Day)',
               ),
+              leaf('app.download', customTitle: 'Download Trakly Application (Android APK)'),
               leaf('system.reports.view', customTitle: 'View Analytical Business Reports'),
               leaf('system.reports.export', customTitle: 'Export Management Reports'),
             ],
@@ -3169,6 +3194,8 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                     children: [
                       leaf('hr.employees.view_sensitive', customTitle: 'View Employee Info', sensitive: true),
                       leaf('hr.employees.edit', customTitle: 'Edit & Update Employee Info'),
+                      leaf('hr.employees.photo.view', customTitle: 'View & Download Employee Profile Picture'),
+                      leaf('hr.employees.photo.upload', customTitle: 'Upload / Replace / Remove Employee Profile Picture'),
                       leaf('hr.employees.configure_compensation', customTitle: 'Configure Working Hours, Wage Type & Base Salary'),
                       leaf('hr.employees.override_conversion_rate', customTitle: 'Override Conversion Rate & Allow Zero Wage', sensitive: true),
                     ],
@@ -3389,6 +3416,8 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
               leaf('assets.registry.edit', customTitle: 'Edit Asset'),
               leaf('assets.registry.delete', customTitle: 'Delete Asset', sensitive: true),
               leaf('assets.registry.view_details', customTitle: 'View Asset Details'),
+              leaf('assets.picture.view', customTitle: 'View & Download Asset Picture'),
+              leaf('assets.picture.upload', customTitle: 'Upload / Replace / Remove Asset Picture'),
               branch(
                 'asset_docs_branch',
                 'Asset & Compliance Documents',
@@ -3439,7 +3468,9 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
             children: [
               leaf('ledger.daily.view', customTitle: 'View Daily Ledger Entries & General Balances'),
               leaf('ledger.vouchers.view', customTitle: 'View Transaction Details'),
+              leaf('ledger.vouchers.document.view', customTitle: 'View & Download Transaction Supporting Documents'),
               leaf('ledger.vouchers.create', customTitle: 'Add Transaction & Available Transaction Modules Based on Respective Section Permission'),
+              leaf('ledger.vouchers.document.upload', customTitle: 'Upload / Replace Transaction Supporting Documents'),
               leaf('ledger.transfers.create', customTitle: 'Transfer Between Same Company Payment Accounts'),
               leaf('ledger.intercompany.transfer', customTitle: 'Transaction Between Companies (Same Organization)', sensitive: true),
               leaf('ledger.vouchers.edit', customTitle: 'Edit Transaction'),
@@ -3480,6 +3511,8 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                   leaf('settings.organisation.view', customTitle: 'View & Access Organization'),
                   leaf('settings.organisation.create', customTitle: 'Add Organization'),
                   leaf('settings.organisation.manage', customTitle: 'Edit & Update Organization'),
+                  leaf('settings.organisation.logo.view', customTitle: 'View & Download Organization Logo'),
+                  leaf('settings.organisation.logo.upload', customTitle: 'Upload / Replace Organization Logo'),
                   leaf('settings.organisation.status', customTitle: 'Active and Deactive Organization'),
                   leaf('settings.organisation.delete', customTitle: 'Delete Organization', sensitive: true),
                 ],
@@ -3560,6 +3593,14 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                   leaf('settings.preferences.view', customTitle: 'View Data, Currency, Font, Colour & Theme Settings'),
                   leaf('settings.preferences.manage', customTitle: 'Edit Data & Currency Format, Font, Colour, Layout & Dark/Light Mode'),
                   branch(
+                    'set_notif_config_branch',
+                    'Notification Configuration',
+                    children: [
+                      leaf('settings.notification_config.view', customTitle: 'View Notification Action Configuration'),
+                      leaf('settings.notification_config.manage', customTitle: 'Enable / Disable Module & Action Notifications'),
+                    ],
+                  ),
+                  branch(
                     'set_round_off_settings_branch',
                     'Round-Off Settings',
                     children: [
@@ -3615,6 +3656,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                   leaf('assets.config.view', customTitle: 'View Asset Categories'),
                   leaf('assets.config.create', customTitle: 'Add Asset Category (with Date & Document Expiry Options)'),
                   leaf('assets.config.manage', customTitle: 'Edit Asset Category (Fields, Documents & Expiry Rules)'),
+                  leaf('assets.config.picture', customTitle: 'Configure Asset Picture Field in Asset Categories'),
                   leaf('assets.config.status', customTitle: 'Active and Deactive Asset Category'),
                   leaf('assets.config.delete', customTitle: 'Delete Asset Category', sensitive: true),
                 ],
@@ -3801,6 +3843,16 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
             'set_hr_payroll_branch',
             'HR & Payroll',
             children: [
+              branch(
+                'set_employee_types_branch',
+                'Employee Types',
+                children: [
+                  leaf('lookup.employee_type.view', customTitle: 'View Employee Types & Collapsible Groups'),
+                  leaf('lookup.employee_type.create', customTitle: 'Add Employee Type (+ Add Employee Type Navigation)'),
+                  leaf('lookup.employee_type.edit', customTitle: 'Edit Employee Type'),
+                  leaf('lookup.employee_type.status', customTitle: 'Active and Deactive Employee Type'),
+                ],
+              ),
               branch(
                 'set_wage_types_branch',
                 'Wage Types',
@@ -4278,49 +4330,41 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                   const SizedBox(height: 12),
                   LayoutBuilder(builder: (context, box) {
                     final isNarrow = box.maxWidth < 680;
-                    final userDropdown = DropdownButtonFormField<int>(
-                      initialValue: validUserId,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Selected User',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                      items: effectiveUsers.map<DropdownMenuItem<int>>((u) {
-                        final uid = _parseIntId(u['id']) ?? 0;
+                    final userDropdown = AppStandardDropdown<int>(
+                      value: effectiveUsers.any((u) => _parseIntId(u['id']) == validUserId) ? validUserId : null,
+                      items: effectiveUsers.map((u) => _parseIntId(u['id']) ?? 0).toList(),
+                      labelText: 'Selected User',
+                      hintText: 'Select User',
+                      itemLabel: (uid) {
+                        final u = effectiveUsers.firstWhere(
+                          (e) => (_parseIntId(e['id']) ?? 0) == uid,
+                          orElse: () => <String, dynamic>{},
+                        );
                         final fullName = (u['name'] ?? '').toString().trim();
                         final uname = (u['username'] ?? 'User $uid').toString();
                         final matchedRole = _findRoleForUser(u);
                         final role = (matchedRole?['name'] ?? u['role'] ?? 'Unassigned').toString();
-                        final label = fullName.isNotEmpty && fullName != uname
+                        return fullName.isNotEmpty && fullName != uname
                             ? '$fullName (@$uname) — $role'
                             : '$uname — $role';
-                        return DropdownMenuItem<int>(
-                          value: uid,
-                          child: Text(label, overflow: TextOverflow.ellipsis),
-                        );
-                      }).toList(),
+                      },
                       onChanged: (v) {
                         setState(() => _effUserId = v);
                         _loadUserEffectiveReport();
                       },
                     );
-                    final companyDropdown = DropdownButtonFormField<int>(
-                      initialValue: validCompanyId,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Company Context',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                      items: _companies.map<DropdownMenuItem<int>>((c) {
-                        final cid = _parseIntId(c['id']) ?? 0;
-                        final cname = (c['name'] ?? 'Company $cid').toString();
-                        return DropdownMenuItem<int>(
-                          value: cid,
-                          child: Text(cname, overflow: TextOverflow.ellipsis),
+                    final companyDropdown = AppStandardDropdown<int>(
+                      value: _companies.any((c) => _parseIntId(c['id']) == validCompanyId) ? validCompanyId : null,
+                      items: _companies.map((c) => _parseIntId(c['id']) ?? 0).toList(),
+                      labelText: 'Company Context',
+                      hintText: 'Select Company',
+                      itemLabel: (cid) {
+                        final c = _companies.firstWhere(
+                          (e) => (_parseIntId(e['id']) ?? 0) == cid,
+                          orElse: () => <String, dynamic>{},
                         );
-                      }).toList(),
+                        return (c['name'] ?? 'Company $cid').toString();
+                      },
                       onChanged: (v) {
                         setState(() => _effCompanyId = v);
                         _loadUserEffectiveReport();

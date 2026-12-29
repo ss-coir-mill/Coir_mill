@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../providers/company_provider.dart';
 import '../../services/api_service.dart';
+import '../../widgets/app_standard_dropdown.dart';
 import '../../widgets/custom_scaffold.dart';
 import '../../widgets/form_validation_helper.dart';
 
@@ -94,6 +95,8 @@ class _PermissionManagementScreenState extends State<PermissionManagementScreen>
 
     String selectedModule = allModules.contains(initialModule) ? initialModule : allModules.first;
     String selectedAction = allActions.contains(initialAction) ? initialAction : allActions.first;
+    final moduleList = allModules.toList()..sort();
+    final actionList = allActions.toList()..sort();
     final coordinator = FormValidationCoordinator();
 
     showDialog<void>(
@@ -129,22 +132,14 @@ class _PermissionManagementScreenState extends State<PermissionManagementScreen>
                   ValidationSummaryBanner(coordinator: coordinator),
 
                   // Module Name Dropdown
-                  DropdownButtonFormField<String>(
-                    value: selectedModule,
-                    isExpanded: true,
-                    decoration: appInputDecoration(
-                      label: 'Module Name',
-                      required: true,
-                      prefixIcon: const Icon(Icons.view_module, color: Colors.teal),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                    ),
-                    items: allModules.map((m) {
-                      final displayName = m[0].toUpperCase() + m.substring(1);
-                      return DropdownMenuItem<String>(
-                        value: m,
-                        child: Text(displayName, overflow: TextOverflow.ellipsis),
-                      );
-                    }).toList(),
+                  AppStandardDropdown<String>(
+                    value: moduleList.contains(selectedModule) ? selectedModule : null,
+                    items: moduleList,
+                    labelText: 'Module Name',
+                    hintText: 'Select Module Name',
+                    isRequired: true,
+                    prefixIcon: Icons.view_module,
+                    itemLabel: (m) => m[0].toUpperCase() + m.substring(1),
                     validator: (v) => AppValidators.requiredDropdown(v, 'Module Name'),
                     onChanged: (newMod) {
                       if (newMod != null) {
@@ -156,22 +151,14 @@ class _PermissionManagementScreenState extends State<PermissionManagementScreen>
                   const SizedBox(height: 16),
 
                   // Action Dropdown
-                  DropdownButtonFormField<String>(
-                    value: selectedAction,
-                    isExpanded: true,
-                    decoration: appInputDecoration(
-                      label: 'Action',
-                      required: true,
-                      prefixIcon: const Icon(Icons.touch_app, color: Colors.teal),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                    ),
-                    items: allActions.map((a) {
-                      final displayName = a[0].toUpperCase() + a.substring(1);
-                      return DropdownMenuItem<String>(
-                        value: a,
-                        child: Text(displayName, overflow: TextOverflow.ellipsis),
-                      );
-                    }).toList(),
+                  AppStandardDropdown<String>(
+                    value: actionList.contains(selectedAction) ? selectedAction : null,
+                    items: actionList,
+                    labelText: 'Action',
+                    hintText: 'Select Action',
+                    isRequired: true,
+                    prefixIcon: Icons.touch_app,
+                    itemLabel: (a) => a[0].toUpperCase() + a.substring(1),
                     validator: (v) => AppValidators.requiredDropdown(v, 'Action'),
                     onChanged: (newAct) {
                       if (newAct != null) {

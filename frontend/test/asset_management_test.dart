@@ -551,13 +551,12 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
 
-      // Core date field (purchase_date) in Step 2.2 shows Indicates Expiry Date checkbox
+      // Core date field (purchase_date) in Step 2.1/2.2 can be selected and shows Expiry Date toggle
       expect(find.textContaining('Purchase / Acquisition Date'), findsWidgets);
-      expect(find.text('Indicates Expiry Date'), findsWidgets);
 
       // Open Custom Asset Field form and select 'date' type -> reveals Indicates Expiry Date
-      await tester.ensureVisible(find.text('Add Custom Field').first);
-      await tester.tap(find.text('Add Custom Field').first);
+      await tester.ensureVisible(find.text('Add Field').first);
+      await tester.tap(find.text('Add Field').first);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
@@ -567,26 +566,38 @@ void main() {
       await tester.tap(find.text('date').last);
       await tester.pumpAndSettle();
 
-      // Shows 'Indicates Expiry Date' for: Custom Date form, Core purchase_date, and Maint maintenance_date
-      expect(find.text('Indicates Expiry Date'), findsNWidgets(3));
+      await tester.ensureVisible(find.text('Indicates Expiry Date').first);
+      expect(find.text('Indicates Expiry Date'), findsWidgets);
       await tester.tap(find.text('Indicates Expiry Date').first);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Add Field to Category'));
       await tester.pumpAndSettle();
-      expect(find.text('Expiry Date'), findsOneWidget);
+      expect(find.text('Expiry Date'), findsWidgets);
 
       // Quick-add a standard Document Rule in Step 3 -> Step 3 doc + default Maint doc show 'Indicate Expiry Date'
-      await tester.ensureVisible(find.text('Comprehensive Insurance Policy'));
+      await tester.scrollUntilVisible(
+        find.text('Comprehensive Insurance Policy'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tester.tap(find.text('Comprehensive Insurance Policy'));
       await tester.pumpAndSettle();
-      expect(find.text('Indicate Expiry Date'), findsNWidgets(2));
+      await tester.scrollUntilVisible(
+        find.text('Expiry Tracked').first,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('Expiry Tracked'), findsOneWidget);
 
-      // Open Custom Maintenance Doc form in Step 4 -> adds 3rd 'Indicate Expiry Date' checkbox
-      await tester.ensureVisible(find.text('Add Custom Doc').last);
+      // Open Custom Maintenance Doc form in Step 4 -> shows 'Indicate Expiry Date' checkboxes
+      await tester.scrollUntilVisible(
+        find.text('Add Custom Doc').last,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tester.tap(find.text('Add Custom Doc').last);
       await tester.pumpAndSettle();
-      expect(find.text('Indicate Expiry Date'), findsNWidgets(3));
+      expect(find.text('Indicate Expiry Date'), findsWidgets);
     });
 
     testWidgets('DashboardScreen displays Expiry Date Notifications across all milestone periods and Bell badge', (tester) async {

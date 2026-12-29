@@ -18,6 +18,7 @@ class SearchableLookupDropdown extends StatefulWidget {
   final String lookupCategory;
   final String labelText;
   final String? hintText;
+  final String? helperText;
   final String? addButtonLabel;
   final Future<String?> Function(BuildContext context)? onAddPressed;
   final Future<List<String>> Function()? onRefreshRequested;
@@ -35,6 +36,7 @@ class SearchableLookupDropdown extends StatefulWidget {
     required this.lookupCategory,
     required this.labelText,
     this.hintText,
+    this.helperText,
     this.addButtonLabel,
     this.onAddPressed,
     this.onRefreshRequested,
@@ -186,10 +188,13 @@ class _SearchableLookupDropdownState extends State<SearchableLookupDropdown> {
 
   @override
   Widget build(BuildContext context) {
+    final borderRadius = BorderRadius.circular(10);
     final baseDecoration = appInputDecoration(
       label: widget.labelText,
       required: widget.isRequired,
-      hintText: widget.hintText ?? 'Search or select ${widget.labelText}',
+      helperText: widget.helperText,
+      border: OutlineInputBorder(borderRadius: borderRadius),
+      floatingLabelBehavior: FloatingLabelBehavior.always,
     ).copyWith(
       isDense: widget.isDense,
     );
@@ -200,8 +205,12 @@ class _SearchableLookupDropdownState extends State<SearchableLookupDropdown> {
       validator: widget.validator,
       builder: (fieldState) {
         final hasSelection = (_selected ?? '').isNotEmpty;
+        final placeholder = (widget.hintText != null && widget.hintText!.trim().isNotEmpty)
+            ? widget.hintText!
+            : 'Select ${widget.labelText}';
         final decorated = baseDecoration.copyWith(
           errorText: fieldState.errorText,
+          enabled: widget.enabled,
           suffixIcon: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -218,32 +227,35 @@ class _SearchableLookupDropdownState extends State<SearchableLookupDropdown> {
                     widget.onChanged?.call('');
                   },
                 ),
-              const Padding(
-                padding: EdgeInsets.only(right: 10),
-                child: Icon(Icons.arrow_drop_down),
+              Padding(
+                padding: const EdgeInsets.only(right: 10),
+                child: Icon(
+                  Icons.arrow_drop_down,
+                  color: widget.enabled
+                      ? Theme.of(context).iconTheme.color
+                      : Theme.of(context).disabledColor,
+                ),
               ),
             ],
           ),
         );
         return InkWell(
           onTap: widget.enabled ? () => _openPicker(context, fieldState) : null,
-          borderRadius: BorderRadius.circular(4),
+          borderRadius: borderRadius,
           child: InputDecorator(
             isEmpty: !hasSelection,
             decoration: decorated,
             child: Text(
-              hasSelection
-                  ? _selected!
-                  : (widget.hintText ?? 'Search or select ${widget.labelText}'),
+              hasSelection ? _selected! : placeholder,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 15,
-                color: hasSelection
-                    ? (widget.enabled
+                color: !widget.enabled
+                    ? Theme.of(context).disabledColor
+                    : (hasSelection
                         ? Theme.of(context).colorScheme.onSurface
-                        : Colors.grey)
-                    : Colors.grey.shade600,
+                        : Colors.grey.shade600),
               ),
             ),
           ),
@@ -410,6 +422,7 @@ class _SearchableLookupPickerDialogState
                           ),
                           title: Text(
                             option,
+                            softWrap: true,
                             style: TextStyle(
                               fontWeight: isSelected
                                   ? FontWeight.bold

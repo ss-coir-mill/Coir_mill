@@ -1,6 +1,10 @@
 package com.ssms.accountmanager
 
 import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -8,6 +12,8 @@ import android.os.Build
 import android.os.StatFs
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -19,11 +25,42 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val UPDATER_CHANNEL = "com.ssms.accountmanager/app_updater"
         private const val PERM_CHANNEL = "com.ssms.accountmanager/device_permissions"
+        private const val NOTIF_CHANNEL = "com.ssms.accountmanager/local_notifications"
+        private const val ANDROID_CHANNEL_ID = "trakly_alerts"
+        private const val EXTRA_NOTIF_PAYLOAD = "trakly_notif_payload"
         private const val REQ_CODE_PERMS = 9101
     }
 
     private var pendingPermResult: MethodChannel.Result? = null
     private var pendingLogicalKey: String? = null
+    private var notifMethodChannel: MethodChannel? = null
+    private var initialNotificationPayload: String? = null
+
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (mgr.getNotificationChannel(ANDROID_CHANNEL_ID) == null) {
+                val ch = NotificationChannel(
+                    ANDROID_CHANNEL_ID,
+                    "Trakly Activity & Alerts",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Business activity alerts and asset expiry reminders"
+                    enableVibration(true)
+                }
+                mgr.createNotificationChannel(ch)
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val payload = intent.getStringExtra(EXTRA_NOTIF_PAYLOAD)
+        if (!payload.isNullOrBlank()) {
+            notifMethodChannel?.invokeMethod("onNotificationTapped", payload)
+        }
+    }
 
     private fun androidPermForKey(key: String): String? {
         return when (key) {
@@ -73,6 +110,57 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        initialNotificationPayload = intent?.getStringExtra(EXTRA_NOTIF_PAYLOAD)
+        ensureNotificationChannel()
+        notifMethodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, NOTIF_CHANNEL).also { ch ->
+            ch.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getInitialNotificationPayload" -> {
+                        val p = initialNotificationPayload
+                        initialNotificationPayload = null
+                        result.success(p)
+                    }
+                    "showNotification" -> {
+                        val id = (call.argument<Number>("id")?.toInt() ?: (System.currentTimeMillis() % 100000).toInt())
+                        val title = call.argument<String>("title") ?: "Trakly"
+                        val body = call.argument<String>("body") ?: ""
+                        val payloadJson = call.argument<String>("payloadJson") ?: "{}"
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            result.success("PERMISSION_DENIED")
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            ensureNotificationChannel()
+                            val tapIntent = Intent(this, MainActivity::class.java).apply {
+                                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                putExtra(EXTRA_NOTIF_PAYLOAD, payloadJson)
+                            }
+                            val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                            } else {
+                                PendingIntent.FLAG_UPDATE_CURRENT
+                            }
+                            val pi = PendingIntent.getActivity(this, id, tapIntent, pendingFlags)
+                            val builder = NotificationCompat.Builder(this, ANDROID_CHANNEL_ID)
+                                .setSmallIcon(applicationInfo.icon)
+                                .setContentTitle(title)
+                                .setContentText(body)
+                                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                                .setAutoCancel(true)
+                                .setContentIntent(pi)
+                            NotificationManagerCompat.from(this).notify(id, builder.build())
+                            result.success("SHOWN")
+                        } catch (e: Exception) {
+                            result.error("NOTIF_ERROR", e.message, null)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, PERM_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {

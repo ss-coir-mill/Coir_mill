@@ -5,6 +5,7 @@ import '../services/format_service.dart';
 import '../services/transaction_service.dart';
 import '../services/api_service.dart';
 import '../services/sync_service.dart';
+import 'app_standard_dropdown.dart';
 import 'form_validation_helper.dart';
 
 class MaintenancePaymentDialog extends StatefulWidget {
@@ -380,11 +381,11 @@ class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
                               return Row(
                                 children: [
                                   Expanded(
-                                    child: DropdownButtonFormField<String>(
-                                      initialValue: effectiveType,
-                                      isExpanded: true,
-                                      decoration: const InputDecoration(labelText: 'Voucher Type', border: OutlineInputBorder()),
-                                      items: uniqueTypes.map((t) => DropdownMenuItem(value: t, child: Text(t, overflow: TextOverflow.ellipsis))).toList(),
+                                    child: AppStandardDropdown<String>(
+                                      value: effectiveType,
+                                      items: uniqueTypes,
+                                      labelText: 'Voucher Type',
+                                      hintText: 'Select Voucher Type',
                                       onChanged: (val) {
                                         setState(() {
                                           _paymentType = val ?? _paymentType;
@@ -397,11 +398,11 @@ class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
                                   ),
                                   const SizedBox(width: 12),
                                   Expanded(
-                                    child: DropdownButtonFormField<String>(
-                                      initialValue: effectiveMode,
-                                      isExpanded: true,
-                                      decoration: const InputDecoration(labelText: 'Payment Mode', border: OutlineInputBorder()),
-                                      items: uniqueModes.map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis))).toList(),
+                                    child: AppStandardDropdown<String>(
+                                      value: effectiveMode,
+                                      items: uniqueModes,
+                                      labelText: 'Payment Mode',
+                                      hintText: 'Select Payment Mode',
                                       onChanged: (val) => setState(() => _paymentMode = val ?? _paymentMode),
                                     ),
                                   ),
@@ -427,24 +428,25 @@ class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
                                         ? _selectedPaymentAccount
                                         : (uniqueAccounts.isNotEmpty ? uniqueAccounts.first['name']?.toString() : null);
 
-                                    return DropdownButtonFormField<String>(
-                                      initialValue: selectedAccValue,
-                                      isExpanded: true,
-                                      decoration: appInputDecoration(
-                                        label: 'Paid From Account',
-                                        required: true,
-                                        prefixIcon: const Icon(Icons.account_balance),
-                                      ),
-                                      items: uniqueAccounts.map((acc) {
-                                        final name = acc['name']?.toString() ?? 'Account';
-                                        return DropdownMenuItem<String>(
-                                          value: name,
-                                          child: Text(
-                                            TransactionService.formatAccountLabel(acc),
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
+                                    return AppStandardDropdown<String>(
+                                      value: selectedAccValue,
+                                      items: uniqueAccounts
+                                          .map((acc) => acc['name']?.toString() ?? '')
+                                          .where((n) => n.isNotEmpty)
+                                          .toList(),
+                                      labelText: 'Paid From Account',
+                                      hintText: 'Select Payment Account',
+                                      isRequired: true,
+                                      prefixIcon: Icons.account_balance,
+                                      itemLabel: (name) {
+                                        final acc = uniqueAccounts.firstWhere(
+                                          (a) => (a['name']?.toString() ?? '') == name,
+                                          orElse: () => <String, dynamic>{},
                                         );
-                                      }).toList(),
+                                        return acc.isNotEmpty
+                                            ? TransactionService.formatAccountLabel(acc)
+                                            : name;
+                                      },
                                       onChanged: (v) => setState(() => _selectedPaymentAccount = v),
                                       validator: (v) => (v == null || v.isEmpty) ? 'Paid From Account is required' : null,
                                     );

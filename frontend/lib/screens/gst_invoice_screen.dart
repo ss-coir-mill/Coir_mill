@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import '../widgets/app_standard_dropdown.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
 import '../widgets/form_validation_helper.dart';
 import 'package:flutter/material.dart';
@@ -2217,28 +2218,26 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                 child: Row(
                   children: [
                     Expanded(
-                      child: DropdownButtonFormField<int?>(
+                      child: AppStandardDropdown<int?>(
                         key: const Key('gst_client_lookup_dropdown'),
                         value: _clientsList.any((c) => _toIntVal(c['id']) == _saleOrderClientId)
                             ? _saleOrderClientId
                             : null,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Select Client (Lookup)',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
                         items: _clientsList
-                            .map(
-                              (c) => DropdownMenuItem<int?>(
-                                value: _toIntVal(c['id']),
-                                child: Text(
-                                  (c['company_name'] ?? c['name'] ?? 'Client #${c['id']}').toString(),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            )
+                            .map((c) => _toIntVal(c['id']))
+                            .whereType<int>()
+                            .cast<int?>()
                             .toList(),
+                        labelText: 'Select Client (Lookup)',
+                        hintText: 'Select Client',
+                        enabled: !_saving,
+                        itemLabel: (cid) {
+                          final match = _clientsList.firstWhere(
+                            (c) => _toIntVal(c['id']) == cid,
+                            orElse: () => <String, dynamic>{},
+                          );
+                          return (match['company_name'] ?? match['name'] ?? 'Client #$cid').toString();
+                        },
                         onChanged: _saving
                             ? null
                             : (cid) {
@@ -2387,28 +2386,24 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                       ),
                       if (_products.isNotEmpty) ...[
                         const SizedBox(height: 6),
-                        DropdownButtonFormField<int?>(
+                        AppStandardDropdown<int?>(
                           key: Key('gst_item_${i}_product'),
-                          initialValue: _products.any((p) => _toIntVal(p['id']) == _toIntVal(it['product_id']))
+                          value: _products.any((p) => _toIntVal(p['id']) == _toIntVal(it['product_id']))
                               ? _toIntVal(it['product_id'])
                               : null,
-                          isExpanded: true,
-                          decoration: const InputDecoration(
-                            labelText: 'Product (Optional Lookup)',
-                            border: OutlineInputBorder(),
-                            isDense: true,
-                            contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                          ),
-                          items: [
-                            const DropdownMenuItem<int?>(value: null, child: Text('Custom / Manual Item')),
-                            ..._products.map((p) => DropdownMenuItem<int?>(
-                                  value: _toIntVal(p['id']),
-                                  child: Text(
-                                    CalculationService.formatProductDisplayName(p['name'] ?? '', product: p),
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                )),
+                          items: <int?>[
+                            null,
+                            ..._products.map((p) => _toIntVal(p['id'])),
                           ],
+                          labelText: 'Product (Optional Lookup)',
+                          hintText: 'Custom / Manual Item',
+                          itemLabel: (pid) {
+                            if (pid == null) return 'Custom / Manual Item';
+                            final p = _findProductById(pid);
+                            return p != null
+                                ? CalculationService.formatProductDisplayName(p['name'] ?? '', product: p)
+                                : 'Product #$pid';
+                          },
                           onChanged: (pid) {
                             final p = _findProductById(pid);
                             setState(() {
@@ -2468,23 +2463,23 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                               : null;
                           return Padding(
                             padding: const EdgeInsets.only(top: 6),
-                            child: DropdownButtonFormField<int?>(
+                            child: AppStandardDropdown<int?>(
                               key: Key('gst_item_${i}_subtype'),
-                              initialValue: validSub,
-                              isExpanded: true,
-                              decoration: const InputDecoration(
-                                labelText: 'Sub-Type',
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                                contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                              ),
-                              items: [
-                                const DropdownMenuItem<int?>(value: null, child: Text('None')),
-                                ...subs.map((st) => DropdownMenuItem<int?>(
-                                      value: _toIntVal(st['id']),
-                                      child: Text((st['name'] ?? '').toString(), overflow: TextOverflow.ellipsis),
-                                    )),
+                              value: validSub,
+                              items: <int?>[
+                                null,
+                                ...subs.map((st) => _toIntVal(st['id'])),
                               ],
+                              labelText: 'Sub-Type',
+                              hintText: 'None',
+                              itemLabel: (sid) {
+                                if (sid == null) return 'None';
+                                final m = subs.firstWhere(
+                                  (s) => _toIntVal(s['id']) == sid,
+                                  orElse: () => <String, dynamic>{},
+                                );
+                                return (m['name'] ?? '').toString();
+                              },
                               onChanged: (val) => setState(() {
                                 it['sub_type_id'] = val;
                                 final m = subs.firstWhere(

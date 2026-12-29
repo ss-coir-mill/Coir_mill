@@ -1,13 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
 import '../providers/company_provider.dart';
 import '../services/api_service.dart';
 import '../services/format_service.dart';
 import '../services/transaction_service.dart';
 import '../services/app_update_service.dart';
+import '../widgets/app_standard_dropdown.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
 import '../widgets/custom_scaffold.dart';
+import '../widgets/document_capture_helper.dart';
 import '../widgets/form_validation_helper.dart';
 import '../widgets/payment_splits_editor.dart';
 import '../utils/employee_type_helper.dart';
@@ -17,7 +20,13 @@ import 'payment_account_screen.dart';
 class GeneralTransactionScreen extends StatefulWidget {
   final TransactionService? txnService;
   final ApiService? apiService;
-  const GeneralTransactionScreen({super.key, this.txnService, this.apiService});
+  final Map<String, dynamic>? initialTransaction;
+  const GeneralTransactionScreen({
+    super.key,
+    this.txnService,
+    this.apiService,
+    this.initialTransaction,
+  });
 
   @override
   State<GeneralTransactionScreen> createState() => _GeneralTransactionScreenState();
@@ -40,6 +49,10 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
   String? _selectedAccountName;
   String? _selectedPaymentMode;
   final List<PaymentSplitEntry> _splitEntries = [];
+
+  PickedDocumentAttachment? _pendingAttachment;
+  String? _existingAttachmentPath;
+  bool _removeExistingAttachment = false;
 
   bool _isLoading = true;
   bool _isSaving = false;
@@ -93,6 +106,23 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
   @override
   void initState() {
     super.initState();
+    final init = widget.initialTransaction;
+    if (init != null) {
+      final rawType = (init['txn_type'] ?? '').toString().toLowerCase();
+      _txnType = rawType == 'credit' ? 'Income' : 'Expense';
+      final parsedDate = DateTime.tryParse((init['txn_date'] ?? '').toString().split(' ').first);
+      if (parsedDate != null) _txnDate = parsedDate;
+      _selectedCategory = init['category']?.toString();
+      _particularsCtrl.text = (init['detail'] ?? '').toString();
+      final amt = (init['amount'] as num?)?.toDouble() ?? 0.0;
+      if (amt > 0) _amountCtrl.text = amt.toStringAsFixed(2);
+      _refCtrl.text = (init['reference'] ?? '').toString();
+      _notesCtrl.text = (init['remarks'] ?? '').toString();
+      final existingPath = (init['attachment_path'] ?? '').toString().trim();
+      if (existingPath.isNotEmpty) {
+        _existingAttachmentPath = existingPath;
+      }
+    }
     _particularsCtrl.addListener(_syncUnsavedFlag);
     _amountCtrl.addListener(_syncUnsavedFlag);
     _loadInitialData();
@@ -474,6 +504,15 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
     setState(() => _isSaving = true);
 
     try {
+      String? attachmentPath = _removeExistingAttachment ? null : _existingAttachmentPath;
+      if (_pendingAttachment != null) {
+        final uploaded = await _apiService.uploadLedgerAttachmentBytes(
+          _pendingAttachment!.bytes,
+          _pendingAttachment!.fileName,
+        );
+        attachmentPath = uploaded['attachment_path']?.toString();
+      }
+
       final dateStr = DateFormat('yyyy-MM-dd').format(_txnDate);
       final debitOrCredit = _txnType == 'Income' ? 'Credit' : 'Debit';
       final refText = _refCtrl.text.trim();
@@ -492,10 +531,14 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
       }
 
       // Keep generated record ID within 32-bit signed INT range for MySQL `source_record_id`
-      final generatedRecordId = DateTime.now().millisecondsSinceEpoch % 2000000000;
+      final existingRecId = widget.initialTransaction?['source_record_id'];
+      final generatedRecordId = existingRecId is int
+          ? existingRecId
+          : (int.tryParse('${existingRecId ?? ''}') ??
+              (DateTime.now().millisecondsSinceEpoch % 2000000000));
 
       if (splitsPayload.length > 1 || _selectedPartyType != 'none') {
-        await _apiService.createMultiSplitLedgerTransaction({
+        final multiPayload = <String, dynamic>{
           'txn_date': dateStr,
           'txn_type': debitOrCredit,
           'module': 'General',
@@ -505,6 +548,8 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
           'reference': refText.isNotEmpty ? refText : reference,
           'description': description,
           'remarks': notesText,
+          if (attachmentPath != null || _removeExistingAttachment)
+            'attachment_path': attachmentPath ?? '',
           'source_module': 'GENERAL',
           'source_section': 'GENERAL_TRANSACTION',
           'source_record_id': generatedRecordId,
@@ -515,9 +560,19 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
             'party_name': _selectedPartyName,
           },
           'payment_splits': splitsPayload,
-        });
+        };
+        if (widget.initialTransaction != null &&
+            widget.initialTransaction!['source_record_id'] != null) {
+          await _apiService.updateMultiSplitLedgerTransaction(
+            generatedRecordId,
+            multiPayload,
+          );
+        } else {
+          await _apiService.createMultiSplitLedgerTransaction(multiPayload);
+        }
       } else {
         await _txnService.saveTransaction(
+          id: widget.initialTransaction?['id'] as int?,
           accountId: (primarySplit['payment_account_id'] as int?) ?? _selectedAccountId,
           txnDate: dateStr,
           txnType: debitOrCredit,
@@ -529,6 +584,7 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
           reference: reference,
           description: description,
           remarks: notesText.isEmpty ? null : notesText,
+          attachmentPath: _removeExistingAttachment ? '' : attachmentPath,
           sourceModule: 'GENERAL',
           sourceSection: 'GENERAL_TRANSACTION',
           sourceRecordId: generatedRecordId,
@@ -717,22 +773,28 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
                             const SizedBox(height: 16),
 
                             // Optional Party Selector (None | Employee | Purchases | Sales | Other Parties)
-                            DropdownButtonFormField<String>(
+                            AppStandardDropdown<String>(
                               key: const Key('gen_party_type_dropdown'),
                               value: _selectedPartyType,
-                              isExpanded: true,
-                              decoration: const InputDecoration(
-                                labelText: 'Party Link (Optional)',
-                                border: OutlineInputBorder(),
-                                prefixIcon: Icon(Icons.groups_2_outlined),
-                              ),
-                              items: const [
-                                DropdownMenuItem(value: 'none', child: Text('None (Standalone General Transaction)')),
-                                DropdownMenuItem(value: 'employee', child: Text('Employee')),
-                                DropdownMenuItem(value: 'vendor', child: Text('Purchases (Vendor)')),
-                                DropdownMenuItem(value: 'client', child: Text('Sales (Client)')),
-                                DropdownMenuItem(value: 'other_party', child: Text('Other Parties')),
-                              ],
+                              items: const ['none', 'employee', 'vendor', 'client', 'other_party'],
+                              labelText: 'Party Link (Optional)',
+                              hintText: 'Select Party Link',
+                              prefixIcon: Icons.groups_2_outlined,
+                              enableSearch: false,
+                              itemLabel: (v) {
+                                switch (v) {
+                                  case 'employee':
+                                    return 'Employee';
+                                  case 'vendor':
+                                    return 'Purchases (Vendor)';
+                                  case 'client':
+                                    return 'Sales (Client)';
+                                  case 'other_party':
+                                    return 'Other Parties';
+                                  default:
+                                    return 'None (Standalone General Transaction)';
+                                }
+                              },
                               onChanged: (v) {
                                 if (v != null) _onPartyTypeChanged(v);
                               },
@@ -745,32 +807,31 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
                                   child: LinearProgressIndicator(),
                                 )
                               else
-                                DropdownButtonFormField<int?>(
+                                AppStandardDropdown<int?>(
                                   key: const Key('gen_party_entity_dropdown'),
                                   value: _activePartyItems().any((it) => it['id'] == _selectedPartyId)
                                       ? _selectedPartyId
                                       : null,
-                                  isExpanded: true,
-                                  decoration: appInputDecoration(
-                                    label: _selectedPartyType == 'employee'
-                                        ? 'Select Employee'
-                                        : (_selectedPartyType == 'vendor'
-                                            ? 'Select Vendor'
-                                            : (_selectedPartyType == 'client'
-                                                ? 'Select Client'
-                                                : 'Select Other Party')),
-                                    required: true,
-                                    hintText: 'Choose party',
-                                    prefixIcon: const Icon(Icons.person_search_outlined),
-                                  ),
                                   items: _activePartyItems()
-                                      .map(
-                                        (it) => DropdownMenuItem<int?>(
-                                          value: it['id'] as int?,
-                                          child: Text(it['label'].toString(), overflow: TextOverflow.ellipsis),
-                                        ),
-                                      )
+                                      .map((it) => it['id'] as int?)
                                       .toList(),
+                                  labelText: _selectedPartyType == 'employee'
+                                      ? 'Select Employee'
+                                      : (_selectedPartyType == 'vendor'
+                                          ? 'Select Vendor'
+                                          : (_selectedPartyType == 'client'
+                                              ? 'Select Client'
+                                              : 'Select Other Party')),
+                                  hintText: 'Choose party',
+                                  isRequired: true,
+                                  prefixIcon: Icons.person_search_outlined,
+                                  itemLabel: (id) {
+                                    final hit = _activePartyItems().firstWhere(
+                                      (it) => it['id'] == id,
+                                      orElse: () => <String, dynamic>{},
+                                    );
+                                    return (hit['label'] ?? '').toString();
+                                  },
                                   validator: (val) => (_selectedPartyType != 'none' && val == null)
                                       ? 'Please select a party'
                                       : null,
@@ -866,6 +927,9 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
                                 prefixIcon: Icon(Icons.notes),
                               ),
                             ),
+                            const SizedBox(height: 16),
+
+                            _buildSupportingDocumentCard(),
                             const SizedBox(height: 28),
 
                             // Action Buttons
@@ -984,6 +1048,199 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
         'Total Amount',
         required: true,
         allowZero: false,
+      ),
+    );
+  }
+
+  Future<void> _pickSupportingFile() async {
+    const allowedExts = {'.pdf', '.jpg', '.jpeg', '.png', '.webp', '.gif'};
+    final picked = await DocumentCaptureHelper.pickFile(context);
+    if (picked == null) return;
+    final ext = p.extension(picked.fileName).toLowerCase();
+    if (!allowedExts.contains(ext) &&
+        !picked.mimeType.startsWith('image/') &&
+        picked.mimeType != 'application/pdf') {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Please select a PDF, JPG, PNG, or WEBP file.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+      return;
+    }
+    setState(() {
+      _pendingAttachment = picked;
+      _removeExistingAttachment = false;
+    });
+  }
+
+  Widget _buildSupportingDocumentCard() {
+    final bool hasNew = _pendingAttachment != null;
+    final bool hasExisting = !hasNew &&
+        !_removeExistingAttachment &&
+        (_existingAttachmentPath != null && _existingAttachmentPath!.trim().isNotEmpty);
+    final String existingName = hasExisting ? p.basename(_existingAttachmentPath!) : '';
+    final bool existingIsImage = hasExisting && DocumentCaptureHelper.isImageFile(existingName);
+
+    return Container(
+      key: const Key('gen_txn_attachment_card'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: (hasNew || hasExisting) ? Colors.teal.withValues(alpha: 0.06) : Colors.grey.withValues(alpha: 0.05),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: (hasNew || hasExisting) ? Colors.teal.shade300 : Colors.grey.shade300,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.attach_file,
+                size: 18,
+                color: (hasNew || hasExisting) ? Colors.teal.shade700 : Colors.grey.shade700,
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Supporting Document (Optional — Bill / Receipt PDF or Image)',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (hasNew) ...[
+            if (_pendingAttachment!.isImage) ...[
+              Center(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Image.memory(
+                    _pendingAttachment!.bytes,
+                    height: 130,
+                    fit: BoxFit.contain,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+            ],
+            Row(
+              children: [
+                Icon(
+                  _pendingAttachment!.isImage ? Icons.image_outlined : Icons.picture_as_pdf,
+                  size: 20,
+                  color: Colors.teal.shade700,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '${_pendingAttachment!.fileName} (${DocumentCaptureHelper.formatFileSize(_pendingAttachment!.sizeBytes)})',
+                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Preview',
+                  icon: const Icon(Icons.visibility_outlined, size: 19, color: Colors.teal),
+                  onPressed: () => DocumentCaptureHelper.viewDocumentBytes(
+                    context,
+                    bytes: _pendingAttachment!.bytes,
+                    fileName: _pendingAttachment!.fileName,
+                    mimeType: _pendingAttachment!.mimeType,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Remove',
+                  icon: const Icon(Icons.close, size: 19, color: Colors.red),
+                  onPressed: () => setState(() {
+                    _pendingAttachment = null;
+                    _removeExistingAttachment = true;
+                  }),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+          ] else if (hasExisting) ...[
+            Row(
+              children: [
+                Icon(
+                  existingIsImage ? Icons.image_outlined : Icons.picture_as_pdf,
+                  size: 20,
+                  color: Colors.teal.shade700,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Attached: $existingName',
+                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'View',
+                  icon: const Icon(Icons.visibility_outlined, size: 19, color: Colors.teal),
+                  onPressed: () async {
+                    try {
+                      final bytes = await _apiService.downloadMediaBytes(_existingAttachmentPath!);
+                      if (mounted) {
+                        await DocumentCaptureHelper.viewDocumentBytes(
+                          context,
+                          bytes: bytes,
+                          fileName: existingName,
+                          mimeType: DocumentCaptureHelper.inferMimeType(existingName),
+                        );
+                      }
+                    } catch (e) {
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Failed to open document: $e'), backgroundColor: Colors.red),
+                        );
+                      }
+                    }
+                  },
+                ),
+                IconButton(
+                  tooltip: 'Remove',
+                  icon: const Icon(Icons.close, size: 19, color: Colors.red),
+                  onPressed: () => setState(() => _removeExistingAttachment = true),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+          ],
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                key: const Key('gen_txn_choose_file_btn'),
+                onPressed: _isSaving ? null : _pickSupportingFile,
+                icon: const Icon(Icons.upload_file, size: 16),
+                label: Text((hasNew || hasExisting) ? 'Replace File' : 'Choose File'),
+              ),
+              OutlinedButton.icon(
+                key: const Key('gen_txn_take_photo_btn'),
+                onPressed: _isSaving
+                    ? null
+                    : () async {
+                        final res = await DocumentCaptureHelper.takePhotoWithPreview(context);
+                        if (res != null && mounted) {
+                          setState(() {
+                            _pendingAttachment = res;
+                            _removeExistingAttachment = false;
+                          });
+                        }
+                      },
+                icon: const Icon(Icons.camera_alt_outlined, size: 16),
+                label: const Text('Take Photo'),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
