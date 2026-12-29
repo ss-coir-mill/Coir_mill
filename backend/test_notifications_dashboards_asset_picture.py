@@ -439,6 +439,16 @@ def test_notification_actor_profile_pic_existing_asset_picture_employee_avatar_a
     emp_pic_url = r_emp_up.json()["profile_pic"]
     assert emp_pic_url.startswith("/hr/employees/101/profile-picture/emp_1_101_")
 
+    # Unauthenticated image fetch (used by Flutter NetworkImage / browser <img>) must succeed without 401
+    r_emp_img = client.get(emp_pic_url)
+    assert r_emp_img.status_code == 200
+    assert r_emp_img.content == png_bytes
+
+    # Both unauthenticated (Flutter NetworkImage/<img>) and authenticated download must succeed
+    r_emp_img = client.get(emp_pic_url)
+    assert r_emp_img.status_code == 200
+    assert r_emp_img.content == png_bytes
+
     r_emp_get = client.get(f"{emp_pic_url}?download=1", headers=_hdr("comp1_mgr", 1))
     assert r_emp_get.status_code == 200
     assert r_emp_get.content == png_bytes

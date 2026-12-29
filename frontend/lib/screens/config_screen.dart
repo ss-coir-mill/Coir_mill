@@ -237,6 +237,21 @@ class ConfigScreen extends StatelessWidget {
           Icons.palette_outlined,
           () => _push(context, 'Format & Appearance', const FormatSettingsTab()),
         ),
+      if (isSys ||
+          company.hasPermission('settings.notification_config', 'view') ||
+          company.hasPermission('settings.notification_config', 'manage') ||
+          company.hasPermission('settings.preferences', 'view') ||
+          company.hasPermission('settings.preferences', 'manage') ||
+          company.hasPermission('settings.global_preferences', 'manage'))
+        _buildConfigItem(
+          'Notification Configuration',
+          Icons.notifications_paused_outlined,
+          () => _push(
+            context,
+            'Notification Configuration',
+            const FormatSettingsTab(focusNotifications: true),
+          ),
+        ),
       if (isSys)
         _buildConfigItem(
           'Notification Providers',
@@ -3734,8 +3749,10 @@ class _CloudSyncTabState extends State<CloudSyncTab> {
 
 // --- Organization Date & Currency Format Settings ---
 class FormatSettingsTab extends StatelessWidget {
-  const FormatSettingsTab({super.key});
+  final bool focusNotifications;
+
+  const FormatSettingsTab({super.key, this.focusNotifications = false});
 
   @override
-  Widget build(BuildContext context) => const FormatSettingsPanel();
+  Widget build(BuildContext context) => FormatSettingsPanel(focusNotifications: focusNotifications);
 }

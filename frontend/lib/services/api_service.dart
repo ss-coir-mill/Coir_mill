@@ -5913,6 +5913,7 @@ class ApiService {
         trimmed.startsWith('/config/') ||
         trimmed.startsWith('/uploads/') ||
         trimmed.startsWith('/documents/') ||
+        trimmed.startsWith('/api/v1/') ||
         trimmed.startsWith('/organisations/') ||
         trimmed.startsWith('/organizations/')) {
       return '$_baseUrl$trimmed';
@@ -5923,8 +5924,20 @@ class ApiService {
         trimmed.startsWith('hr/') ||
         trimmed.startsWith('ledger/') ||
         trimmed.startsWith('auth/') ||
-        trimmed.startsWith('config/')) {
+        trimmed.startsWith('config/') ||
+        trimmed.startsWith('organisations/') ||
+        trimmed.startsWith('organizations/')) {
       return '$_baseUrl/$trimmed';
+    }
+
+    // Bare uploaded logo filenames returned by legacy rows (e.g. org_123.jpg or comp_123.png)
+    if (!trimmed.contains('/') && !trimmed.contains('\\')) {
+      if (trimmed.startsWith('org_')) {
+        return '$_baseUrl/uploads/logos/$trimmed';
+      }
+      if (trimmed.startsWith('comp_')) {
+        return '$_baseUrl/config/company/logo/$trimmed';
+      }
     }
 
     // Ignore local device filesystem paths (e.g. C:\..., /storage/..., /data/...)

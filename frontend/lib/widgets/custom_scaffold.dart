@@ -335,6 +335,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
   }
 
   String? _resolveHeaderLogoPath(CompanyProvider company) {
+    int? targetOrgId = company.currentOrgId;
     if (company.currentCompanyId != null) {
       final direct = company.getLogoUrl()?.trim();
       if (direct != null && direct.isNotEmpty) return direct;
@@ -344,18 +345,28 @@ class _CustomScaffoldState extends State<CustomScaffold> {
       );
       final fromList = match['logo_filename']?.toString().trim();
       if (fromList != null && fromList.isNotEmpty) return fromList;
-      return null;
+      if (targetOrgId == null) {
+        final rawOrg = match['organisation_id'] ?? match['organization_id'];
+        targetOrgId = rawOrg is int ? rawOrg : int.tryParse(rawOrg?.toString() ?? '');
+      }
     }
-    if (company.currentOrgId != null) {
+    if (targetOrgId != null) {
       final orgMatch = company.availableOrganisations.firstWhere(
         (o) =>
-            (o['id'] as num?)?.toInt() == company.currentOrgId ||
-            (o['organization_id'] as num?)?.toInt() == company.currentOrgId ||
-            (o['organisation_id'] as num?)?.toInt() == company.currentOrgId,
+            (o['id'] as num?)?.toInt() == targetOrgId ||
+            (o['organization_id'] as num?)?.toInt() == targetOrgId ||
+            (o['organisation_id'] as num?)?.toInt() == targetOrgId,
         orElse: () => {},
       );
       final orgLogo = orgMatch['logo_filename']?.toString().trim();
       if (orgLogo != null && orgLogo.isNotEmpty) return orgLogo;
+    }
+    if (company.availableOrganisations.isNotEmpty &&
+        (!company.isSystemLevelScope || company.availableOrganisations.length == 1)) {
+      for (final org in company.availableOrganisations) {
+        final orgLogo = org['logo_filename']?.toString().trim();
+        if (orgLogo != null && orgLogo.isNotEmpty) return orgLogo;
+      }
     }
     return null;
   }
@@ -559,88 +570,85 @@ class _CustomScaffoldState extends State<CustomScaffold> {
       appBar: AppBar(
         leading: isRootHome ? null : const BackButton(),
         centerTitle: false,
-        titleSpacing: isCompactNav ? 2.0 : 8.0,
+        titleSpacing: isCompactNav ? 4.0 : 10.0,
         toolbarHeight: (kToolbarHeight * textScale.clamp(1.0, 1.18)).clamp(58.0, 68.0),
-        title: Row(
-          children: [
-            Flexible(
-              flex: isCompactNav ? 5 : 6,
-              child: Container(
-                key: const Key('navbar_company_branding'),
-                padding: EdgeInsets.symmetric(
-                  horizontal: isCompactNav ? 6 : 10,
-                  vertical: 4,
+        title: Align(
+          alignment: Alignment.centerLeft,
+          child: Container(
+            key: const Key('navbar_company_branding'),
+            padding: EdgeInsets.symmetric(
+              horizontal: isCompactNav ? 6 : 10,
+              vertical: 4,
+            ),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: isDark ? 0.08 : 0.14),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.32),
+                width: 1.0,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _buildCompanyLogoAvatar(
+                  context,
+                  logoImage: logoImage,
+                  logoKey: logoCacheKey,
+                  size: isCompactNav ? 28.0 : 34.0,
                 ),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: isDark ? 0.08 : 0.14),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.32),
-                    width: 1.0,
+                SizedBox(width: isCompactNav ? 6.0 : 8.0),
+                Flexible(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        navCompanyName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.left,
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: isCompactNav ? 12.5 : 15,
+                          height: 1.15,
+                        ),
+                      ),
+                      Text(
+                        widget.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.left,
+                        style: TextStyle(
+                          fontSize: isCompactNav ? 10 : 11.5,
+                          fontWeight: FontWeight.w500,
+                          color: Colors.white.withValues(alpha: 0.90),
+                          height: 1.15,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: isCompactNav ? screenWidth * 0.50 : screenWidth * 0.55),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerRight,
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _buildCompanyLogoAvatar(
-                      context,
-                      logoImage: logoImage,
-                      logoKey: logoCacheKey,
-                      size: isCompactNav ? 28.0 : 34.0,
-                    ),
-                    SizedBox(width: isCompactNav ? 6.0 : 8.0),
-                    Flexible(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            navCompanyName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.left,
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: isCompactNav ? 12.5 : 15,
-                              height: 1.15,
-                            ),
-                          ),
-                          Text(
-                            widget.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.left,
-                            style: TextStyle(
-                              fontSize: isCompactNav ? 10 : 11.5,
-                              fontWeight: FontWeight.w500,
-                              color: Colors.white.withValues(alpha: 0.90),
-                              height: 1.15,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
+                  children: navUtilityWidgets,
                 ),
               ),
             ),
-            const SizedBox(width: 6),
-            Expanded(
-              flex: isCompactNav ? 5 : 6,
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerRight,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: navUtilityWidgets,
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
+          ),
+          SizedBox(width: isCompactNav ? 4 : 6),
+        ],
         bottom: widget.bottom == null
             ? null
             : (widget.bottom is AppStyledTabBar
@@ -669,45 +677,54 @@ class _CustomScaffoldState extends State<CustomScaffold> {
             DrawerHeader(
               decoration: BoxDecoration(color: Theme.of(context).primaryColor),
               child: Center(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    _buildCompanyLogoAvatar(
-                      context,
-                      logoImage: logoImage,
-                      logoKey: logoCacheKey,
-                      size: 64,
-                      isDrawer: true,
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      (company.companyName == 'Account Manager' || company.companyName.trim().isEmpty)
-                          ? 'Trakly'
-                          : company.companyName,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      _buildCompanyLogoAvatar(
+                        context,
+                        logoImage: logoImage,
+                        logoKey: logoCacheKey,
+                        size: 56,
+                        isDrawer: true,
                       ),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 4),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.2),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Text(
-                        company.hasSuperAdminAuthority ? 'SuperAdmin' : (company.currentRole ?? "User"),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w500,
+                      const SizedBox(height: 8),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 240),
+                        child: Text(
+                          (company.companyName == 'Account Manager' || company.companyName.trim().isEmpty)
+                              ? 'Trakly'
+                              : company.companyName,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                          ),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
                         ),
                       ),
-                    ),
-                  ],
+                      const SizedBox(height: 4),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.2),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          company.hasSuperAdminAuthority ? 'SuperAdmin' : (company.currentRole ?? "User"),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -975,13 +992,6 @@ class _CustomScaffoldState extends State<CustomScaffold> {
           isSelected: isTitleMatch(['Roles & Permissions', 'Roles', 'Role Management']),
           onTap: () => _navigate(context, const RoleManagementScreen()),
         ),
-      if (canSettings)
-        _buildDrawerItem(
-          icon: Icons.settings_outlined,
-          label: "Settings & Config",
-          isSelected: isTitleMatch(['Settings & Config', 'Settings & Configuration']),
-          onTap: () => _navigate(context, const ConfigScreen()),
-        ),
     ];
 
     final bool isAdminActive = isTitleMatch([
@@ -993,8 +1003,6 @@ class _CustomScaffoldState extends State<CustomScaffold> {
       'Roles & Permissions',
       'Roles',
       'Role Management',
-      'Settings & Config',
-      'Settings & Configuration',
     ]);
     final bool isOpsActive = !isAdminActive;
 
@@ -1062,6 +1070,15 @@ class _CustomScaffoldState extends State<CustomScaffold> {
             style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
           ),
           children: adminItems,
+        ),
+      if (canSettings)
+        _buildDrawerItem(
+          key: const Key('drawer_settings_config_item'),
+          icon: Icons.settings_outlined,
+          label: "Settings & Config",
+          color: Colors.teal.shade700,
+          isSelected: isTitleMatch(['Settings & Config', 'Settings & Configuration']),
+          onTap: () => _navigate(context, const ConfigScreen()),
         ),
       const Divider(height: 16),
       if (company.canSwitchCompany || company.hasSuperAdminAuthority)
@@ -1876,8 +1893,9 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
     final screenWidth = MediaQuery.of(context).size.width;
 
     return Padding(
-      padding: const EdgeInsets.only(right: 8.0),
+      padding: const EdgeInsets.only(right: 2.0),
       child: InkWell(
+        key: const Key('navbar_user_info_btn'),
         borderRadius: BorderRadius.circular(20),
         onTap: () => _showUserInfoPanel(context),
         child: Container(

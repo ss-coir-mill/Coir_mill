@@ -1337,13 +1337,33 @@ def get_employee_profile_picture(
     employee_id: int,
     filename: str,
     download: int = Query(0),
-    db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
 ):
     safe_name = os.path.basename(filename)
     if f"_{employee_id}_" not in safe_name:
         raise HTTPException(status_code=404, detail="Employee profile picture not found")
-    found = get_media_blob(db, storage_key=safe_name, media_category="employee_avatar")
-    headers = {"Cache-Control": "public, max-age=3600"}
+
+    found = get_media_blob(reg_db, storage_key=safe_name, media_category="employee_avatar")
+    if not found:
+        # Check separate tenant company database if filename encodes emp_{company_id}_{employee_id}_...
+        parts = safe_name.split("_")
+        if len(parts) >= 3 and parts[0] == "emp" and parts[1].isdigit():
+            try:
+                from tenant_db_manager import TenantDatabaseManager
+                comp = reg_db.query(models.Company).filter(models.Company.id == int(parts[1])).first()
+                if comp and not TenantDatabaseManager.uses_shared_central_db(comp):
+                    t_sess = TenantDatabaseManager.get_company_session(comp)
+                    try:
+                        found = get_media_blob(t_sess, storage_key=safe_name, media_category="employee_avatar")
+                    finally:
+                        t_sess.close()
+            except Exception:
+                pass
+
+    headers = {
+        "Cache-Control": "public, max-age=3600",
+        "Vary": "Origin",
+    }
     if found:
         data_bytes, media_type, orig_name = found
         if download:
@@ -1356,10 +1376,26 @@ def get_employee_profile_picture(
         )
     disk_path = os.path.join("uploads", "employee_avatars", safe_name)
     if os.path.isfile(disk_path):
+        try:
+            with open(disk_path, "rb") as fh:
+                raw_bytes = fh.read()
+            if raw_bytes:
+                upsert_media_blob(
+                    reg_db,
+                    media_category="employee_avatar",
+                    storage_key=safe_name,
+                    original_filename=safe_name,
+                    content_type="image/jpeg",
+                    blob_data=raw_bytes,
+                )
+                reg_db.commit()
+        except Exception:
+            pass
         from fastapi.responses import FileResponse
         return FileResponse(
             disk_path,
             filename=safe_name if download else None,
+            headers=headers,
         )
     raise HTTPException(status_code=404, detail="Employee profile picture not found")
 

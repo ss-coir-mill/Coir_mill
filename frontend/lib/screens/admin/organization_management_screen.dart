@@ -516,10 +516,14 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
         }
       }
 
+      cp.setAvailableEntities(orgs: orgs);
       setState(() {
         _organisations = orgs;
         _isLoading = false;
       });
+      if (mounted) {
+        cp.setAvailableEntities(orgs: orgs);
+      }
       if (widget.openAddDialog && !_addDialogShown && mounted && cp.isSuperAdmin) {
         _addDialogShown = true;
         WidgetsBinding.instance.addPostFrameCallback((_) {

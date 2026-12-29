@@ -261,8 +261,8 @@ class ApkInstallResult {
 
 class AppUpdateService {
   static const MethodChannel _channel = MethodChannel('com.ssms.accountmanager/app_updater');
-  static const String fallbackVersionName = '1.0.25';
-  static const int fallbackBuildNumber = 26;
+  static const String fallbackVersionName = '1.0.26';
+  static const int fallbackBuildNumber = 27;
 
   /// Holds the latest available update (or `null` when up to date / not checked).
   static final ValueNotifier<AppUpdateInfo?> availableUpdate = ValueNotifier<AppUpdateInfo?>(null);
@@ -660,6 +660,11 @@ class AppUpdateService {
       }
 
       lastServerVersion = remote;
+      final isWebClient = isWebOverride ?? kIsWeb;
+      if (isWebClient) {
+        availableUpdate.value = null;
+        return null;
+      }
       final hasUpdate = hasClientUpdate(
         remote,
         installed,

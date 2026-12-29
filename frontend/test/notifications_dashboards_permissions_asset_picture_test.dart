@@ -188,6 +188,10 @@ void main() {
 
   testWidgets('2. CustomScaffold header places company branding left & bordered icons right without overflow', (tester) async {
     final cp = CompanyProvider();
+    cp.setAvailableEntities(
+      userRole: 'Manager',
+      permissions: ['settings.preferences.view', 'sales.view'],
+    );
     cp.currentCompanyId = 101;
     cp.companyName = 'SS Coir Mill Private Limited';
     cp.currentRole = 'Manager';
@@ -217,11 +221,70 @@ void main() {
     // Single notification bell icon only (no duplicate bell icons)
     expect(find.byIcon(Icons.notifications_none), findsOneWidget);
     expect(find.byKey(const Key('navbar_dashboard_btn')), findsOneWidget);
-    // Branding pill sits to the LEFT of the notification bell
+    // Branding pill sits to the LEFT, open center space, user pill/icons pinned flush right (no wasted right gap)
     final brandRect = tester.getRect(find.byKey(const Key('navbar_company_branding')));
     final bellRect = tester.getRect(find.byKey(const Key('navbar_notification_bell')));
+    final userBtnRect = tester.getRect(find.byKey(const Key('navbar_user_info_btn')));
     expect(brandRect.left, lessThan(bellRect.left));
+    expect(bellRect.right, lessThan(userBtnRect.right));
+    expect(userBtnRect.right, greaterThan(760));
     expect(tester.takeException(), isNull);
+
+    // Drawer directly exposes Settings & Config on Home without expanding Administration
+    final scaffoldState = tester.state<ScaffoldState>(find.byType(Scaffold).first);
+    scaffoldState.openDrawer();
+    await tester.pumpAndSettle();
+    final settingsFinder = find.byKey(const Key('drawer_settings_config_item'));
+    final drawerScrollable = find.descendant(
+      of: find.byType(Drawer),
+      matching: find.byType(Scrollable),
+    );
+    if (drawerScrollable.evaluate().isNotEmpty) {
+      await tester.scrollUntilVisible(
+        settingsFinder,
+        200,
+        scrollable: drawerScrollable.first,
+      );
+      await tester.pumpAndSettle();
+    }
+    expect(settingsFinder, findsOneWidget);
+    Navigator.of(tester.element(settingsFinder)).pop();
+    await tester.pumpAndSettle();
+
+    // Organization logo fallback renders cleanly in navbar when company logo is absent
+    final cpOrgFallback = CompanyProvider();
+    cpOrgFallback.currentCompanyId = 102;
+    cpOrgFallback.currentOrgId = 10;
+    cpOrgFallback.companyName = 'SS Coir Mill';
+    cpOrgFallback.currentRole = 'Manager';
+    cpOrgFallback.availableCompanies = [
+      {'id': 102, 'name': 'SS Coir Mill', 'organisation_id': 10, 'logo_filename': null},
+    ];
+    cpOrgFallback.availableOrganisations = [
+      {'id': 10, 'name': 'SS Group', 'logo_filename': '/uploads/logos/org_10.jpg'},
+    ];
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<ApiService>.value(value: mockApi),
+          ChangeNotifierProvider<CompanyProvider>.value(value: cpOrgFallback),
+        ],
+        child: const MaterialApp(
+          home: CustomScaffold(
+            title: 'Home',
+            body: Center(child: Text('Org Logo Test')),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('navbar_company_logo')),
+        matching: find.byType(Image),
+      ),
+      findsOneWidget,
+    );
 
     await tester.pumpWidget(
       MultiProvider(
@@ -616,13 +679,14 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(find.byKey(const Key('jump_to_notif_cfg_btn')), findsOneWidget);
     await tester.scrollUntilVisible(
       find.byKey(const Key('format_notification_config_section')),
       250,
       scrollable: find.byType(Scrollable).first,
     );
     expect(find.byKey(const Key('format_notification_config_section')), findsOneWidget);
-    await tester.tap(find.text('Notification Configuration'));
+    await tester.tap(find.text('Notification Configuration').last);
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('notif_action_toggle_hr.employees.create')), findsOneWidget);

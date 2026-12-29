@@ -11,7 +11,9 @@ import '../widgets/app_standard_dropdown.dart';
 /// Expanded settings panel covering Data & Currency Format, Appearance (A–E),
 /// Live Preview, Reset to Default, and Global Admin / Organisation sync.
 class FormatSettingsPanel extends StatefulWidget {
-  const FormatSettingsPanel({super.key});
+  final bool focusNotifications;
+
+  const FormatSettingsPanel({super.key, this.focusNotifications = false});
 
   @override
   State<FormatSettingsPanel> createState() => _FormatSettingsPanelState();
@@ -57,6 +59,8 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
   DateTime _samplePickedDate = DateTime(2026, 12, 14, 14, 30);
 
   // Notification Action Configuration state
+  final ScrollController _scrollController = ScrollController();
+  final GlobalKey _notifSectionKey = GlobalKey();
   List<Map<String, dynamic>> _notifConfigs = [];
   List<Map<String, dynamic>> _notifMandatorySecurity = [];
   bool _notifLoading = false;
@@ -74,6 +78,7 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
 
   @override
   void dispose() {
+    _scrollController.dispose();
     if (_livePreviewEnabled) {
       FormatService.instance.cancelPreview();
     }
@@ -179,7 +184,21 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
       }
       _isLoading = false;
     });
-    _loadNotificationConfigs();
+    await _loadNotificationConfigs();
+    if (widget.focusNotifications && mounted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToNotificationConfig());
+    }
+  }
+
+  void _scrollToNotificationConfig() {
+    final ctx = _notifSectionKey.currentContext;
+    if (ctx != null) {
+      Scrollable.ensureVisible(
+        ctx,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOutCubic,
+      );
+    }
   }
 
   String _resolveNotificationScope(CompanyProvider company) {
@@ -664,10 +683,46 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
 
     return LayoutBuilder(
       builder: (context, viewportConstraints) {
+        final canSeeNotifShortcut = isSysAdmin ||
+            company.hasPermission('settings.notification_config', 'view') ||
+            company.hasPermission('settings.notification_config', 'manage') ||
+            company.hasPermission('settings.preferences', 'view') ||
+            company.hasPermission('settings.preferences', 'manage') ||
+            company.hasPermission('settings.global_preferences', 'manage');
         final content = Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
+        if (canSeeNotifShortcut)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Card(
+              elevation: 0,
+              color: Colors.teal.withValues(alpha: 0.08),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+                side: BorderSide(color: Colors.teal.shade200),
+              ),
+              child: ListTile(
+                dense: true,
+                leading: Icon(Icons.notifications_active_outlined, color: Colors.teal.shade700),
+                title: const Text(
+                  'Notification Rules & Action Alerts',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
+                ),
+                subtitle: const Text(
+                  'Configure which business actions in each module trigger notifications.',
+                  style: TextStyle(fontSize: 11.5),
+                ),
+                trailing: OutlinedButton(
+                  key: const Key('jump_to_notif_cfg_btn'),
+                  onPressed: _scrollToNotificationConfig,
+                  child: const Text('Configure'),
+                ),
+                onTap: _scrollToNotificationConfig,
+              ),
+            ),
+          ),
         Card(
           elevation: 0,
           color: Theme.of(context).brightness == Brightness.dark
@@ -1340,7 +1395,7 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
           ],
         );
         return viewportConstraints.hasBoundedHeight
-            ? SingleChildScrollView(child: content)
+            ? SingleChildScrollView(controller: _scrollController, child: content)
             : content;
       },
     );
@@ -1355,13 +1410,15 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
         company.hasPermission('settings.notification_config', 'view') ||
         company.hasPermission('settings.notification_config', 'manage') ||
         company.hasPermission('settings.preferences', 'view') ||
-        company.hasPermission('settings.preferences', 'manage');
+        company.hasPermission('settings.preferences', 'manage') ||
+        company.hasPermission('settings.global_preferences', 'manage');
     if (!canViewNotifCfg) {
       return const SizedBox.shrink();
     }
 
     final canManageNotifCfg = isSysAdmin ||
         company.hasPermission('settings.notification_config', 'manage') ||
+        company.hasPermission('settings.global_preferences', 'manage') ||
         (!company.hasPermission('settings.notification_config', 'view') &&
             company.hasPermission('settings.preferences', 'manage'));
 
@@ -1379,7 +1436,9 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
 
     return KeyedSubtree(
       key: const Key('format_notification_config_section'),
-      child: _SettingsSectionCard(
+      child: Container(
+        key: _notifSectionKey,
+        child: _SettingsSectionCard(
         title: 'Notification Configuration',
         icon: Icons.notifications_active_outlined,
         child: Column(
@@ -1615,6 +1674,7 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
               ],
             ],
           ],
+        ),
         ),
       ),
     );

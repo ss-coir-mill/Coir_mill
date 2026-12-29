@@ -44,6 +44,51 @@
     For more details:
     * https://docs.flutter.dev/platform-integration/web/initialization
   -->
-  <script src="flutter_bootstrap.js" async></script>
+  <script>
+    (function () {
+      function bootFlutter(verTag) {
+        var s = document.createElement('script');
+        s.src = 'flutter_bootstrap.js' + (verTag ? ('?v=' + encodeURIComponent(verTag)) : '');
+        s.async = true;
+        document.body.appendChild(s);
+      }
+
+      try {
+        fetch('version.json?cb=' + Date.now(), { cache: 'no-store' })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (data) {
+            if (!data || !data.version) {
+              bootFlutter('');
+              return;
+            }
+            var tag = String(data.version) + '+' + String(data.build_number || '');
+            var prev = '';
+            try { prev = localStorage.getItem('trakly_web_boot_version') || ''; } catch (_) {}
+            var tasks = [];
+            if (prev !== tag) {
+              try { localStorage.setItem('trakly_web_boot_version', tag); } catch (_) {}
+              if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+                tasks.push(
+                  navigator.serviceWorker.getRegistrations().then(function (regs) {
+                    return Promise.all(regs.map(function (reg) { return reg.unregister(); }));
+                  }).catch(function () {})
+                );
+              }
+              if ('caches' in window && window.caches.keys) {
+                tasks.push(
+                  window.caches.keys().then(function (keys) {
+                    return Promise.all(keys.map(function (k) { return window.caches.delete(k); }));
+                  }).catch(function () {})
+                );
+              }
+            }
+            Promise.all(tasks).finally(function () { bootFlutter(tag); });
+          })
+          .catch(function () { bootFlutter(''); });
+      } catch (_) {
+        bootFlutter('');
+      }
+    })();
+  </script>
 </body>
 </html>

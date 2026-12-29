@@ -265,6 +265,9 @@ class CompanyProvider extends ChangeNotifier {
         hasPermission('roles', 'manage')) return true;
     if (hasPermission('settings.preferences', 'view') ||
         hasPermission('settings.preferences', 'manage') ||
+        hasPermission('settings.notification_config', 'view') ||
+        hasPermission('settings.notification_config', 'manage') ||
+        hasPermission('notifications', 'manage') ||
         hasPermission('settings.round_off', 'view') ||
         hasPermission('settings.round_off', 'manage') ||
         hasPermission('settings.global_preferences', 'manage') ||
@@ -276,10 +279,13 @@ class CompanyProvider extends ChangeNotifier {
         hasPermission('audit', 'view')) return true;
     if (hasPermission('settings.lookups', 'view') ||
         hasPermission('settings.lookups', 'manage') ||
+        hasPermission('lookup.employee_type', 'view') ||
+        hasPermission('lookup.employee_type', 'manage') ||
         hasLookupPermission('all', 'view') ||
         hasPermission('lookup', 'read') ||
         hasPermission('lookup', 'view')) return true;
-    if (hasPermission('assets.config', 'manage') ||
+    if (hasPermission('assets.config', 'view') ||
+        hasPermission('assets.config', 'manage') ||
         hasPermission('assets', 'manage')) return true;
     if (hasPermission('inventory.products', 'view') ||
         hasPermission('inventory.products', 'create') ||
