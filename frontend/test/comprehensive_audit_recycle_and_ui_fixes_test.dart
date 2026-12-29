@@ -191,7 +191,7 @@ class _ComprehensiveFakeApi extends ApiService {
       ];
 
   @override
-  Future<List<dynamic>> getUsers({int? organisationId, int? companyId}) async => [
+  Future<List<dynamic>> getUsers({int? organisationId, int? companyId, int limit = 500}) async => [
         {'id': 10, 'username': 'ravi_clerk', 'name': 'Ravi Kumar', 'role': 'Accounts Clerk', 'organization_id': 1, 'company_id': 1},
         {'id': 11, 'username': 'meena_mgr', 'name': 'Meena Devi', 'role': 'Factory Manager', 'organization_id': 1, 'company_id': 1},
       ];
@@ -346,7 +346,7 @@ void main() {
     expect(find.text('Round-Off Settings'), findsOneWidget);
     expect(find.text('A. Font Style'), findsOneWidget);
     // Sections must start collapsed so inner Round-Off subsection label stays hidden until expanded
-    expect(find.text('1. HR & Employees → Conversion Rate'), findsNothing);
+    expect(find.text('1. HR & Payroll → Conversion Rate'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

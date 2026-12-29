@@ -12001,6 +12001,41 @@ class ApiService {
     ]);
   }
 
+  /// Centralized active Designation lookup shared across Employee forms.
+  Future<List<String>> getActiveDesignations() async {
+    try {
+      final configs = await getAppConfigurations(category: 'Designation', status: 'Active');
+      final list = _dedupeNonEmptyStrings(configs.map((c) => c['name']));
+      if (list.isNotEmpty) {
+        return list;
+      }
+    } catch (e) {
+      debugPrint('[ApiService] getActiveDesignations error: $e');
+    }
+    return getConfigList('Designation', const []);
+  }
+
+  /// Centralized active Employee Type lookup shared across Employees, Attendance & Payroll.
+  Future<List<String>> getActiveEmployeeTypes() async {
+    const defaults = [
+      'Company Employee',
+      'External Employee',
+      'Intern / Trainee',
+      'Temporary / Seasonal',
+      'Consultant',
+    ];
+    try {
+      final configs = await getAppConfigurations(category: 'Employee Type', status: 'Active');
+      final list = _dedupeNonEmptyStrings(configs.map((c) => c['name']));
+      if (list.isNotEmpty) {
+        return list;
+      }
+    } catch (e) {
+      debugPrint('[ApiService] getActiveEmployeeTypes error: $e');
+    }
+    return getConfigList('Employee Type', defaults);
+  }
+
 
 
   Future<List<Map<String, dynamic>>> getAppConfigurations({String? category, String? status}) async {
@@ -12290,6 +12325,14 @@ class ApiService {
       if (hasApiError) rethrow;
       debugPrint('Backend sync error for config item, falling back to local: $e');
     }
+
+    final trimmedLookupName = (data['name'] ?? '').toString().trim();
+    final trimmedLookupCat = (data['category'] ?? '').toString().trim();
+    if (trimmedLookupName.isEmpty) {
+      throw Exception('Lookup name cannot be empty.');
+    }
+    data['name'] = trimmedLookupName;
+    data['category'] = trimmedLookupCat;
 
     data['created_at'] = DateTime.now().toIso8601String();
     data['is_dirty'] = 1;

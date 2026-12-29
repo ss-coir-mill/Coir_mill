@@ -5,7 +5,7 @@ Provides period lifecycle management (Open, Close, Reopen), initial & controlled
 opening balances, Decimal-safe closing & as-of balance calculation, automatic
 carry-forward, backdated recalculation cascades, and closed-period mutation guards
 for all four categories:
-  1. employee_advance (HR & Employees - Employee Advance)
+  1. employee_advance (HR & Payroll - Employee Advance)
   2. client           (Billing & Operations - Clients)
   3. vendor           (Billing & Operations - Vendors)
   4. payment_account  (Settings & Config / Daily Ledger - Payment Accounts)

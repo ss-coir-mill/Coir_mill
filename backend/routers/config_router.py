@@ -60,6 +60,14 @@ DEFAULT_GENERAL_INCOME_CATEGORIES = [
     {"name": "Miscellaneous Income", "sort_order": 7, "description": "Other general income"},
 ]
 
+DEFAULT_EMPLOYEE_TYPES = [
+    {"name": "Company Employee", "sort_order": 1, "description": "Internal payroll staff"},
+    {"name": "External Employee", "sort_order": 2, "description": "Contractor, freelancer, agency / vendor worker"},
+    {"name": "Intern / Trainee", "sort_order": 3, "description": "Intern or trainee on training / stipend"},
+    {"name": "Temporary / Seasonal", "sort_order": 4, "description": "Temporary or seasonal workforce"},
+    {"name": "Consultant", "sort_order": 5, "description": "External advisory / specialist consultant"},
+]
+
 def _ensure_category_defaults_seeded(
     db: Session,
     category: str,
@@ -112,6 +120,127 @@ def _ensure_category_defaults_seeded(
 def _ensure_payment_modes_seeded(db: Session, company_id: Optional[int] = None):
     """Idempotently seed default payment modes if none exist."""
     _ensure_category_defaults_seeded(db, "Payment Mode", DEFAULT_PAYMENT_MODES, company_id)
+
+
+def _ensure_employee_types_seeded(db: Session, company_id: Optional[int] = None):
+    """Idempotently seed default + existing Employee Types once per company without reviving deactivated items."""
+    from services.schema_cache import is_guard_done, mark_guard_done
+    guard_key = f"cfg_defaults:Employee Type:{company_id or 0}"
+    if is_guard_done(db, guard_key):
+        return
+    query = db.query(models.AppConfiguration).filter(
+        func.lower(func.trim(models.AppConfiguration.category)) == "employee type"
+    )
+    if company_id:
+        query = query.filter(
+            (models.AppConfiguration.company_id == company_id) |
+            (models.AppConfiguration.scope == "global") |
+            (models.AppConfiguration.company_id.is_(None))
+        )
+    existing_items = query.all()
+    if not existing_items:
+        existing_names: set[str] = set()
+        now = datetime.utcnow()
+        for row in DEFAULT_EMPLOYEE_TYPES:
+            key = row["name"].strip().lower()
+            if key not in existing_names:
+                db.add(models.AppConfiguration(
+                    category="Employee Type",
+                    name=row["name"],
+                    scope="company" if company_id else "global",
+                    company_id=company_id,
+                    status="Active",
+                    sort_order=row["sort_order"],
+                    description=row["description"],
+                    created_at=now,
+                    updated_at=now,
+                ))
+                existing_names.add(key)
+        if company_id:
+            emp_rows = (
+                db.query(models.Employee.employee_type)
+                .filter(
+                    models.Employee.company_id == company_id,
+                    models.Employee.employee_type.isnot(None),
+                )
+                .distinct()
+                .all()
+            )
+            order_idx = len(DEFAULT_EMPLOYEE_TYPES) + 1
+            for (raw_et,) in emp_rows:
+                clean_et = (raw_et or "").strip()
+                if clean_et and clean_et.lower() not in existing_names:
+                    db.add(models.AppConfiguration(
+                        category="Employee Type",
+                        name=clean_et,
+                        scope="company",
+                        company_id=company_id,
+                        status="Active",
+                        sort_order=order_idx,
+                        description="Preserved from existing employee records",
+                        created_at=now,
+                        updated_at=now,
+                    ))
+                    existing_names.add(clean_et.lower())
+                    order_idx += 1
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+    mark_guard_done(db, guard_key)
+
+
+def _ensure_designations_seeded(db: Session, company_id: Optional[int] = None):
+    """Safely maps distinct existing Employee designations into the Designation lookup once per company."""
+    from services.schema_cache import is_guard_done, mark_guard_done
+    guard_key = f"cfg_defaults:Designation:{company_id or 0}"
+    if is_guard_done(db, guard_key):
+        return
+    if company_id:
+        query = db.query(models.AppConfiguration).filter(
+            func.lower(func.trim(models.AppConfiguration.category)) == "designation",
+            (models.AppConfiguration.company_id == company_id) |
+            (models.AppConfiguration.scope == "global") |
+            (models.AppConfiguration.company_id.is_(None)),
+        )
+        existing_items = query.all()
+        if not existing_items:
+            emp_rows = (
+                db.query(models.Employee.designation)
+                .filter(
+                    models.Employee.company_id == company_id,
+                    models.Employee.designation.isnot(None),
+                )
+                .distinct()
+                .all()
+            )
+            seen: set[str] = set()
+            now = datetime.utcnow()
+            added = False
+            order_idx = 1
+            for (raw_desig,) in emp_rows:
+                clean_d = (raw_desig or "").strip()
+                if clean_d and clean_d.lower() not in seen:
+                    db.add(models.AppConfiguration(
+                        category="Designation",
+                        name=clean_d,
+                        scope="company",
+                        company_id=company_id,
+                        status="Active",
+                        sort_order=order_idx,
+                        description="Mapped from existing employee records",
+                        created_at=now,
+                        updated_at=now,
+                    ))
+                    seen.add(clean_d.lower())
+                    order_idx += 1
+                    added = True
+            if added:
+                try:
+                    db.commit()
+                except Exception:
+                    db.rollback()
+    mark_guard_done(db, guard_key)
 
 def _clean_category_code(category: str) -> str:
     return category.strip().lower().replace(" ", "_").replace("-", "_")
@@ -169,6 +298,30 @@ def _check_lookup_permission(db: Session, user: models.User, company_id: int, ca
         if "hr.wage_based_pay.configure" in effective or "hr.wages.configure" in effective or "hr.wage_based_pay:configure" in effective or "hr.wages:configure" in effective:
             return True
         if action in read_actions and ("hr.wages.view" in effective or "hr.wages:view" in effective or "hr.wages.read" in effective or "hr.wages:read" in effective or "lookup.wage_based_pay.view" in effective or "lookup.wage_type.view" in effective):
+            return True
+
+    # Allow users with HR / Employee management permissions to manage Designation and Employee Type lookups
+    if clean_cat in ("designation", "employee_type"):
+        hr_lookup_perms = {
+            f"lookup.{clean_cat}.{action}",
+            f"lookup.{clean_cat}.{clean_act}",
+            "hr.manage",
+            "hr:manage",
+            "hr.config.manage",
+            "hr.config:manage",
+            "hr.employees.manage",
+            "hr.employees:manage",
+        }
+        if action in read_actions:
+            hr_lookup_perms.update({
+                "hr.view",
+                "hr.read",
+                "hr.employees.view",
+                "hr.employees.read",
+                "hr.attendance.view",
+                "hr.payroll.view",
+            })
+        if hr_lookup_perms.intersection(effective):
             return True
 
     # Allow Finance / Ledger Accounts users to manage Payment Account lookups
@@ -486,6 +639,13 @@ def get_config_items(
         _ensure_category_defaults_seeded(db, "General Expense Category", DEFAULT_GENERAL_EXPENSE_CATEGORIES, company_id)
     elif clean_cat == "General Income Category":
         _ensure_category_defaults_seeded(db, "General Income Category", DEFAULT_GENERAL_INCOME_CATEGORIES, company_id)
+    elif clean_cat == "Employee Type":
+        _ensure_employee_types_seeded(db, company_id)
+    elif clean_cat == "Designation":
+        _ensure_designations_seeded(db, company_id)
+    elif clean_cat is None:
+        _ensure_employee_types_seeded(db, company_id)
+        _ensure_designations_seeded(db, company_id)
 
     query = db.query(models.AppConfiguration)
     if clean_cat:
@@ -533,8 +693,8 @@ def create_config_item(
     if item_in.extra_data and len(item_in.extra_data) > 255:
         raise HTTPException(status_code=400, detail="Lookup configuration metadata exceeds maximum length.")
     existing = db.query(models.AppConfiguration).filter(
-        models.AppConfiguration.category == clean_cat,
-        func.lower(models.AppConfiguration.name) == clean_name.lower(),
+        func.lower(func.trim(models.AppConfiguration.category)) == clean_cat.lower(),
+        func.lower(func.trim(models.AppConfiguration.name)) == clean_name.lower(),
         (models.AppConfiguration.company_id == effective_company_id) | (models.AppConfiguration.scope == "global")
     ).first()
     if existing:
@@ -580,15 +740,12 @@ def update_config_item(
 
     # 2. Check for duplicate if name is updated (case-insensitive)
     if item_update.name is not None:
-        if not item_update.name.strip():
-            raise HTTPException(status_code=400, detail="Lookup name cannot be empty.")
-    if item_update.extra_data and len(item_update.extra_data) > 255:
-        raise HTTPException(status_code=400, detail="Lookup configuration metadata exceeds maximum length.")
-    if item_update.name and item_update.name.strip() != item.name:
         clean_name = item_update.name.strip()
+        if not clean_name:
+            raise HTTPException(status_code=400, detail="Lookup name cannot be empty.")
         existing = db.query(models.AppConfiguration).filter(
-            models.AppConfiguration.category == target_category,
-            func.lower(models.AppConfiguration.name) == clean_name.lower(),
+            func.lower(func.trim(models.AppConfiguration.category)) == target_category.strip().lower(),
+            func.lower(func.trim(models.AppConfiguration.name)) == clean_name.lower(),
             models.AppConfiguration.id != item.id,
             (models.AppConfiguration.company_id == item.company_id) | (models.AppConfiguration.scope == "global")
         ).first()
@@ -597,8 +754,12 @@ def update_config_item(
                 status_code=400,
                 detail=f"Lookup value '{clean_name}' already exists in '{target_category}'."
             )
+    if item_update.extra_data and len(item_update.extra_data) > 255:
+        raise HTTPException(status_code=400, detail="Lookup configuration metadata exceeds maximum length.")
 
     update_data = item_update.dict(exclude_unset=True)
+    if "name" in update_data and update_data["name"] is not None:
+        update_data["name"] = update_data["name"].strip()
     for k, v in update_data.items():
         if v is not None:
             setattr(item, k, v)

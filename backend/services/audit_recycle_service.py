@@ -824,7 +824,7 @@ def evaluate_audit_reversibility(
     if etype in ("role", "roles", "user", "users", "company", "companies", "organisation", "organization", "app_configuration"):
         return False, "Settings, company, and permission changes must be updated directly under Settings & Configuration."
     if etype in ("employee", "employees", "vendor", "vendors", "client", "clients", "other_party", "other_parties", "job_types", "job_type"):
-        return False, "Master profile and compensation edits are changed directly in Party Management, Job Work Types, or HR & Employees."
+        return False, "Master profile and compensation edits are changed directly in Party Management, Job Work Types, or HR & Payroll."
     return False, "Compensating reversal applies to financial ledger entries, employee advances, payments, and stock adjustments only."
 
 

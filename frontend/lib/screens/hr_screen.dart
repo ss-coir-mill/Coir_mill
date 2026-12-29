@@ -90,6 +90,7 @@ class AttendanceTab extends StatefulWidget {
 class _AttendanceTabState extends State<AttendanceTab> {
   DateTime _selectedDate = DateTime.now();
   List<dynamic> _employees = [];
+  List<String> _configuredEmployeeTypes = List<String>.from(EmployeeTypeHelper.options);
   bool _isLoading = true;
   bool _isSaving = false;
   bool _isHolidayDate = false;
@@ -158,7 +159,10 @@ class _AttendanceTabState extends State<AttendanceTab> {
     return EmployeeTypeHelper.categoryOptions(_employees, configured: configured);
   }
 
-  List<String> _getAttendanceEmpTypeOptions() => EmployeeTypeHelper.employeeTypeOptions(_employees);
+  List<String> _getAttendanceEmpTypeOptions() => EmployeeTypeHelper.employeeTypeOptions(
+        _employees,
+        configured: _configuredEmployeeTypes,
+      );
 
   bool _matchesAttendanceFilters(dynamic emp, {required String activeCategory, required String activeEmpType}) {
     return EmployeeTypeHelper.matchesFilters(
@@ -179,12 +183,14 @@ class _AttendanceTabState extends State<AttendanceTab> {
       api.getEmployees(),
       api.getAttendance(dateStr),
       api.getHolidays(holidayDate: dateStr, forAttendance: true),
+      api.getActiveEmployeeTypes().catchError((_) => EmployeeTypeHelper.options),
     ]);
     if (!mounted) return;
     final settings = results[0] as Map<String, dynamic>;
     final allEmps = results[1] as List<dynamic>;
     final existingAtt = results[2] as List<dynamic>;
     final hols = results[3] as List<dynamic>;
+    final activeEmpTypes = results[4] as List<String>;
 
     final Map<int, dynamic> attMap = {};
     for (var att in existingAtt) {
@@ -273,6 +279,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
         ..clear()
         ..addAll(newPermReasonControllers);
       _employees = emps;
+      _configuredEmployeeTypes = activeEmpTypes.isNotEmpty ? activeEmpTypes : EmployeeTypeHelper.options;
       _isHolidayDate = isHol;
       _holidayNames = holNames;
       _workingDaysPerWeek = (settings['working_days_per_week'] as num?)?.toDouble() ?? 6.0;
@@ -434,6 +441,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
       selectedCategory: activeCategory,
       selectedEmployeeType: activeEmpType,
       searchQuery: _searchQuery,
+      configuredOrder: _configuredEmployeeTypes,
     );
     final hasSearch = _searchQuery.trim().isNotEmpty;
     final hasSpecificNonCompanyFilter = activeEmpType != 'ALL' && activeEmpType != EmployeeTypeHelper.companyEmployee;
@@ -1279,8 +1287,10 @@ class _WagesTabState extends State<WagesTab> {
     final empSearchCtrl = TextEditingController();
 
     final configuredCategories = api.getConfigList('Wage Type', EmployeeTypeHelper.defaultCategories);
+    final configuredEmpTypes = await api.getActiveEmployeeTypes().catchError((_) => EmployeeTypeHelper.options);
+    if (!mounted) return;
     final categories = EmployeeTypeHelper.categoryOptions(allEmployees, configured: configuredCategories);
-    final empTypes = EmployeeTypeHelper.employeeTypeOptions(allEmployees);
+    final empTypes = EmployeeTypeHelper.employeeTypeOptions(allEmployees, configured: configuredEmpTypes);
     String selectedCategory = 'ALL';
     String selectedEmployeeType = 'ALL';
     String empSearchQuery = '';
@@ -1325,6 +1335,7 @@ class _WagesTabState extends State<WagesTab> {
               selectedCategory: activeCategory,
               selectedEmployeeType: activeEmpType,
               searchQuery: empSearchQuery,
+              configuredOrder: configuredEmpTypes,
             );
             final activeFilteredEmployees = <Map<String, dynamic>>[
               ...partitioned.companyActive.map((e) => Map<String, dynamic>.from(e as Map)),
@@ -2314,6 +2325,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
   DateTime _currentDate = DateTime.now();
   String _viewType = 'Weekly';
   List<dynamic> _employees = [];
+  List<String> _configuredEmployeeTypes = List<String>.from(EmployeeTypeHelper.options);
   Map<int, Map<String, dynamic>> _attendanceMap = {};
   List<Map<String, dynamic>> _holidays = [];
   Map<String, List<Map<String, dynamic>>> _holidaysByDate = {};
@@ -2504,7 +2516,10 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     return EmployeeTypeHelper.categoryOptions(_employees, configured: configured);
   }
 
-  List<String> _getEmployeeTypeOptions() => EmployeeTypeHelper.employeeTypeOptions(_employees);
+  List<String> _getEmployeeTypeOptions() => EmployeeTypeHelper.employeeTypeOptions(
+        _employees,
+        configured: _configuredEmployeeTypes,
+      );
 
   bool _isSectionExpanded(String key, {required bool autoExpand}) {
     if (autoExpand) {
@@ -2529,6 +2544,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     setState(() => _isLoading = true);
     final api = Provider.of<ApiService>(context, listen: false);
     final rawEmps = await api.getEmployees();
+    final activeEmpTypes = await api.getActiveEmployeeTypes().catchError((_) => EmployeeTypeHelper.options);
     if (!mounted) return;
     final isVerifReq = await _governanceService.isVerificationRequired('attendances', sectionName: 'Attendance');
     if (!mounted) return;
@@ -2581,6 +2597,9 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     if (!mounted) return;
     setState(() {
       _employees = emps;
+      if (activeEmpTypes.isNotEmpty) {
+        _configuredEmployeeTypes = activeEmpTypes;
+      }
       _attendanceMap = map;
       _holidays = holidayList;
       _holidaysByDate = holidayMap;
@@ -3998,6 +4017,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
       selectedCategory: activeCategory,
       selectedEmployeeType: activeEmpType,
       searchQuery: _searchQuery,
+      configuredOrder: _configuredEmployeeTypes,
     );
     final bool hasSearch = _searchQuery.trim().isNotEmpty;
     final bool hasSpecificNonCompanyFilter =

@@ -174,7 +174,7 @@ class CompanyProvider extends ChangeNotifier {
   }
 
   bool hasLookupPermission(String lookupCategory, String action) {
-    if (isSuperAdmin) return true;
+    if (isSuperAdmin || hasSuperAdminAuthority) return true;
     final aLower = action.toLowerCase().trim();
     if (isReadOnly && aLower != 'read' && aLower != 'view') return false;
     final clean = lookupCategory.trim().toLowerCase().replaceAll(' ', '_').replaceAll('-', '_');
@@ -210,6 +210,15 @@ class CompanyProvider extends ChangeNotifier {
     } else if (clean == 'job_work_type' || clean == 'job_type') {
       if (hasPermission('hr.job_work', 'manage')) return true;
       if ((aLower == 'view' || aLower == 'read') && hasPermission('hr.job_work', 'view')) return true;
+    } else if (clean == 'designation' || clean == 'employee_type') {
+      if (hasPermission('hr.employees', 'manage') ||
+          hasPermission('hr', 'manage') ||
+          hasPermission('hr.config', 'manage')) return true;
+      if ((aLower == 'view' || aLower == 'read') &&
+          (hasPermission('hr.employees', 'view') ||
+              hasPermission('hr', 'read') ||
+              hasPermission('hr.attendance', 'view') ||
+              hasPermission('hr.payroll', 'view'))) return true;
     } else if (clean == 'payment_mode' ||
         clean == 'general_expense_category' ||
         clean == 'general_income_category' ||

@@ -143,11 +143,18 @@ class EmployeeTypeHelper {
     return result;
   }
 
-  static List<String> employeeTypeOptions(List<dynamic> employees) {
+  static List<String> employeeTypeOptions(
+    List<dynamic> employees, {
+    List<String> configured = const [],
+  }) {
     final seen = <String>{'all'};
     final result = <String>['ALL'];
-    for (final et in options) {
-      if (seen.add(et.toLowerCase())) result.add(et);
+    final baseTypes = configured.isNotEmpty ? configured : options;
+    for (final et in baseTypes) {
+      final t = et.trim();
+      if (t.isNotEmpty && seen.add(t.toLowerCase())) {
+        result.add(t);
+      }
     }
     for (final emp in employees) {
       if (emp is! Map) continue;
@@ -155,6 +162,28 @@ class EmployeeTypeHelper {
       if (seen.add(et.toLowerCase())) {
         result.add(et);
       }
+    }
+    return result;
+  }
+
+  /// Resolves selectable Employee Type dropdown values from centralized configuration,
+  /// preserving canonical defaults when unconfigured and keeping any legacy [currentValue].
+  static List<String> assignableOptions({
+    List<String> configured = const [],
+    String? currentValue,
+  }) {
+    final seen = <String>{};
+    final result = <String>[];
+    final baseTypes = configured.isNotEmpty ? configured : options;
+    for (final et in baseTypes) {
+      final t = et.trim();
+      if (t.isNotEmpty && seen.add(t.toLowerCase())) {
+        result.add(t);
+      }
+    }
+    final cur = (currentValue ?? '').trim();
+    if (cur.isNotEmpty && seen.add(cur.toLowerCase())) {
+      result.add(cur);
     }
     return result;
   }
@@ -199,6 +228,7 @@ class EmployeeTypeHelper {
     required String selectedCategory,
     required String selectedEmployeeType,
     String searchQuery = '',
+    List<String> configuredOrder = const [],
   }) {
     final List<dynamic> companyActive = [];
     final List<dynamic> inactive = [];
@@ -237,8 +267,12 @@ class EmployeeTypeHelper {
     }
 
     int typeRank(String et) {
+      if (configuredOrder.isNotEmpty) {
+        final cfgIdx = configuredOrder.indexWhere((o) => o.trim().toLowerCase() == et.toLowerCase());
+        if (cfgIdx >= 0) return cfgIdx;
+      }
       final idx = options.indexWhere((o) => o.toLowerCase() == et.toLowerCase());
-      return idx >= 0 ? idx : 99;
+      return idx >= 0 ? (configuredOrder.length + idx) : 9999;
     }
 
     int catRank(String cat) {
@@ -250,6 +284,8 @@ class EmployeeTypeHelper {
       ..sort((a, b) {
         final tr = typeRank(a.employeeType).compareTo(typeRank(b.employeeType));
         if (tr != 0) return tr;
+        final etAlpha = a.employeeType.toLowerCase().compareTo(b.employeeType.toLowerCase());
+        if (etAlpha != 0) return etAlpha;
         final cr = catRank(a.category).compareTo(catRank(b.category));
         if (cr != 0) return cr;
         return a.category.compareTo(b.category);

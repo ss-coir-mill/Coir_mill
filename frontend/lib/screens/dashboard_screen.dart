@@ -175,10 +175,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     if (company.hasPermission('hr', 'read') || company.hasModuleAccess('hr')) {
                       permittedCards.add(_buildCard(
                         context,
-                        "HR & Employees",
+                        "HR & Payroll",
                         Icons.people,
                         const HrEmployeesScreen(),
-                        subtitle: "Staff, attendance & payroll",
+                        subtitle: "Employees, attendance, job work & payroll",
                         requiredModule: "hr",
                       ));
                     }

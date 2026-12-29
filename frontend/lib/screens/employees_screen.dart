@@ -11,6 +11,8 @@ import '../services/sync_service.dart';
 import '../utils/employee_type_helper.dart';
 import '../providers/company_provider.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
+import '../widgets/searchable_lookup_dropdown.dart';
+import 'config_screen.dart';
 import '../widgets/employee_report_tab.dart';
 import '../widgets/form_validation_helper.dart';
 import '../widgets/governance_badge.dart';
@@ -64,6 +66,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
   bool _isEmployeeActive(dynamic emp) => EmployeeTypeHelper.isActive(emp);
 
   List<dynamic> _employees = [];
+  List<String> _configuredEmployeeTypes = List<String>.from(EmployeeTypeHelper.options);
   bool _isLoading = true;
   String _selectedCategory = 'ALL';
   String _selectedEmployeeType = 'ALL';
@@ -73,7 +76,10 @@ class _EmployeesTabState extends State<EmployeesTab> {
 
   String _normalizeWageType(dynamic raw) => EmployeeTypeHelper.normalizeCategory(raw);
 
-  List<String> _getEmployeeTypeOptions() => EmployeeTypeHelper.employeeTypeOptions(_employees);
+  List<String> _getEmployeeTypeOptions() => EmployeeTypeHelper.employeeTypeOptions(
+        _employees,
+        configured: _configuredEmployeeTypes,
+      );
 
   List<String> _getCategoryOptions(ApiService api) {
     final configured = api.getConfigList('Wage Type', EmployeeTypeHelper.defaultCategories);
@@ -313,14 +319,17 @@ class _EmployeesTabState extends State<EmployeesTab> {
         _governanceService
             .resolveEffectivePolicy('employees', processCode: 'hr.employees.create')
             .catchError((_) => <String, dynamic>{}),
+        api.getActiveEmployeeTypes().catchError((_) => EmployeeTypeHelper.options),
       ]);
       final emps = results[0] as List<dynamic>;
       final pol = results[1] as Map<String, dynamic>;
+      final cfgTypes = results[2] as List<String>;
       verifReq = pol['verification_required'] == true;
       canVerify = pol['can_current_user_verify'] == true;
       if (mounted) {
         setState(() {
           _employees = emps;
+          _configuredEmployeeTypes = cfgTypes.isNotEmpty ? cfgTypes : EmployeeTypeHelper.options;
           _isVerificationEnabled = verifReq;
           _canCurrentUserVerify = canVerify;
         });
@@ -342,8 +351,10 @@ class _EmployeesTabState extends State<EmployeesTab> {
       'Monthly',
     ]);
 
+    List<String> designations = await api.getActiveDesignations().catchError((_) => <String>[]);
+    List<String> employeeTypes = await api.getActiveEmployeeTypes().catchError((_) => EmployeeTypeHelper.options);
+
     final nameCtrl = TextEditingController();
-    final desigCtrl = TextEditingController();
     final phoneCtrl = TextEditingController();
     final wageRateCtrl = TextEditingController();
     final settings = await api.getHrScheduleSettings();
@@ -364,7 +375,8 @@ class _EmployeesTabState extends State<EmployeesTab> {
     final emergencyContactCtrl = TextEditingController();
     final aadhaarCtrl = TextEditingController();
 
-    String selectedEmployeeType = EmployeeTypeHelper.companyEmployee;
+    String selectedDesignation = '';
+    String selectedEmployeeType = employeeTypes.isNotEmpty ? employeeTypes.first : EmployeeTypeHelper.companyEmployee;
     String selectedWageType = wageTypes.isNotEmpty ? wageTypes.first : 'Daily';
     String conversionMode = 'auto';
     double autoConversionRate = 0.0;
@@ -456,12 +468,43 @@ class _EmployeesTabState extends State<EmployeesTab> {
                           validator: (v) => AppValidators.requiredText(v, 'Employee Name'),
                         ),
                     const SizedBox(height: 12),
-                    TextFormField(
-                      controller: desigCtrl,
-                      decoration: appInputDecoration(
-                        label: 'Designation',
-                        hintText: 'e.g. Operator, Helper',
+                    SearchableLookupDropdown(
+                      key: const Key('emp_add_designation_dropdown'),
+                      value: selectedDesignation,
+                      items: designations,
+                      lookupCategory: 'Designation',
+                      labelText: 'Designation',
+                      hintText: 'Search or select designation',
+                      addButtonLabel: '+ Add Designation',
+                      onAddPressed: (navCtx) => Navigator.push<String>(
+                        navCtx,
+                        MaterialPageRoute(
+                          builder: (_) => const HrLookupConfigScreen(
+                            category: 'Designation',
+                            title: 'Designation Configuration',
+                            subtitle: 'Settings & Config → HR & Payroll → Designation Configuration',
+                            descriptionText:
+                                'Add, edit, or activate standardized designations for your employees.',
+                            autoOpenAdd: true,
+                          ),
+                        ),
                       ),
+                      onRefreshRequested: () async {
+                        final fresh = await api.getActiveDesignations();
+                        if (mounted) {
+                          setDialogState(() => designations = fresh);
+                        }
+                        return fresh;
+                      },
+                      onChanged: (val) {
+                        setDialogState(() {
+                          selectedDesignation = (val ?? '').trim();
+                          if (selectedDesignation.isNotEmpty &&
+                              !designations.any((d) => d.toLowerCase() == selectedDesignation.toLowerCase())) {
+                            designations = [...designations, selectedDesignation];
+                          }
+                        });
+                      },
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
@@ -548,7 +591,10 @@ class _EmployeesTabState extends State<EmployeesTab> {
                         isDense: true,
                         helperText: EmployeeTypeHelper.subtitleHint(selectedEmployeeType),
                       ),
-                      items: EmployeeTypeHelper.options
+                      items: EmployeeTypeHelper.assignableOptions(
+                        configured: employeeTypes,
+                        currentValue: selectedEmployeeType,
+                      )
                           .map(
                             (et) => DropdownMenuItem<String>(
                               value: et,
@@ -793,7 +839,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
                     try {
                       await api.addEmployee({
                         'name': name,
-                        'designation': desigCtrl.text.trim(),
+                        'designation': selectedDesignation,
                         'phone': phoneCtrl.text.trim(),
                         'employee_type': selectedEmployeeType,
                         'wage_type': selectedWageType,
@@ -865,6 +911,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
       selectedCategory: activeCategory,
       selectedEmployeeType: activeEmpType,
       searchQuery: _searchQuery,
+      configuredOrder: _configuredEmployeeTypes,
     );
     final hasSearch = _searchQuery.trim().isNotEmpty;
     final hasSpecificNonCompanyFilter = activeEmpType != 'ALL' && activeEmpType != EmployeeTypeHelper.companyEmployee;
@@ -1347,7 +1394,9 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
 
   // Edit Info Controllers
   late TextEditingController _nameCtrl;
-  late TextEditingController _desigCtrl;
+  String _selectedDesignation = '';
+  List<String> _designations = [];
+  List<String> _employeeTypes = List<String>.from(EmployeeTypeHelper.options);
   late TextEditingController _phoneCtrl;
   late TextEditingController _wageRateCtrl;
   late TextEditingController _dailyHoursCtrl;
@@ -1415,7 +1464,6 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       FormatService.instance.removeListener(_formatListener!);
     }
     _nameCtrl.dispose();
-    _desigCtrl.dispose();
     _phoneCtrl.dispose();
     _wageRateCtrl.dispose();
     _dailyHoursCtrl.dispose();
@@ -1438,9 +1486,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
   void _initEditForm() {
     final emp = _empData;
     _nameCtrl = TextEditingController(text: emp['name']?.toString() ?? '');
-    _desigCtrl = TextEditingController(
-      text: emp['designation']?.toString() ?? '',
-    );
+    _selectedDesignation = (emp['designation']?.toString() ?? '').trim();
     _phoneCtrl = TextEditingController(text: emp['phone']?.toString() ?? '');
     final wt = (emp['wage_type']?.toString() ?? '').trim();
     _selectedWageType = wt.isEmpty ? 'Daily' : wt;
@@ -1546,6 +1592,8 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
           ? (advPeriodLedger['current_advance_balance'] as num).toDouble()
           : await api.getEmployeeAdvanceBalance(empIdRaw);
       final accounts = await api.getAppConfigurations(category: 'Payment Account', status: 'Active');
+      final activeDesigs = await api.getActiveDesignations().catchError((_) => <String>[]);
+      final activeEmpTypes = await api.getActiveEmployeeTypes().catchError((_) => EmployeeTypeHelper.options);
       double balanceDue = 0.0;
       for (var p in payrolls) {
         if (p['status'] == 'Unpaid' || p['status'] == 'Partial' || p['status'] == 'Overpaid') {
@@ -1560,6 +1608,10 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
           _advanceBalance = balance;
           _payrollBalanceDue = balanceDue.roundToDouble();
           _paymentAccounts = accounts;
+          _designations = activeDesigs;
+          if (activeEmpTypes.isNotEmpty) {
+            _employeeTypes = activeEmpTypes;
+          }
           if (_paymentAccounts.isNotEmpty && _selectedRealPaymentAccount == null) {
             _selectedRealPaymentAccount = _paymentAccounts.first['name'].toString();
           }
@@ -1691,7 +1743,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
           : (double.tryParse(finalPrText) ?? _autoCalculatedRate);
       final updatedData = <String, dynamic>{
         'name': _nameCtrl.text.trim(),
-        'designation': _desigCtrl.text.trim(),
+        'designation': _selectedDesignation,
         'phone': _phoneCtrl.text.trim(),
         'address': _addressCtrl.text.trim(),
         'joining_date': _joiningDateCtrl.text.trim(),
@@ -2260,12 +2312,44 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                   validator: (v) => AppValidators.requiredText(v, 'Employee Name'),
                 ),
                 const SizedBox(height: 12),
-                TextFormField(
-                  controller: _desigCtrl,
-                  decoration: appInputDecoration(
-                    label: 'Designation',
-                    hintText: 'e.g. Operator, Helper',
+                SearchableLookupDropdown(
+                  key: const Key('emp_edit_designation_dropdown'),
+                  value: _selectedDesignation,
+                  items: _designations,
+                  lookupCategory: 'Designation',
+                  labelText: 'Designation',
+                  hintText: 'Search or select designation',
+                  addButtonLabel: '+ Add Designation',
+                  onAddPressed: (navCtx) => Navigator.push<String>(
+                    navCtx,
+                    MaterialPageRoute(
+                      builder: (_) => const HrLookupConfigScreen(
+                        category: 'Designation',
+                        title: 'Designation Configuration',
+                        subtitle: 'Settings & Config → HR & Payroll → Designation Configuration',
+                        descriptionText:
+                            'Add, edit, or activate standardized designations for your employees.',
+                        autoOpenAdd: true,
+                      ),
+                    ),
                   ),
+                  onRefreshRequested: () async {
+                    final fresh = await api.getActiveDesignations();
+                    if (mounted) {
+                      setState(() => _designations = fresh);
+                    }
+                    return fresh;
+                  },
+                  onChanged: (val) {
+                    setState(() {
+                      _selectedDesignation = (val ?? '').trim();
+                      if (_selectedDesignation.isNotEmpty &&
+                          !_designations.any((d) => d.toLowerCase() == _selectedDesignation.toLowerCase())) {
+                        _designations = [..._designations, _selectedDesignation];
+                      }
+                    });
+                    setTabState(() {});
+                  },
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
@@ -2394,10 +2478,10 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
               const SizedBox(height: 12),
               Builder(
                 builder: (context) {
-                  final empTypeItems = [
-                    ...EmployeeTypeHelper.options,
-                    if (!EmployeeTypeHelper.options.contains(_selectedEmployeeType)) _selectedEmployeeType,
-                  ];
+                  final empTypeItems = EmployeeTypeHelper.assignableOptions(
+                    configured: _employeeTypes,
+                    currentValue: _selectedEmployeeType,
+                  );
                   return DropdownButtonFormField<String>(
                     key: const Key('emp_edit_type_dropdown'),
                     value: _selectedEmployeeType,
@@ -3220,8 +3304,14 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                                 onRefreshRequested: () async {
                                   final api = Provider.of<ApiService>(context, listen: false);
                                   final accounts = await api.getAppConfigurations(category: 'Payment Account', status: 'Active');
+      final activeDesigs = await api.getActiveDesignations().catchError((_) => <String>[]);
+      final activeEmpTypes = await api.getActiveEmployeeTypes().catchError((_) => EmployeeTypeHelper.options);
                                   this.setState(() {
                                     _paymentAccounts = accounts;
+          _designations = activeDesigs;
+          if (activeEmpTypes.isNotEmpty) {
+            _employeeTypes = activeEmpTypes;
+          }
                                   });
                                 },
                                 onChanged: (v) {

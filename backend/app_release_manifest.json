@@ -1,8 +1,8 @@
 {
-  "latest_version": "1.0.20",
-  "build_number": 21,
-  "tag": "v1.0.20",
-  "release_notes": "Official Trakly rebranding & icon integration; modern responsive Login & About Trakly screens; Payroll From Date defaults to current month 1st; Excess Payroll Salary automatically creates separate Employee Advance & Daily Ledger entries; Billing & Operations Refresh preserves active tab & state; Asset Configuration Add Category & responsive mobile cards; Role Permissions User Effective Capabilities shows all eligible child users with global UI permission gating.",
+  "latest_version": "1.0.21",
+  "build_number": 22,
+  "tag": "v1.0.21",
+  "release_notes": "Renamed HR & Employees module to HR & Payroll; added searchable Designation dropdown with + Add Designation navigation and form state preservation; added Settings & Config -> HR & Payroll lookup sections for Designations and Employee Types with activate/deactivate and duplicate prevention; propagated custom Employee Types across filters and collapsible groups in Employees & Attendance.",
   "update_source": "hostinger_local",
   "local_apk_path": "/opt/ssms/releases/apk/SSMS_Account_Manager.apk",
   "apk_url": "",

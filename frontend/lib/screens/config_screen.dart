@@ -437,6 +437,54 @@ class ConfigScreen extends StatelessWidget {
     ];
 
     final hrItems = <Widget>[
+      if (isSys ||
+          company.hasSuperAdminAuthority ||
+          company.hasPermission('hr', 'manage') ||
+          company.hasPermission('hr.employees', 'view') ||
+          company.hasPermission('hr.employees', 'manage') ||
+          company.hasLookupPermission('Designation', 'view') ||
+          company.hasLookupPermission('Designation', 'manage'))
+        _buildConfigItem(
+          'Designation Configuration',
+          Icons.work_outline,
+          () => Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => const HrLookupConfigScreen(
+                category: 'Designation',
+                title: 'Designation Configuration',
+                subtitle: 'Settings & Config → HR & Payroll → Designation Configuration',
+                descriptionText:
+                    'Manage standardized employee designations (e.g. Operator, Helper, Supervisor). '
+                    'Active designations appear in Add Employee and Employee Info dropdowns.',
+              ),
+            ),
+          ),
+        ),
+      if (isSys ||
+          company.hasSuperAdminAuthority ||
+          company.hasPermission('hr', 'manage') ||
+          company.hasPermission('hr.employees', 'view') ||
+          company.hasPermission('hr.employees', 'manage') ||
+          company.hasLookupPermission('Employee Type', 'view') ||
+          company.hasLookupPermission('Employee Type', 'manage'))
+        _buildConfigItem(
+          'Employee Type Configuration',
+          Icons.groups_outlined,
+          () => Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => const HrLookupConfigScreen(
+                category: 'Employee Type',
+                title: 'Employee Type Configuration',
+                subtitle: 'Settings & Config → HR & Payroll → Employee Type Configuration',
+                descriptionText:
+                    'Configure Employee Types (Company Employee, External Employee, Intern / Trainee, '
+                    'Temporary / Seasonal, Consultant, or custom types). New types appear in filters and collapsible groups across Employees and Attendance.',
+              ),
+            ),
+          ),
+        ),
       if (canAccessWageBasedPay)
         _buildConfigItem(
           'Wage-Based Pay',
@@ -448,6 +496,7 @@ class ConfigScreen extends StatelessWidget {
           ),
         ),
       if (isSys ||
+          company.hasSuperAdminAuthority ||
           company.hasPermission('hr', 'manage') ||
           company.hasLookupPermission('Job Work Type', 'view') ||
           company.hasLookupPermission('Job Work Type', 'manage') ||
@@ -534,7 +583,7 @@ class ConfigScreen extends StatelessWidget {
             _buildCategoryCard(
               context,
               'HR & Payroll',
-              'Wage types, job work types, base rates, and payroll master data',
+              'Designations, employee types, wage types, and job work types',
               Icons.badge_outlined,
               hrItems,
             ),
@@ -666,6 +715,94 @@ class WageBasedPayTab extends StatelessWidget {
   }
 }
 
+class _DialogCleanupScope extends StatefulWidget {
+  final VoidCallback onDispose;
+  final Widget child;
+  const _DialogCleanupScope({required this.onDispose, required this.child});
+
+  @override
+  State<_DialogCleanupScope> createState() => _DialogCleanupScopeState();
+}
+
+class _DialogCleanupScopeState extends State<_DialogCleanupScope> {
+  @override
+  void dispose() {
+    widget.onDispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
+class HrLookupConfigScreen extends StatelessWidget {
+  final String category;
+  final String title;
+  final String subtitle;
+  final String descriptionText;
+  final bool autoOpenAdd;
+
+  const HrLookupConfigScreen({
+    super.key,
+    required this.category,
+    required this.title,
+    required this.subtitle,
+    this.descriptionText = '',
+    this.autoOpenAdd = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(title),
+      ),
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+            color: isDark
+                ? Colors.teal.shade900.withValues(alpha: 0.28)
+                : Colors.teal.shade50,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  subtitle,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: isDark ? Colors.teal.shade200 : Colors.teal.shade800,
+                  ),
+                ),
+                if (descriptionText.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    descriptionText,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: isDark ? Colors.grey.shade300 : Colors.grey.shade700,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          Expanded(
+            child: AppConfigList(
+              category: category,
+              autoOpenAdd: autoOpenAdd,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 // --- Dynamic App Configuration Component ---
 class AppConfigList extends StatefulWidget {
   final String category;
@@ -680,6 +817,7 @@ class _AppConfigListState extends State<AppConfigList> {
   List<Map<String, dynamic>> _configs = [];
   bool _isLoading = true;
   String _search = '';
+  String _statusFilter = 'All';
 
   @override
   void initState() {
@@ -776,12 +914,27 @@ class _AppConfigListState extends State<AppConfigList> {
     String? dialogError;
     bool isSaving = false;
 
-    String? res;
-    try {
-      res = await showDialog<String>(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) => StatefulBuilder(
+    void disposeControllers() {
+      coordinator.dispose();
+      nameCtrl.dispose();
+      descCtrl.dispose();
+      sortOrderCtrl.dispose();
+      upiIdCtrl.dispose();
+      upiProviderCtrl.dispose();
+      transferRailCtrl.dispose();
+      bankNoteCtrl.dispose();
+      chequeTypeCtrl.dispose();
+      clearingDaysCtrl.dispose();
+      cardNetworkCtrl.dispose();
+      otherNoteCtrl.dispose();
+    }
+
+    final String? res = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => _DialogCleanupScope(
+        onDispose: disposeControllers,
+        child: StatefulBuilder(
           builder: (ctx, setDialogState) => AlertDialog(
             title: Text(item == null ? 'Add ${widget.category}' : 'Edit ${widget.category}'),
             content: SingleChildScrollView(
@@ -1046,6 +1199,18 @@ class _AppConfigListState extends State<AppConfigList> {
                     return;
                   }
                   final trimmed = nameCtrl.text.trim();
+                  final hasDup = _configs.any((c) {
+                    if (item != null && c['id'] == item['id']) return false;
+                    return (c['name'] ?? '').toString().trim().toLowerCase() ==
+                        trimmed.toLowerCase();
+                  });
+                  if (hasDup) {
+                    setDialogState(() {
+                      dialogError =
+                          '"$trimmed" already exists in ${widget.category}. Duplicate entries are not allowed.';
+                    });
+                    return;
+                  }
                   String? extraDataJson;
                   if (isPaymentMode) {
                     final upiVal = upiIdCtrl.text.trim();
@@ -1110,27 +1275,53 @@ class _AppConfigListState extends State<AppConfigList> {
             ],
           ),
         ),
-      );
-    } finally {
-      coordinator.dispose();
-      nameCtrl.dispose();
-      descCtrl.dispose();
-      sortOrderCtrl.dispose();
-      upiIdCtrl.dispose();
-      upiProviderCtrl.dispose();
-      transferRailCtrl.dispose();
-      bankNoteCtrl.dispose();
-      chequeTypeCtrl.dispose();
-      clearingDaysCtrl.dispose();
-      cardNetworkCtrl.dispose();
-      otherNoteCtrl.dispose();
-    }
+      ),
+    );
 
     if (res != null) {
       _loadData();
       return res;
     }
     return null;
+  }
+
+  Future<void> _toggleStatus(Map<String, dynamic> item) async {
+    final bool currentlyActive =
+        (item['status'] ?? 'Active').toString().trim().toLowerCase() == 'active';
+    final String nextStatus = currentlyActive ? 'Inactive' : 'Active';
+    final messenger = ScaffoldMessenger.of(context);
+    final api = Provider.of<ApiService>(context, listen: false);
+    try {
+      await api.updateAppConfiguration(item['id'], {
+        'category': widget.category,
+        'name': item['name'],
+        'description': item['description'],
+        'sort_order': item['sort_order'] ?? 0,
+        'status': nextStatus,
+        if (item['extra_data'] != null) 'extra_data': item['extra_data'],
+      });
+      await _loadData();
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              '"${item['name']}" marked as $nextStatus.',
+            ),
+            backgroundColor: currentlyActive ? Colors.orange.shade700 : Colors.teal,
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text('Failed to update status: ${e.toString().replaceFirst('Exception: ', '')}'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    }
   }
 
   Future<void> _deleteConfig(Map<String, dynamic> item) async {
@@ -1163,27 +1354,35 @@ class _AppConfigListState extends State<AppConfigList> {
   @override
   Widget build(BuildContext context) {
     final company = Provider.of<CompanyProvider>(context);
-    final canManage = company.isSuperAdmin ||
-        company.hasLookupPermission(widget.category, 'manage') ||
-        company.hasLookupPermission(widget.category, 'create') ||
-        company.hasPermission('settings.lookups', 'manage');
+    final canManage = !company.isReadOnly &&
+        (company.isSuperAdmin ||
+            company.hasSuperAdminAuthority ||
+            company.hasLookupPermission(widget.category, 'manage') ||
+            company.hasLookupPermission(widget.category, 'create') ||
+            company.hasPermission('settings.lookups', 'manage'));
 
-    final filtered = _configs
-        .where(
-          (c) => (c['name'] ?? '').toString().toLowerCase().contains(
+    final filtered = _configs.where((c) {
+      final matchesSearch = (c['name'] ?? '').toString().toLowerCase().contains(
             _search.toLowerCase(),
-          ),
-        )
-        .toList();
+          ) ||
+          (c['description'] ?? '').toString().toLowerCase().contains(
+            _search.toLowerCase(),
+          );
+      if (!matchesSearch) return false;
+      if (_statusFilter == 'All') return true;
+      final stat = (c['status'] ?? 'Active').toString().trim().toLowerCase();
+      return stat == _statusFilter.toLowerCase();
+    }).toList();
 
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
           child: Row(
             children: [
               Expanded(
                 child: TextField(
+                  key: Key('app_config_search_${widget.category.toLowerCase().replaceAll(' ', '_')}'),
                   decoration: const InputDecoration(
                     prefixIcon: Icon(Icons.search),
                     hintText: 'Search...',
@@ -1194,14 +1393,34 @@ class _AppConfigListState extends State<AppConfigList> {
                 ),
               ),
               if (canManage) ...[
-                const SizedBox(width: 12),
+                const SizedBox(width: 10),
                 ElevatedButton.icon(
+                  key: Key('app_config_add_${widget.category.toLowerCase().replaceAll(' ', '_')}'),
                   onPressed: () => _showAddEditDialog(),
                   icon: const Icon(Icons.add),
                   label: const Text('Add'),
                 ),
               ],
             ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: ['All', 'Active', 'Inactive'].map((f) {
+                final selected = _statusFilter == f;
+                return ChoiceChip(
+                  label: Text(f, style: const TextStyle(fontSize: 12)),
+                  selected: selected,
+                  onSelected: (_) => setState(() => _statusFilter = f),
+                  visualDensity: VisualDensity.compact,
+                );
+              }).toList(),
+            ),
           ),
         ),
         Expanded(
@@ -1268,7 +1487,10 @@ class _AppConfigListState extends State<AppConfigList> {
                               Text(desc, style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
                             ],
                             const SizedBox(height: 4),
-                            Row(
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
                                 Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -1286,8 +1508,7 @@ class _AppConfigListState extends State<AppConfigList> {
                                     ),
                                   ),
                                 ),
-                                if (pmModeType.isNotEmpty) ...[
-                                  const SizedBox(width: 6),
+                                if (pmModeType.isNotEmpty)
                                   Container(
                                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                     decoration: BoxDecoration(
@@ -1300,14 +1521,11 @@ class _AppConfigListState extends State<AppConfigList> {
                                       style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.indigo.shade800),
                                     ),
                                   ),
-                                ],
-                                if (sortOrder != null) ...[
-                                  const SizedBox(width: 8),
+                                if (sortOrder != null)
                                   Text(
                                     'Order: $sortOrder',
                                     style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
                                   ),
-                                ],
                               ],
                             ),
                             if (pmSummaryParts.isNotEmpty) ...[
@@ -1324,12 +1542,33 @@ class _AppConfigListState extends State<AppConfigList> {
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   IconButton(
-                                    icon: const Icon(Icons.edit, color: Colors.blue),
+                                    key: Key('app_config_toggle_${item['id']}'),
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                                    visualDensity: VisualDensity.compact,
+                                    icon: Icon(
+                                      isActive ? Icons.toggle_on : Icons.toggle_off,
+                                      color: isActive ? Colors.green.shade700 : Colors.grey.shade600,
+                                      size: 26,
+                                    ),
+                                    onPressed: () => _toggleStatus(item),
+                                    tooltip: isActive ? 'Deactivate' : 'Activate',
+                                  ),
+                                  IconButton(
+                                    key: Key('app_config_edit_${item['id']}'),
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                                    visualDensity: VisualDensity.compact,
+                                    icon: const Icon(Icons.edit, color: Colors.blue, size: 20),
                                     onPressed: () => _showAddEditDialog(item),
                                     tooltip: 'Edit',
                                   ),
                                   IconButton(
-                                    icon: const Icon(Icons.delete_outline, color: Colors.red),
+                                    key: Key('app_config_delete_${item['id']}'),
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                                    visualDensity: VisualDensity.compact,
+                                    icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
                                     onPressed: () => _deleteConfig(item),
                                     tooltip: 'Delete',
                                   ),
@@ -2078,12 +2317,17 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
     String? dialogError;
     bool isSaving = false;
 
-    String? res;
-    try {
-      res = await showDialog<String>(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) => StatefulBuilder(
+    void disposeControllers() {
+      coordinator.dispose();
+      nameCtrl.dispose();
+    }
+
+    final String? res = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => _DialogCleanupScope(
+        onDispose: disposeControllers,
+        child: StatefulBuilder(
           builder: (ctx, setDialogState) => AlertDialog(
             title: Text(isEdit ? "Edit Product Type" : "Add Product Type"),
             content: SingleChildScrollView(
@@ -2183,11 +2427,8 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
             ],
           ),
         ),
-      );
-    } finally {
-      coordinator.dispose();
-      nameCtrl.dispose();
-    }
+      ),
+    );
 
     if (res != null) {
       _loadTypes();
@@ -2773,12 +3014,18 @@ class _JobTypesTabState extends State<JobTypesTab> {
     String? dialogError;
     bool isSaving = false;
 
-    String? res;
-    try {
-      res = await showDialog<String>(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) => StatefulBuilder(
+    void disposeControllers() {
+      coordinator.dispose();
+      nameCtrl.dispose();
+      remarksCtrl.dispose();
+    }
+
+    final String? res = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => _DialogCleanupScope(
+        onDispose: disposeControllers,
+        child: StatefulBuilder(
           builder: (ctx, setDialogState) => AlertDialog(
             title: Text(isEdit ? "Edit Job Work Type" : "Add Job Work Type"),
             content: SingleChildScrollView(
@@ -2890,12 +3137,8 @@ class _JobTypesTabState extends State<JobTypesTab> {
             ],
           ),
         ),
-      );
-    } finally {
-      coordinator.dispose();
-      nameCtrl.dispose();
-      remarksCtrl.dispose();
-    }
+      ),
+    );
 
     if (res != null) {
       await _loadTypes();

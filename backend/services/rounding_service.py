@@ -2,9 +2,9 @@
 Shared Global Round-Off Configuration & Deterministic Rounding Engine
 ===================================================================
 Provides consistent 3-part configurable rounding across backend & frontend for:
-  1. HR & Employees -> Conversion Rate (`round_off_conversion_rate`)
-  2. HR & Employees -> Payroll -> Permission Deduction (`round_off_permission_deduction`)
-  3. HR & Employees -> Payroll -> Final Net Salary (`round_off_final_net_salary`)
+  1. HR & Payroll -> Conversion Rate (`round_off_conversion_rate`)
+  2. HR & Payroll -> Payroll -> Permission Deduction (`round_off_permission_deduction`)
+  3. HR & Payroll -> Payroll -> Final Net Salary (`round_off_final_net_salary`)
   4. Billing & Operations -> Purchases -> Purchase Total (`round_off_purchase_total`)
   5. Billing & Operations -> Sales -> Sales Total (`round_off_sales_total`)
 
