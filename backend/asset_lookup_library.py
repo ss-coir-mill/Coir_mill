@@ -1560,5 +1560,20 @@ ASSET_LOOKUP_FIELDS: List[Dict[str, Any]] = [
         "is_system_default": False,
         "options": None,
     },
+    {
+        "category": "Common Asset Fields",
+        "subtype": "All",
+        "section_name": "Visual Identity & Photos",
+        "field_name": "Asset Picture",
+        "field_code": "asset_picture",
+        "display_label": "Asset Picture",
+        "description": "Primary asset photo/image shown in Asset List, Asset Details, and Expiry Alerts (supports upload, camera capture, preview, and download)",
+        "data_type": "asset_picture",
+        "input_control": "asset_picture",
+        "unit": None,
+        "is_required_by_default": False,
+        "is_system_default": True,
+        "options": None,
+    },
 ]
 

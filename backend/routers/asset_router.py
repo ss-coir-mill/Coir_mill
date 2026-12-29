@@ -128,6 +128,8 @@ class AssetOut(BaseModel):
     assigned_to_id: Optional[int] = None
     assigned_to_name: Optional[str] = None
     primary_image_id: Optional[int] = None
+    picture_url: Optional[str] = None
+    category_icon: Optional[str] = None
     notes: Optional[str] = None
     is_active: bool
     created_at: Optional[datetime] = None
@@ -362,6 +364,8 @@ def list_assets(
                 assigned_to_id=a.assigned_to_id,
                 assigned_to_name=emp_map.get(a.assigned_to_id),
                 primary_image_id=a.primary_image_id,
+                picture_url=f"/api/v1/assets/{a.id}/picture?v={a.primary_image_id}" if a.primary_image_id else None,
+                category_icon=t.icon if t else "category",
                 notes=a.notes,
                 is_active=a.is_active,
                 created_at=a.created_at,
@@ -480,6 +484,36 @@ def create_asset(
     db.commit()
     db.refresh(new_asset)
 
+    try:
+        from services.inapp_notification_service import InAppNotificationService
+        from routers.dashboard_router import invalidate_dashboard_cache
+        InAppNotificationService.emit_record_activity(
+            db,
+            actor=current_user,
+            module="Asset Management",
+            section="Assets",
+            action="Created",
+            entity_type="universal_assets",
+            entity_id=new_asset.id,
+            entity_name=f"{new_asset.name} ({new_asset.asset_code})",
+            company_id=company_id,
+            after_state={
+                "name": new_asset.name,
+                "status": new_asset.status,
+                "location": new_asset.location,
+                "purchase_cost": new_asset.purchase_cost,
+            },
+            fallback_icon=asset_type.icon if asset_type else "category",
+            target_route="assets.detail",
+            target_params={"asset_id": new_asset.id, "company_id": company_id},
+            required_permission="assets.view",
+            event_key=f"asset_created:{company_id}:{new_asset.id}",
+            commit=True,
+        )
+        invalidate_dashboard_cache(company_id)
+    except Exception:
+        pass
+
     return get_asset_detail(new_asset.id, company_id, current_user, db)
 
 
@@ -569,6 +603,8 @@ def get_asset_detail(
         assigned_to_id=asset.assigned_to_id,
         assigned_to_name=employee_name,
         primary_image_id=asset.primary_image_id,
+        picture_url=f"/api/v1/assets/{asset.id}/picture?v={asset.primary_image_id}" if asset.primary_image_id else None,
+        category_icon=asset_type.icon if asset_type else "category",
         notes=asset.notes,
         is_active=asset.is_active,
         created_at=asset.created_at,
@@ -605,6 +641,13 @@ def update_asset(
     if not asset:
         raise HTTPException(status_code=404, detail="Asset not found.")
 
+    before_snapshot = {
+        "name": asset.name,
+        "status": asset.status,
+        "location": asset.location,
+        "purchase_cost": asset.purchase_cost,
+        "model": asset.model,
+    }
     try:
         # Check code uniqueness if changing asset_code
         if payload.asset_code and payload.asset_code.strip() != asset.asset_code:
@@ -674,6 +717,37 @@ def update_asset(
         db.commit()
         db.refresh(asset)
         VerificationLockGuard.apply_post_mutation_transition("universal_assets", asset.id)
+        try:
+            from services.inapp_notification_service import InAppNotificationService
+            from routers.dashboard_router import invalidate_dashboard_cache
+            InAppNotificationService.emit_record_activity(
+                db,
+                actor=current_user,
+                module="Asset Management",
+                section="Assets",
+                action="Updated",
+                entity_type="universal_assets",
+                entity_id=asset.id,
+                entity_name=f"{asset.name} ({asset.asset_code})",
+                company_id=company_id,
+                before_state=before_snapshot,
+                after_state={
+                    "name": asset.name,
+                    "status": asset.status,
+                    "location": asset.location,
+                    "purchase_cost": asset.purchase_cost,
+                    "model": asset.model,
+                },
+                media_url=f"/api/v1/assets/{asset.id}/picture?v={asset.primary_image_id}" if asset.primary_image_id else None,
+                fallback_icon="category",
+                target_route="assets.detail",
+                target_params={"asset_id": asset.id, "company_id": company_id},
+                required_permission="assets.view",
+                commit=True,
+            )
+            invalidate_dashboard_cache(company_id)
+        except Exception:
+            pass
         return get_asset_detail(asset.id, company_id, current_user, db)
     except HTTPException:
         db.rollback()
@@ -710,6 +784,13 @@ def delete_asset(
     if not asset:
         raise HTTPException(status_code=404, detail="Asset not found.")
 
+    before_snapshot = {
+        "name": asset.name,
+        "status": asset.status,
+        "location": asset.location,
+        "purchase_cost": asset.purchase_cost,
+        "model": asset.model,
+    }
     try:
         from services.audit_recycle_service import archive_to_recycle_bin
         maint_count = db.query(AssetMaintenanceRecord).filter(AssetMaintenanceRecord.asset_id == asset_id).count()
@@ -1123,6 +1204,219 @@ def update_asset_document(
     db.commit()
     db.refresh(doc)
     return {"status": "success", "message": "Document updated successfully."}
+
+
+_ALLOWED_PICTURE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}
+_MAX_ASSET_PICTURE_BYTES = 5 * 1024 * 1024
+
+
+@router.post("/{asset_id}/picture")
+def upload_asset_picture(
+    asset_id: int,
+    file: UploadFile = File(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    """Upload or replace an asset's primary picture cleanly with image type/size validation."""
+    _verify_asset_access(db, current_user, company_id, "edit")
+    asset = db.query(UniversalAsset).filter(
+        UniversalAsset.id == asset_id,
+        UniversalAsset.company_id == company_id,
+    ).first()
+    if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found.")
+
+    orig_name = os.path.basename(file.filename or "asset_picture.jpg")
+    ext = os.path.splitext(orig_name)[1].lower()
+    ctype = (file.content_type or "").lower()
+    if ext not in _ALLOWED_PICTURE_EXTS and not ctype.startswith("image/"):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid image file type. Allowed formats: JPG, JPEG, PNG, WEBP, GIF, BMP.",
+        )
+
+    raw_bytes = file.file.read()
+    size_bytes = len(raw_bytes)
+    if size_bytes == 0:
+        raise HTTPException(status_code=400, detail="Uploaded picture file is empty.")
+    if size_bytes > _MAX_ASSET_PICTURE_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail="Asset Picture exceeds 5 MB size limit.",
+        )
+
+    sha256 = hashlib.sha256(raw_bytes).hexdigest()
+    prev_pics = db.query(UniversalAssetDocument).filter(
+        UniversalAssetDocument.asset_id == asset.id,
+        UniversalAssetDocument.company_id == company_id,
+        UniversalAssetDocument.document_category == "Asset Picture",
+        UniversalAssetDocument.is_current_version == True,
+    ).all()
+    next_ver = 1
+    for p in prev_pics:
+        p.is_current_version = False
+        next_ver = max(next_ver, (p.version_number or 1) + 1)
+
+    media_type = _infer_asset_doc_mime_type(orig_name, file.content_type or "image/jpeg")
+    doc = UniversalAssetDocument(
+        company_id=company_id,
+        asset_id=asset.id,
+        document_category="Asset Picture",
+        title="Asset Picture",
+        file_name=orig_name,
+        file_size=size_bytes,
+        mime_type=media_type,
+        sha256_hash=sha256,
+        version_number=next_ver,
+        is_current_version=True,
+        verification_status="Verified",
+        is_active=True,
+    )
+    db.add(doc)
+    db.flush()
+
+    db.add(AssetDocumentBlob(
+        document_id=doc.id,
+        blob_data=raw_bytes,
+        chunk_count=1,
+        is_compressed=False,
+    ))
+    old_pic_id = asset.primary_image_id
+    asset.primary_image_id = doc.id
+    asset.updated_at = datetime.utcnow()
+
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="ASSET_PICTURE_UPLOAD",
+        entity_type="universal_assets",
+        entity_id=asset.id,
+        company_id=company_id,
+        before_state={"primary_image_id": old_pic_id},
+        after_state={"primary_image_id": doc.id, "file_name": orig_name, "file_size": size_bytes},
+    )
+    db.commit()
+
+    pic_url = f"/api/v1/assets/{asset.id}/picture?v={doc.id}"
+    try:
+        from services.inapp_notification_service import InAppNotificationService
+        from routers.dashboard_router import invalidate_dashboard_cache
+        InAppNotificationService.emit_record_activity(
+            db,
+            actor=current_user,
+            module="Asset Management",
+            section="Asset Picture",
+            action="Updated" if old_pic_id else "Added",
+            entity_type="universal_assets",
+            entity_id=asset.id,
+            entity_name=f"{asset.name} ({asset.asset_code})",
+            company_id=company_id,
+            summary_text=f"{getattr(current_user, 'name', None) or current_user.username} updated the picture for {asset.name} ({asset.asset_code}).",
+            media_url=pic_url,
+            fallback_icon="image",
+            target_route="assets.detail",
+            target_params={"asset_id": asset.id, "company_id": company_id},
+            required_permission="assets.view",
+            commit=True,
+        )
+        invalidate_dashboard_cache(company_id)
+    except Exception:
+        pass
+
+    return {
+        "status": "success",
+        "asset_id": asset.id,
+        "primary_image_id": doc.id,
+        "picture_url": pic_url,
+        "file_name": doc.file_name,
+        "file_size": doc.file_size,
+    }
+
+
+@router.get("/{asset_id}/picture")
+def get_asset_picture(
+    asset_id: int,
+    download: bool = Query(False),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    """Stream the primary picture for an asset cleanly with inline preview or attachment download."""
+    _verify_asset_access(db, current_user, company_id, "view")
+    asset = db.query(UniversalAsset).filter(
+        UniversalAsset.id == asset_id,
+        UniversalAsset.company_id == company_id,
+    ).first()
+    if not asset or not asset.primary_image_id:
+        raise HTTPException(status_code=404, detail="Asset picture not found.")
+
+    doc = db.query(UniversalAssetDocument).filter(
+        UniversalAssetDocument.id == asset.primary_image_id,
+        UniversalAssetDocument.asset_id == asset.id,
+        UniversalAssetDocument.company_id == company_id,
+        UniversalAssetDocument.is_active == True,
+    ).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Asset picture document not found.")
+
+    blob = db.query(AssetDocumentBlob).filter(AssetDocumentBlob.document_id == doc.id).first()
+    if not blob:
+        raise HTTPException(status_code=404, detail="Asset picture payload not found.")
+
+    disposition = "attachment" if download else "inline"
+    safe_name = os.path.basename(doc.file_name or "asset_picture.jpg").replace('"', '')
+    media_type = _infer_asset_doc_mime_type(doc.file_name, doc.mime_type)
+    return Response(
+        content=blob.blob_data,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'{disposition}; filename="{safe_name}"',
+            "Cache-Control": "private, max-age=300",
+        },
+    )
+
+
+@router.delete("/{asset_id}/picture", status_code=status.HTTP_200_OK)
+def delete_asset_picture(
+    asset_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    """Clear the active picture reference on an asset non-destructively (soft-deletes active picture doc)."""
+    _verify_asset_access(db, current_user, company_id, "edit")
+    asset = db.query(UniversalAsset).filter(
+        UniversalAsset.id == asset_id,
+        UniversalAsset.company_id == company_id,
+    ).first()
+    if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found.")
+
+    old_pic_id = asset.primary_image_id
+    if old_pic_id:
+        doc = db.query(UniversalAssetDocument).filter(
+            UniversalAssetDocument.id == old_pic_id,
+            UniversalAssetDocument.asset_id == asset.id,
+        ).first()
+        if doc:
+            doc.is_active = False
+            doc.is_current_version = False
+            doc.updated_at = datetime.utcnow()
+        asset.primary_image_id = None
+        asset.updated_at = datetime.utcnow()
+        GovernanceAuditHook.record_audit(
+            db=db,
+            actor=current_user,
+            action="ASSET_PICTURE_REMOVE",
+            entity_type="universal_assets",
+            entity_id=asset.id,
+            company_id=company_id,
+            before_state={"primary_image_id": old_pic_id},
+            after_state={"primary_image_id": None},
+        )
+        db.commit()
+    return {"status": "ok", "asset_id": asset.id, "primary_image_id": None}
 
 
 @router.delete("/{asset_id}/documents/{doc_id}", status_code=status.HTTP_200_OK)

@@ -425,6 +425,18 @@ def update_published_app_version(
             )
         )
     db.commit()
+    try:
+        from services.inapp_notification_service import InAppNotificationService
+        InAppNotificationService.emit_app_update_notification(
+            db,
+            version=new_meta["latest_version"],
+            build_number=new_meta["build_number"],
+            release_notes=new_meta["release_notes"],
+            actor=current_user,
+            commit=True,
+        )
+    except Exception:
+        pass
     return {"status": "updated", **new_meta}
 
 
@@ -826,6 +838,19 @@ def _run_vps_job_worker(
                 deployed_commit=res.get("deployed_commit"),
                 rollback_verified=res.get("rollback_verified"),
             )
+            if action == "deploy" and state == "succeeded":
+                try:
+                    from services.inapp_notification_service import InAppNotificationService
+                    meta = _resolve_release_metadata(db)
+                    InAppNotificationService.emit_app_update_notification(
+                        db,
+                        version=str(meta.get("latest_version") or "1.0.22").lstrip("vV"),
+                        build_number=int(meta.get("build_number") or 1),
+                        release_notes=str(meta.get("release_notes") or ""),
+                        commit=True,
+                    )
+                except Exception:
+                    pass
     except Exception as exc:
         _save_vps_state_and_audit(
             db,

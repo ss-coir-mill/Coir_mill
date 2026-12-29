@@ -18,6 +18,7 @@ from routers import (
     auth_router, config_router, hr_router, inventory_router, sales_router,
     vendor_router, product_type_router, ledger_router, sync_router,
     document_router, organisation_router, role_router, audit_router, notification_router,
+    inapp_notification_router, dashboard_router,
     asset_config_router, asset_router, asset_maintenance_router, asset_report_router,
     app_update_router, financial_period_router, party_router
 )
@@ -111,6 +112,8 @@ app.include_router(organisation_router.router)
 app.include_router(role_router.router)
 app.include_router(audit_router.router)
 app.include_router(notification_router.router)
+app.include_router(inapp_notification_router.router)
+app.include_router(dashboard_router.router)
 app.include_router(asset_config_router.router)
 app.include_router(asset_router.router)
 app.include_router(asset_maintenance_router.router)
@@ -290,15 +293,27 @@ def debug_db(_: models.User = Depends(_require_debug_access)):
 import asyncio
 
 async def background_notification_health_loop():
-    """Automated provider health monitoring every 5 minutes (300 seconds) - Decision 85"""
+    """Automated provider health monitoring & asset expiry reminder sync every 5 minutes."""
+    tick = 0
     while True:
         try:
             await asyncio.sleep(300)
+            tick += 1
             from services.notification_provider_service import NotificationProviderService
+            from services.inapp_notification_service import InAppNotificationService
             from database import SessionLocal
             db = SessionLocal()
             try:
                 NotificationProviderService.run_all_health_checks(db)
+                # Sync asset expiry notifications every ~15 minutes (cooldown-guarded)
+                if tick % 3 == 1:
+                    comp_ids = [
+                        row[0] for row in db.query(models.Company.id).filter(
+                            models.Company.is_active == True
+                        ).all()
+                    ]
+                    for cid in comp_ids:
+                        InAppNotificationService.sync_asset_expiry_notifications(db, cid)
             finally:
                 db.close()
         except asyncio.CancelledError:

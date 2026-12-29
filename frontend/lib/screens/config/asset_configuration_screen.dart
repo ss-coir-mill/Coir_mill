@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../../services/asset_config_service.dart';
 import '../../services/format_service.dart';
+import '../../services/inapp_notification_service.dart';
 import '../../widgets/styled_tab_bar.dart';
 import '../../widgets/form_validation_helper.dart';
 import 'asset_category_create_screen.dart';
@@ -1204,6 +1205,11 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                 tooltip: 'Admin Core Field Defaults',
                 onPressed: _showAdminCoreFieldsDialog,
               ),
+            IconButton(
+              icon: const Icon(Icons.notifications_active_outlined),
+              tooltip: 'Expiry Reminder Intervals',
+              onPressed: _showExpiryReminderIntervalsDialog,
+            ),
             if (!isCompactBar)
               Padding(
                 padding: const EdgeInsets.only(right: 12),
@@ -1728,6 +1734,7 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                                 const DropdownMenuItem(value: 'boolean', child: Text('Boolean (Yes/No)')),
                                 const DropdownMenuItem(value: 'textarea', child: Text('Textarea / Long text')),
                                 const DropdownMenuItem(value: 'gps', child: Text('GPS Coordinates')),
+                                const DropdownMenuItem(value: 'asset_picture', child: Text('Asset Picture')),
                               ],
                               validator: (v) => AppValidators.requiredDropdown(v, 'Data Type'),
                               onChanged: (val) {
@@ -2047,6 +2054,7 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                                   const DropdownMenuItem(value: 'boolean', child: Text('Boolean (Yes/No)')),
                                   const DropdownMenuItem(value: 'textarea', child: Text('Textarea')),
                                   const DropdownMenuItem(value: 'gps', child: Text('GPS Coordinates')),
+                                  const DropdownMenuItem(value: 'asset_picture', child: Text('Asset Picture')),
                                 ],
                                 validator: (v) => AppValidators.requiredDropdown(v, 'Data Type'),
                                 onChanged: (val) {
@@ -2253,6 +2261,131 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
           SnackBar(content: Text('Failed to toggle status: $e'), backgroundColor: Colors.red),
         );
       }
+    }
+  }
+
+  Future<void> _showExpiryReminderIntervalsDialog() async {
+    final current = await InAppNotificationFeed.instance.getExpiryReminderIntervals();
+    if (!mounted) return;
+    final selected = Set<int>.from(current);
+    final customCtrl = TextEditingController();
+    final presets = [60, 45, 30, 15, 7, 3, 1];
+    for (final d in current) {
+      if (!presets.contains(d) && d > 0) presets.add(d);
+    }
+    presets.sort((a, b) => b.compareTo(a));
+
+    final saved = await showDialog<List<int>>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) => AlertDialog(
+          title: Row(
+            children: [
+              Icon(Icons.notifications_active_outlined, color: Colors.deepOrange.shade700),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text('Expiry Reminder Intervals', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              ),
+            ],
+          ),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Choose how many days before an asset or document expires Trakly should send reminder notifications (expiry day and overdue reminders are always tracked).',
+                  style: TextStyle(fontSize: 12.5, color: Colors.black87),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: presets.map((day) {
+                    final on = selected.contains(day);
+                    return FilterChip(
+                      label: Text('$day day${day == 1 ? '' : 's'} before'),
+                      selected: on,
+                      selectedColor: Colors.teal.shade100,
+                      onSelected: (v) {
+                        setDlgState(() {
+                          if (v) {
+                            selected.add(day);
+                          } else {
+                            selected.remove(day);
+                          }
+                        });
+                      },
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: customCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                          labelText: 'Add Custom Days Before',
+                          hintText: 'e.g. 10',
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton(
+                      onPressed: () {
+                        final val = int.tryParse(customCtrl.text.trim());
+                        if (val != null && val > 0 && val <= 365) {
+                          setDlgState(() {
+                            if (!presets.contains(val)) {
+                              presets.add(val);
+                              presets.sort((a, b) => b.compareTo(a));
+                            }
+                            selected.add(val);
+                            customCtrl.clear();
+                          });
+                        }
+                      },
+                      child: const Text('Add'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: selected.isEmpty
+                  ? null
+                  : () {
+                      final list = selected.toList()..sort((a, b) => b.compareTo(a));
+                      Navigator.pop(ctx, list);
+                    },
+              child: const Text('Save Intervals'),
+            ),
+          ],
+        ),
+      ),
+    ).whenComplete(() => customCtrl.dispose());
+
+    if (saved != null && mounted) {
+      final ok = await InAppNotificationFeed.instance.saveExpiryReminderIntervals(saved);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            ok
+                ? 'Expiry reminder intervals saved (${saved.join(', ')} days).'
+                : 'Failed to save expiry reminder intervals.',
+          ),
+          backgroundColor: ok ? Colors.green : Colors.red,
+        ),
+      );
     }
   }
 

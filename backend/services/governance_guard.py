@@ -556,6 +556,25 @@ class GovernanceAuditHook:
                 status_code=500,
                 detail=f"Audit logging failed: {e}. Mutation aborted under fail-closed security policy."
             ) from e
+        # Emit non-blocking centralized activity notification inside savepoint
+        try:
+            from services.inapp_notification_service import emit_from_audit_hook
+            emit_from_audit_hook(
+                db,
+                action=action,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                company_id=company_id,
+                organisation_id=organisation_id,
+                module_name=module_name,
+                entity_label=entity_label,
+                summary_text=summary_text,
+                actor=actor,
+                before_state=norm_before if isinstance(norm_before, dict) else None,
+                after_state=norm_after if isinstance(norm_after, dict) else None,
+            )
+        except Exception:
+            pass
         # Note: Atomic with caller transaction; do NOT call db.commit() here
         return audit_entry
 

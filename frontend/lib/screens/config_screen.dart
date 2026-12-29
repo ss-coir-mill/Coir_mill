@@ -8,6 +8,7 @@ import '../services/api_service.dart';
 import '../services/sync_service.dart';
 import '../widgets/appearance_format_settings_sections.dart';
 import '../widgets/custom_scaffold.dart';
+import '../widgets/device_permission_onboarding_dialog.dart';
 import '../widgets/form_validation_helper.dart';
 import '../widgets/remark_display.dart';
 import '../widgets/styled_tab_bar.dart';
@@ -244,6 +245,17 @@ class ConfigScreen extends StatelessWidget {
             MaterialPageRoute(builder: (_) => const NotificationProviderDashboardScreen()),
           ),
         ),
+      _buildConfigItem(
+        'Device Permissions',
+        Icons.security_update_good_outlined,
+        () => showDialog(
+          context: context,
+          builder: (_) => DevicePermissionOnboardingDialog(
+            username: company.currentUsername,
+            isFirstLoginFlow: false,
+          ),
+        ),
+      ),
       if (isSys)
         _buildConfigItem(
           'Cloud Database & Sync',

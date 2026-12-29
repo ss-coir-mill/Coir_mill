@@ -4,11 +4,14 @@ import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../services/format_service.dart';
 import '../services/app_update_service.dart';
+import '../services/inapp_notification_service.dart';
 import '../services/sync_service.dart';
 import 'app_update_dialog.dart';
 import 'styled_tab_bar.dart';
 import '../providers/company_provider.dart';
 import '../screens/dashboard_screen.dart';
+import '../screens/organization_dashboard_screen.dart';
+import '../screens/notifications_center_screen.dart';
 import '../screens/config_screen.dart';
 import '../screens/login_screen.dart';
 import '../screens/company_select_screen.dart';
@@ -82,6 +85,8 @@ class _CustomScaffoldState extends State<CustomScaffold> {
         listen: false,
       ).fetchCompanyInfo(api);
       api.loadAppConfigurationsCache();
+      final cid = Provider.of<CompanyProvider>(context, listen: false).currentCompanyId;
+      InAppNotificationFeed.instance.retainPolling(companyId: cid);
     });
 
     // Auto-refresh screen when new cloud data is downloaded
@@ -98,6 +103,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
 
   @override
   void dispose() {
+    InAppNotificationFeed.instance.releasePolling();
     if (_dataChangeListener != null) {
       SyncService.dataChangeNotifier.removeListener(_dataChangeListener!);
     }
@@ -439,6 +445,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
             );
           },
         ),
+      const _NotificationBellButton(),
       const _UserInfoButton(),
     ];
 
@@ -651,6 +658,25 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                 },
               ),
             ],
+            if (company.currentCompanyId != null || company.isOrgAdmin || company.hasSuperAdminAuthority)
+              _buildDrawerItem(
+                icon: Icons.dashboard_outlined,
+                label: "Dashboard",
+                color: Colors.teal.shade700,
+                onTap: () => _navigate(
+                  context,
+                  company.currentCompanyId != null
+                      ? const DashboardScreen()
+                      : const OrganizationDashboardScreen(),
+                ),
+              ),
+            if (company.isOrgAdmin || company.hasSuperAdminAuthority)
+              _buildDrawerItem(
+                icon: Icons.domain_verification_outlined,
+                label: "Organization Dashboard",
+                color: Colors.indigo.shade700,
+                onTap: () => _navigate(context, const OrganizationDashboardScreen()),
+              ),
             if (company.canSwitchCompany || company.hasSuperAdminAuthority)
               _buildDrawerItem(
                 icon: Icons.swap_horiz,
@@ -914,6 +940,67 @@ class _CustomScaffoldState extends State<CustomScaffold> {
 // ─────────────────────────────────────────────────────────────────────────────
 // User Info Button — shows logged-in user / org / company / role in AppBar
 // ─────────────────────────────────────────────────────────────────────────────
+class _NotificationBellButton extends StatelessWidget {
+  const _NotificationBellButton();
+
+  @override
+  Widget build(BuildContext context) {
+    final feed = InAppNotificationFeed.instance;
+    return ListenableBuilder(
+      listenable: feed,
+      builder: (ctx, _) {
+        final count = feed.unreadCount;
+        return IconButton(
+          key: const Key('navbar_notification_bell'),
+          tooltip: count > 0 ? 'Notifications ($count unread)' : 'Notifications',
+          visualDensity: VisualDensity.compact,
+          padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 600 ? 4 : 8),
+          constraints: MediaQuery.sizeOf(context).width < 600
+              ? const BoxConstraints.tightFor(width: 34, height: 34)
+              : null,
+          onPressed: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const NotificationsCenterScreen()),
+            ).then((_) => feed.refreshUnreadCount(
+                  companyId: Provider.of<CompanyProvider>(context, listen: false).currentCompanyId,
+                ));
+          },
+          icon: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              const Icon(Icons.notifications_none, size: 22),
+              if (count > 0)
+                Positioned(
+                  right: -6,
+                  top: -5,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: Colors.red.shade600,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.white, width: 1),
+                    ),
+                    constraints: const BoxConstraints(minWidth: 16, minHeight: 15),
+                    child: Text(
+                      count > 99 ? '99+' : '$count',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
 class _UserInfoButton extends StatefulWidget {
   const _UserInfoButton();
 

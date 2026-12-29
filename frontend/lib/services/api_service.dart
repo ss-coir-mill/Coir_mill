@@ -20460,6 +20460,87 @@ class ApiService {
     } catch (_) {}
     return null;
   }
+
+  Future<void> saveLastContextForUser(
+    String username, {
+    int? companyId,
+    int? organisationId,
+  }) async {
+    final clean = username.trim().toLowerCase();
+    if (clean.isEmpty) return;
+    final prefs = await _getPrefs();
+    if (companyId != null && companyId > 0) {
+      await prefs.setInt('last_company_id_$clean', companyId);
+    }
+    if (organisationId != null && organisationId > 0) {
+      await prefs.setInt('last_org_id_$clean', organisationId);
+    }
+  }
+
+  Future<Map<String, int?>> getLastContextForUser(String username) async {
+    final clean = username.trim().toLowerCase();
+    if (clean.isEmpty) return {'company_id': null, 'organisation_id': null};
+    final prefs = await _getPrefs();
+    return {
+      'company_id': prefs.getInt('last_company_id_$clean'),
+      'organisation_id': prefs.getInt('last_org_id_$clean'),
+    };
+  }
+
+  Future<Map<String, dynamic>?> getCompanyDashboardSummary({int? companyId}) async {
+    try {
+      await initBaseUrl();
+      var headers = await _getAuthHeadersWithCompany(companyId: companyId);
+      final qp = companyId != null ? {'company_id': '$companyId'} : null;
+      final uri = Uri.parse('$_baseUrl/api/v1/dashboard/company-summary')
+          .replace(queryParameters: qp);
+      var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+      if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+        headers = await _getAuthHeadersWithCompany(companyId: companyId);
+        res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+      }
+      if (res.statusCode == 200) {
+        return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<Map<String, dynamic>?> getOrganizationDashboardSummary({int? organisationId}) async {
+    try {
+      await initBaseUrl();
+      var headers = await _getAuthHeadersWithCompany();
+      final qp = organisationId != null ? {'organisation_id': '$organisationId'} : null;
+      final uri = Uri.parse('$_baseUrl/api/v1/dashboard/organization-summary')
+          .replace(queryParameters: qp);
+      var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 25));
+      if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+        headers = await _getAuthHeadersWithCompany();
+        res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 25));
+      }
+      if (res.statusCode == 200) {
+        return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<Map<String, dynamic>?> getSystemDashboardSummary() async {
+    try {
+      await initBaseUrl();
+      var headers = await _getAuthHeadersWithCompany();
+      final uri = Uri.parse('$_baseUrl/api/v1/dashboard/system-summary');
+      var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+      if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+        headers = await _getAuthHeadersWithCompany();
+        res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+      }
+      if (res.statusCode == 200) {
+        return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+      }
+    } catch (_) {}
+    return null;
+  }
 }
 
 

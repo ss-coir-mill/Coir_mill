@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../screens/assets/asset_detail_screen.dart';
 import '../services/format_service.dart';
+import 'asset_picture_widget.dart';
 
 class ExpiryMilestoneMeta {
   final String key;
@@ -368,11 +369,24 @@ class _ExpiryNotificationTile extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           child: Row(
             children: [
-              CircleAvatar(
-                radius: 16,
-                backgroundColor: meta.color.withValues(alpha: 0.12),
-                child: Icon(_sourceIcon(src), size: 17, color: meta.color),
-              ),
+              if (item['asset_id'] != null)
+                AssetPictureThumbnail(
+                  assetId: item['asset_id'] is int
+                      ? item['asset_id'] as int
+                      : int.tryParse('${item['asset_id']}') ?? 0,
+                  primaryImageId: item['primary_image_id'] is int
+                      ? item['primary_image_id'] as int
+                      : int.tryParse('${item['primary_image_id'] ?? ''}'),
+                  categoryIcon: item['category_icon']?.toString(),
+                  size: 36,
+                  borderRadius: 8,
+                )
+              else
+                CircleAvatar(
+                  radius: 16,
+                  backgroundColor: meta.color.withValues(alpha: 0.12),
+                  child: Icon(_sourceIcon(src), size: 17, color: meta.color),
+                ),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(

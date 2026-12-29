@@ -1,4 +1,5 @@
 import 'maintenance_form_screen.dart';
+import '../../widgets/asset_picture_widget.dart';
 import '../../widgets/document_capture_helper.dart';
 import '../../providers/company_provider.dart';
 import 'package:flutter/material.dart';
@@ -152,6 +153,123 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
       fileName: fileName,
       mimeType: mimeType,
     );
+  }
+
+  Future<void> _showAssetPictureDialog() async {
+    final picId = _asset?['primary_image_id'] is int
+        ? _asset!['primary_image_id'] as int
+        : int.tryParse('${_asset?['primary_image_id'] ?? ''}');
+    if (picId == null) return;
+    final bytes = await _assetService.getAssetPictureBytes(widget.assetId, imageVersionId: picId);
+    if (!mounted || bytes == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not load asset picture.')),
+        );
+      }
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        clipBehavior: Clip.antiAlias,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 680,
+            maxHeight: MediaQuery.sizeOf(context).height * 0.82,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AppBar(
+                automaticallyImplyLeading: false,
+                title: Text('${_asset?['name'] ?? 'Asset'} Picture'),
+                actions: [
+                  IconButton(
+                    icon: const Icon(Icons.download),
+                    tooltip: 'Download Picture',
+                    onPressed: () async {
+                      await DocumentCaptureHelper.saveDocumentBytes(
+                        context,
+                        bytes: bytes,
+                        fileName: '${_asset?['asset_code'] ?? 'asset'}_picture.jpg',
+                        mimeType: 'image/jpeg',
+                      );
+                    },
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    onPressed: () => Navigator.pop(ctx),
+                  ),
+                ],
+              ),
+              Flexible(
+                child: InteractiveViewer(
+                  child: Image.memory(bytes, fit: BoxFit.contain),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _uploadOrReplacePicture({required bool fromCamera}) async {
+    final picked = await pickOrCaptureAssetPicture(context, fromCamera: fromCamera);
+    if (picked == null || !mounted) return;
+    try {
+      await _assetService.uploadAssetPicture(
+        assetId: widget.assetId,
+        fileName: picked.fileName,
+        fileBytes: picked.bytes,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Asset picture updated.'), backgroundColor: Colors.green),
+        );
+        await _loadAsset();
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Upload failed: ${e.toString().replaceFirst('Exception: ', '')}'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _removeAssetPicture() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Remove Asset Picture?'),
+        content: const Text('Are you sure you want to remove this asset picture?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      final deleted = await _assetService.deleteAssetPicture(widget.assetId);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(deleted ? 'Asset picture removed.' : 'Failed to remove asset picture.'),
+            backgroundColor: deleted ? Colors.green : Colors.red,
+          ),
+        );
+        if (deleted) await _loadAsset();
+      }
+    }
   }
 
   Future<void> _downloadDocument(Map<String, dynamic> doc) async {
@@ -745,19 +863,83 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
                     ],
                   ),
                   const SizedBox(height: 12),
-                  Text(
-                    _asset!['name'] ?? '',
-                    style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: (_asset!['primary_image_id'] != null)
+                            ? _showAssetPictureDialog
+                            : null,
+                        child: AssetPictureThumbnail(
+                          assetId: widget.assetId,
+                          primaryImageId: _asset!['primary_image_id'] is int
+                              ? _asset!['primary_image_id'] as int
+                              : int.tryParse('${_asset!['primary_image_id'] ?? ''}'),
+                          categoryIcon: _asset!['category_icon']?.toString(),
+                          size: 84,
+                          borderRadius: 12,
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _asset!['name'] ?? '',
+                              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Code: ${_asset!['asset_code']}',
+                              style: TextStyle(fontSize: 14, color: Colors.grey.shade700, fontWeight: FontWeight.w600),
+                            ),
+                            if (_asset!['description'] != null && _asset!['description'].toString().isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Text(_asset!['description'], style: TextStyle(color: Colors.grey.shade600, fontSize: 13)),
+                            ],
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                if (_asset!['primary_image_id'] != null)
+                                  ActionChip(
+                                    avatar: const Icon(Icons.zoom_in, size: 15),
+                                    label: const Text('View Photo', style: TextStyle(fontSize: 11.5)),
+                                    onPressed: _showAssetPictureDialog,
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                ActionChip(
+                                  avatar: const Icon(Icons.photo_library_outlined, size: 15),
+                                  label: Text(
+                                    _asset!['primary_image_id'] != null ? 'Replace Picture' : 'Choose Picture',
+                                    style: const TextStyle(fontSize: 11.5),
+                                  ),
+                                  onPressed: () => _uploadOrReplacePicture(fromCamera: false),
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                ActionChip(
+                                  avatar: const Icon(Icons.camera_alt_outlined, size: 15),
+                                  label: const Text('Take Picture', style: TextStyle(fontSize: 11.5)),
+                                  onPressed: () => _uploadOrReplacePicture(fromCamera: true),
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                if (_asset!['primary_image_id'] != null)
+                                  ActionChip(
+                                    avatar: const Icon(Icons.delete_outline, size: 15, color: Colors.red),
+                                    label: const Text('Remove', style: TextStyle(fontSize: 11.5, color: Colors.red)),
+                                    onPressed: _removeAssetPicture,
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Code: ${_asset!['asset_code']}',
-                    style: TextStyle(fontSize: 14, color: Colors.grey.shade700, fontWeight: FontWeight.w600),
-                  ),
-                  if (_asset!['description'] != null && _asset!['description'].toString().isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    Text(_asset!['description'], style: TextStyle(color: Colors.grey.shade600, fontSize: 13)),
-                  ],
                 ],
               ),
             ),

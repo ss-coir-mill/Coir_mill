@@ -7,6 +7,8 @@ import '../services/sync_service.dart';
 import '../providers/company_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'company_select_screen.dart';
+import 'dashboard_screen.dart';
+import 'organization_dashboard_screen.dart';
 import 'admin/super_admin_landing_screen.dart';
 import '../widgets/form_validation_helper.dart';
 
@@ -141,26 +143,62 @@ class _LoginScreenState extends State<LoginScreen> {
           }
         }
 
+        Widget nextScreen = const CompanySelectScreen(isFirstLogin: true);
+        if (companyProvider.isSystemLevelScope && companyProvider.hasSuperAdminAuthority) {
+          nextScreen = const SuperAdminLandingScreen();
+        } else {
+          final lastCtx = await apiService.getLastContextForUser(enteredUsername);
+          final savedCid = lastCtx['company_id'];
+          final savedOid = lastCtx['organisation_id'];
+          final activeComps = companyProvider.availableCompanies
+              .where((c) => (c['status'] ?? 'Active').toString() == 'Active')
+              .toList();
+
+          Map<String, dynamic>? targetCompany;
+          if (savedCid != null) {
+            final found = activeComps.where((c) {
+              final cid = c['id'] is int ? c['id'] as int : int.tryParse('${c['id']}');
+              return cid == savedCid;
+            }).toList();
+            if (found.isNotEmpty) targetCompany = found.first;
+          }
+          if (targetCompany == null && activeComps.length == 1) {
+            targetCompany = activeComps.first;
+          }
+
+          if (targetCompany != null) {
+            await companyProvider.setActiveCompany(apiService, targetCompany);
+            nextScreen = const DashboardScreen();
+          } else if (companyProvider.isOrgAdmin && companyProvider.availableOrganisations.isNotEmpty) {
+            final orgs = companyProvider.availableOrganisations;
+            final matchedOrg = savedOid != null
+                ? orgs.firstWhere(
+                    (o) => (o['id'] is int ? o['id'] as int : int.tryParse('${o['id']}')) == savedOid,
+                    orElse: () => orgs.first,
+                  )
+                : orgs.first;
+            final oid = matchedOrg['id'] is int ? matchedOrg['id'] as int : int.tryParse('${matchedOrg['id']}');
+            if (oid != null) {
+              await companyProvider.setActiveOrganisation(
+                apiService,
+                oid,
+                (matchedOrg['name'] ?? 'Organization').toString(),
+              );
+            }
+            nextScreen = OrganizationDashboardScreen(initialOrganisationId: oid);
+          } else {
+            nextScreen = const CompanySelectScreen(isFirstLogin: true);
+          }
+        }
+
         if (mounted) {
           didNavigate = true;
           SyncService.triggerAutoSync(debounceSeconds: 1);
-          if (companyProvider.isSystemLevelScope && companyProvider.hasSuperAdminAuthority) {
-            Navigator.pushAndRemoveUntil(
-              context,
-              MaterialPageRoute(
-                builder: (context) => const SuperAdminLandingScreen(),
-              ),
-              (route) => false,
-            );
-          } else {
-            Navigator.pushAndRemoveUntil(
-              context,
-              MaterialPageRoute(
-                builder: (context) => const CompanySelectScreen(isFirstLogin: true),
-              ),
-              (route) => false,
-            );
-          }
+          Navigator.pushAndRemoveUntil(
+            context,
+            MaterialPageRoute(builder: (context) => nextScreen),
+            (route) => false,
+          );
         }
       } else if (mounted) {
         setState(() => _loginError = error);

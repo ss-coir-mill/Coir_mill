@@ -631,14 +631,14 @@ def create_product_stock_adjustment(
             created_at=now_iso,
         ))
         try:
-            GovernanceAuditHook.log_action(
+            GovernanceAuditHook.record_audit(
                 db=db,
-                user_id=getattr(current_user, "id", None),
-                company_id=eff_cid,
+                actor=current_user,
                 action="STOCK_ADJUSTMENT_CREATE",
                 entity_type="stock_adjustments",
                 entity_id=adj.id,
-                details={"product_id": product.id, "adjustment_primary": adj_pri, "adjustment_secondary": adj_sec, "reason": reason},
+                company_id=eff_cid,
+                after_state={"product_id": product.id, "product": product.name, "adjustment_primary": adj_pri, "adjustment_secondary": adj_sec, "reason": reason},
             )
         except Exception:
             pass

@@ -12,6 +12,7 @@ class DynamicFormRenderer extends StatefulWidget {
   final bool embedInCard;
   final String? unsectionedTitle;
   final bool? isSystemAdmin;
+  final Widget Function(Map<String, dynamic> field)? customFieldBuilder;
 
   const DynamicFormRenderer({
     super.key,
@@ -21,6 +22,7 @@ class DynamicFormRenderer extends StatefulWidget {
     this.embedInCard = true,
     this.unsectionedTitle,
     this.isSystemAdmin,
+    this.customFieldBuilder,
   });
 
   @override
@@ -844,6 +846,12 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
             onChanged: (v) => _updateValue(fieldId, v.trim(), triggerRebuild: false),
           ),
         );
+
+      case 'asset_picture':
+        if (widget.customFieldBuilder != null) {
+          return widget.customFieldBuilder!(f);
+        }
+        return const SizedBox.shrink();
 
       case 'gps':
         return Padding(

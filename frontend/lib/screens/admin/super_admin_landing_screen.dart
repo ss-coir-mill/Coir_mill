@@ -2,9 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../providers/company_provider.dart';
 import '../../services/api_service.dart';
+import '../../services/inapp_notification_service.dart';
 import '../../services/sync_service.dart';
 import '../../widgets/app_update_dialog.dart';
+import '../../widgets/device_permission_onboarding_dialog.dart';
 import '../dashboard_screen.dart';
+import '../organization_dashboard_screen.dart';
+import '../notifications_center_screen.dart';
 import '../login_screen.dart';
 import '../company_select_screen.dart';
 import 'organization_management_screen.dart';
@@ -38,7 +42,9 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
   Map<int, List<Map<String, dynamic>>> _orgCompaniesMap = {};
 
   Map<String, dynamic>? _selectedOrg;
+  Map<String, dynamic>? _systemSummary;
   bool _isLoadingOrgCompanies = false;
+  bool _checkedOnboarding = false;
   String _searchQuery = '';
 
   @override
@@ -79,8 +85,23 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
       _loadInitialData();
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) checkAndPromptForAppUpdate(context);
+      if (!mounted) return;
+      checkAndPromptForAppUpdate(context);
+      InAppNotificationFeed.instance.retainPolling();
+      if (!_checkedOnboarding) {
+        _checkedOnboarding = true;
+        DevicePermissionOnboardingDialog.maybeShowOnFirstLogin(
+          context,
+          username: cp.currentUsername,
+        );
+      }
     });
+  }
+
+  @override
+  void dispose() {
+    InAppNotificationFeed.instance.releasePolling();
+    super.dispose();
   }
 
   Future<void> _loadInitialData() async {
@@ -142,6 +163,7 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
       final orgList = await _api.fetchOrganisations();
       // Fetch all companies
       final compList = await _api.fetchCompanies();
+      final sysSummary = await _api.getSystemDashboardSummary();
 
       final map = <int, List<Map<String, dynamic>>>{};
       for (final c in compList) {
@@ -157,6 +179,7 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
           _organisations = orgList;
           _allCompanies = compList;
           _orgCompaniesMap = map;
+          _systemSummary = sysSummary;
           _isLoading = false;
 
           // If an organization was previously active, pre-select it
@@ -226,7 +249,9 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
       );
       Navigator.pushReplacement(
         context,
-        MaterialPageRoute(builder: (_) => const DashboardScreen()),
+        MaterialPageRoute(
+          builder: (_) => OrganizationDashboardScreen(initialOrganisationId: orgId),
+        ),
       );
     }
   }
@@ -255,7 +280,9 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
       );
       Navigator.pushReplacement(
         context,
-        MaterialPageRoute(builder: (_) => const DashboardScreen()),
+        MaterialPageRoute(
+          builder: (_) => const DashboardScreen(),
+        ),
       );
     }
   }
@@ -274,13 +301,16 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
       );
       Navigator.pushReplacement(
         context,
-        MaterialPageRoute(builder: (_) => const DashboardScreen()),
+        MaterialPageRoute(
+          builder: (_) => const DashboardScreen(),
+        ),
       );
     }
   }
 
   void _logout() async {
     final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+    InAppNotificationFeed.instance.stopPolling();
     await _api.logout();
     companyProvider.clear();
     if (mounted) {
@@ -402,6 +432,44 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
           ],
         ),
         actions: [
+          ListenableBuilder(
+            listenable: InAppNotificationFeed.instance,
+            builder: (ctx, _) {
+              final cnt = InAppNotificationFeed.instance.unreadCount;
+              return IconButton(
+                key: const Key('superadmin_notification_bell'),
+                tooltip: cnt > 0 ? 'Notifications ($cnt unread)' : 'Notifications',
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const NotificationsCenterScreen()),
+                  ).then((_) => InAppNotificationFeed.instance.refreshUnreadCount());
+                },
+                icon: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    const Icon(Icons.notifications_outlined, color: Colors.white),
+                    if (cnt > 0)
+                      Positioned(
+                        right: -5,
+                        top: -4,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: Colors.red.shade600,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            cnt > 99 ? '99+' : '$cnt',
+                            style: const TextStyle(fontSize: 9, color: Colors.white, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
           IconButton(
             tooltip: 'Sync Database',
             icon: const Icon(Icons.sync, color: Colors.white70),
@@ -834,23 +902,53 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
           },
         );
 
-        if (w >= 520) {
-          return Row(
-            children: [
-              Expanded(child: orgCard),
-              const SizedBox(width: 14),
-              Expanded(child: compCard),
-            ],
-          );
-        } else {
-          return Column(
-            children: [
-              orgCard,
-              const SizedBox(height: 12),
-              compCard,
-            ],
-          );
-        }
+        final Widget baseGrid = w >= 520
+            ? Row(
+                children: [
+                  Expanded(child: orgCard),
+                  const SizedBox(width: 14),
+                  Expanded(child: compCard),
+                ],
+              )
+            : Column(
+                children: [
+                  orgCard,
+                  const SizedBox(height: 12),
+                  compCard,
+                ],
+              );
+
+        final sys = _systemSummary;
+        if (sys == null) return baseGrid;
+
+        final activeUsers = (sys['active_users'] as num?)?.toInt() ?? 0;
+        final totalEmployees = (sys['total_employees'] as num?)?.toInt() ?? 0;
+        final totalAssets = (sys['total_assets'] as num?)?.toInt() ?? 0;
+
+        return Column(
+          children: [
+            baseGrid,
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              children: [
+                Chip(
+                  avatar: const Icon(Icons.group_outlined, size: 16),
+                  label: Text('Active Users: $activeUsers'),
+                ),
+                Chip(
+                  avatar: const Icon(Icons.badge_outlined, size: 16),
+                  label: Text('Total Employees: $totalEmployees'),
+                ),
+                Chip(
+                  avatar: const Icon(Icons.precision_manufacturing_outlined, size: 16),
+                  label: Text('Total Assets: $totalAssets'),
+                ),
+              ],
+            ),
+          ],
+        );
       },
     );
   }

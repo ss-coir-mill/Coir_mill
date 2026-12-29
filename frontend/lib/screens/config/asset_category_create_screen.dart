@@ -712,7 +712,23 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
     'boolean',
     'textarea',
     'gps',
+    'asset_picture',
   ];
+
+  String _fieldTypeLabel(String type) {
+    switch (type) {
+      case 'asset_picture':
+        return 'Asset Picture';
+      case 'gps':
+        return 'GPS Coordinates';
+      case 'textarea':
+        return 'Long Text (Textarea)';
+      case 'boolean':
+        return 'Yes / No';
+      default:
+        return type;
+    }
+  }
 
 
   // ── Step 3: Asset Document Requirements ────────────────────────────────────
@@ -1259,7 +1275,7 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                     border: OutlineInputBorder(),
                     isDense: true,
                   ),
-                  items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                  items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(_fieldTypeLabel(t)))).toList(),
                   onChanged: (v) {
                     if (v != null) {
                       setDlgState(() {
@@ -2391,7 +2407,7 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                                                       value: _customFieldType,
                                                       isExpanded: true,
                                                       decoration: const InputDecoration(labelText: 'Type', isDense: true, border: OutlineInputBorder()),
-                                                      items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(t, overflow: TextOverflow.ellipsis))).toList(),
+                                                      items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(_fieldTypeLabel(t), overflow: TextOverflow.ellipsis))).toList(),
                                                       onChanged: (v) {
                                                         if (v != null) {
                                                           setState(() {
@@ -2430,7 +2446,7 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                                                 value: _customFieldType,
                                                 isExpanded: true,
                                                 decoration: const InputDecoration(labelText: 'Type', isDense: true, border: OutlineInputBorder()),
-                                                items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(t, overflow: TextOverflow.ellipsis))).toList(),
+                                                items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(_fieldTypeLabel(t), overflow: TextOverflow.ellipsis))).toList(),
                                                 onChanged: (v) {
                                                   if (v != null) {
                                                     setState(() {
@@ -3196,7 +3212,7 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                                                 value: _customMaintFieldType,
                                                 isExpanded: true,
                                                 decoration: const InputDecoration(labelText: 'Type', isDense: true, border: OutlineInputBorder()),
-                                                items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(t, overflow: TextOverflow.ellipsis))).toList(),
+                                                items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(_fieldTypeLabel(t), overflow: TextOverflow.ellipsis))).toList(),
                                                 onChanged: (v) {
                                                   if (v != null) setState(() => _customMaintFieldType = v);
                                                 },
@@ -3230,7 +3246,7 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                                           value: _customMaintFieldType,
                                           isExpanded: true,
                                           decoration: const InputDecoration(labelText: 'Type', isDense: true, border: OutlineInputBorder()),
-                                          items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(t, overflow: TextOverflow.ellipsis))).toList(),
+                                          items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(_fieldTypeLabel(t), overflow: TextOverflow.ellipsis))).toList(),
                                           onChanged: (v) {
                                             if (v != null) {
                                               setState(() {

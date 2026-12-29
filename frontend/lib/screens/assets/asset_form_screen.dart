@@ -6,6 +6,7 @@ import '../../services/asset_service.dart';
 import '../../services/asset_config_service.dart';
 import '../../services/format_service.dart';
 import '../../widgets/document_capture_helper.dart';
+import '../../widgets/asset_picture_widget.dart';
 import '../../widgets/dynamic_form_renderer.dart';
 import '../../widgets/form_validation_helper.dart';
 
@@ -40,6 +41,10 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
 
   // Staged statutory documents: requirementId -> List of document metadata
   final Map<int, List<Map<String, dynamic>>> _stagedDocuments = {};
+  Uint8List? _stagedPictureBytes;
+  String? _stagedPictureFileName;
+  bool _removeExistingPicture = false;
+  int? _existingPictureId;
 
   // Core Controllers
   late TextEditingController _codeCtrl;
@@ -244,6 +249,8 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
       if (assetData['status'] != null) {
         _status = assetData['status'];
       }
+      final dynamic rawPic = assetData['primary_image_id'];
+      _existingPictureId = rawPic is int ? rawPic : int.tryParse('${rawPic ?? ''}');
 
       // Populate initial dynamic values
       _initialDynamicValues.clear();
@@ -316,6 +323,9 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
       _selectedType = newType;
       _isLoading = true;
       _stagedDocuments.clear();
+      _stagedPictureBytes = null;
+      _stagedPictureFileName = null;
+      _removeExistingPicture = false;
     });
     final schema = await _configService.getFormSchema(newType['id']);
     _autoPopulateGeneralSpecsFromCategory(newType, schema);
@@ -693,8 +703,26 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
     if (result != null && result['id'] != null) {
       final assetId = result['id'] as int;
 
-      // Upload newly staged statutory & general documents
+      // Upload or remove Asset Picture if changed
       final List<String> uploadErrors = [];
+      if (_stagedPictureBytes != null && _stagedPictureFileName != null) {
+        try {
+          await _assetService.uploadAssetPicture(
+            assetId: assetId,
+            fileName: _stagedPictureFileName!,
+            fileBytes: _stagedPictureBytes!,
+          );
+        } catch (picErr) {
+          uploadErrors.add('Asset Picture: ${picErr.toString().replaceFirst('Exception: ', '')}');
+        }
+      } else if (_isEdit && _removeExistingPicture) {
+        final okDel = await _assetService.deleteAssetPicture(assetId);
+        if (!okDel) {
+          uploadErrors.add('Failed to remove previous Asset Picture');
+        }
+      }
+
+      // Upload newly staged statutory & general documents
       for (final entry in _stagedDocuments.entries) {
         for (final doc in entry.value) {
           if (doc['is_new'] == true) {
@@ -748,6 +776,164 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
         ),
       );
     }
+  }
+
+  bool get _hasDynamicPictureFieldInSchema {
+    final sections = (_formSchema?['sections'] as List?) ?? [];
+    final unsectioned = (_formSchema?['unsectioned_fields'] as List?) ?? [];
+    for (final f in [...sections.expand((s) => (s['fields'] as List?) ?? []), ...unsectioned]) {
+      if (f is Map) {
+        final ft = (f['field_type'] ?? '').toString().toLowerCase();
+        final fc = (f['field_code'] ?? '').toString().toLowerCase();
+        if (ft == 'asset_picture' || fc == 'asset_picture') return true;
+      }
+    }
+    return false;
+  }
+
+  Widget _buildAssetPictureStandaloneCard() {
+    if (_formSchema?['has_asset_picture'] != true || _hasDynamicPictureFieldInSchema) {
+      return const SizedBox.shrink();
+    }
+    return Card(
+      margin: const EdgeInsets.only(bottom: 16),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: _buildAssetPictureFormField({
+          'id': -1,
+          'field_name': 'Asset Picture',
+          'is_required': false,
+        }),
+      ),
+    );
+  }
+
+  Widget _buildAssetPictureFormField(Map<String, dynamic> field) {
+    final int? fieldId = field['id'] as int?;
+    final String label = (field['field_name'] ?? 'Asset Picture').toString();
+    final bool isReq = field['is_required'] == true || field['is_admin_protected'] == true;
+    final int? existingAssetId = _isEdit ? (widget.asset?['id'] as int?) : null;
+    final int? existingPicId = _removeExistingPicture
+        ? null
+        : (_existingPictureId ?? (widget.asset?['primary_image_id'] as int?));
+    final bool hasPicture =
+        _stagedPictureBytes != null || (!_removeExistingPicture && existingPicId != null);
+
+    return FormField<bool>(
+      initialValue: hasPicture,
+      validator: (_) {
+        final present = _stagedPictureBytes != null ||
+            (!_removeExistingPicture && existingPicId != null);
+        if (isReq && !present) return '$label is required';
+        return null;
+      },
+      builder: (state) {
+        return Container(
+          margin: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: state.hasError ? Colors.red.shade50 : Colors.grey.shade50,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: state.hasError ? Colors.red.shade400 : Colors.teal.shade200,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              AppRequiredLabel(
+                label,
+                isRequired: isReq,
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  AssetPictureThumbnail(
+                    assetId: existingAssetId ?? 0,
+                    primaryImageId: existingPicId,
+                    categoryIcon: _selectedType?['icon']?.toString(),
+                    previewBytes: _stagedPictureBytes,
+                    size: 72,
+                    borderRadius: 10,
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.photo_library_outlined, size: 17),
+                          label: Text(hasPicture ? 'Replace File' : 'Choose File'),
+                          onPressed: () async {
+                            final picked = await pickOrCaptureAssetPicture(
+                              context,
+                              fromCamera: false,
+                            );
+                            if (picked != null && mounted) {
+                              setState(() {
+                                _stagedPictureBytes = picked.bytes;
+                                _stagedPictureFileName = picked.fileName;
+                                _removeExistingPicture = false;
+                              });
+                              if (fieldId != null && fieldId > 0) {
+                                _dynamicFormKey.currentState?.getFormattedValues();
+                              }
+                              state.didChange(true);
+                            }
+                          },
+                        ),
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.camera_alt_outlined, size: 17),
+                          label: const Text('Take Photo'),
+                          onPressed: () async {
+                            final picked = await pickOrCaptureAssetPicture(
+                              context,
+                              fromCamera: true,
+                            );
+                            if (picked != null && mounted) {
+                              setState(() {
+                                _stagedPictureBytes = picked.bytes;
+                                _stagedPictureFileName = picked.fileName;
+                                _removeExistingPicture = false;
+                              });
+                              state.didChange(true);
+                            }
+                          },
+                        ),
+                        if (hasPicture)
+                          TextButton.icon(
+                            icon: const Icon(Icons.delete_outline, size: 17, color: Colors.red),
+                            label: const Text('Remove', style: TextStyle(color: Colors.red)),
+                            onPressed: () {
+                              setState(() {
+                                _stagedPictureBytes = null;
+                                _stagedPictureFileName = null;
+                                _removeExistingPicture = true;
+                              });
+                              state.didChange(false);
+                            },
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              if (state.hasError) ...[
+                const SizedBox(height: 6),
+                Text(
+                  state.errorText!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error, fontSize: 12),
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
   }
 
   Widget _buildDocumentRequirementsSection() {
@@ -1478,6 +1664,7 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
                                   embedInCard: false,
                                   unsectionedTitle: null,
                                   isSystemAdmin: _isSystemAdmin,
+                                  customFieldBuilder: (field) => _buildAssetPictureFormField(field),
                                 ),
                               ],
                             ),
@@ -1485,6 +1672,7 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
                         ),
 
                       // ── Section 4: Statutory & Compliance Documents ────────
+                      _buildAssetPictureStandaloneCard(),
                       _buildDocumentRequirementsSection(),
 
                       // ── Section 5: Additional Notes & Remarks ──────────────

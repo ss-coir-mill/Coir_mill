@@ -1193,6 +1193,28 @@ def update_employee(
             before_state=before_state,
             after_state=after_state,
         )
+    elif update_data:
+        try:
+            from services.inapp_notification_service import InAppNotificationService
+            InAppNotificationService.emit_record_activity(
+                db,
+                actor=current_user,
+                module="HR & Payroll",
+                section="Employees",
+                action="Updated",
+                entity_type="employees",
+                entity_id=emp.id,
+                entity_name=emp.name or f"Employee #{emp.id}",
+                company_id=company_id,
+                organisation_id=getattr(current_user, "organization_id", None),
+                after_state={"name": emp.name, "designation": emp.designation, "phone": emp.phone},
+                target_route="hr.employees",
+                target_params={"employee_id": emp.id, "company_id": company_id},
+                required_permission="hr.view",
+                commit=False,
+            )
+        except Exception:
+            pass
 
     db.commit()
     db.refresh(emp)
@@ -1682,6 +1704,32 @@ def create_attendance(
                 "final_payable_salary": comp["final_payable_salary"],
             },
         )
+
+    else:
+        try:
+            from services.inapp_notification_service import InAppNotificationService
+            from routers.dashboard_router import invalidate_dashboard_cache
+            InAppNotificationService.emit_record_activity(
+                db,
+                actor=current_user,
+                module="HR & Payroll",
+                section="Attendance",
+                action="Updated" if before_state is not None else "Created",
+                entity_type="attendances",
+                entity_id=db_att.id,
+                entity_name=f"{emp.name} ({target_d.isoformat()})",
+                company_id=company_id,
+                organisation_id=getattr(current_user, "organization_id", None),
+                before_state=before_state,
+                after_state={"status": db_att.status, "hours_worked": db_att.hours_worked},
+                target_route="hr.attendance",
+                target_params={"employee_id": emp.id, "date": target_d.isoformat(), "company_id": company_id},
+                required_permission="hr.attendance.view",
+                commit=False,
+            )
+            invalidate_dashboard_cache(company_id)
+        except Exception:
+            pass
 
     db.commit()
     db.refresh(db_att)

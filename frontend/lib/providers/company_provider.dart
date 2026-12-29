@@ -1008,6 +1008,13 @@ class CompanyProvider extends ChangeNotifier {
 
     await fetchCompanyInfo(api);
     await _applyOrgFormatFromAvailable(currentOrgId, api);
+    if (currentUsername != null && currentUsername!.isNotEmpty) {
+      await api.saveLastContextForUser(
+        currentUsername!,
+        companyId: resolvedCompanyId,
+        organisationId: currentOrgId,
+      );
+    }
     notifyListeners();
   }
 
@@ -1015,6 +1022,12 @@ class CompanyProvider extends ChangeNotifier {
     currentOrgId = orgId;
     currentOrgName = orgName;
     await api.setActiveOrganisation(id: orgId, name: orgName);
+    if (currentUsername != null && currentUsername!.isNotEmpty) {
+      await api.saveLastContextForUser(
+        currentUsername!,
+        organisationId: orgId,
+      );
+    }
 
     // If current company does not belong to newly selected organisation, clear company selection
     if (currentCompanyId != null) {

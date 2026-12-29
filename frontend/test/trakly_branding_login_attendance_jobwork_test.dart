@@ -7,7 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:frontend/providers/company_provider.dart';
-import 'package:frontend/screens/company_select_screen.dart';
+import 'package:frontend/screens/dashboard_screen.dart';
 import 'package:frontend/screens/hr_screen.dart';
 import 'package:frontend/screens/login_screen.dart';
 import 'package:frontend/services/api_service.dart';
@@ -338,13 +338,13 @@ void main() {
       expect(find.byKey(const Key('login_retry_btn')), findsOneWidget);
       expect(find.text('Sign In'), findsOneWidget);
 
-      // Complete Retry successfully -> navigates to CompanySelectScreen without duplicate /auth/me fetch
+      // Complete Retry successfully -> single authorized company enters DashboardScreen without duplicate /auth/me fetch
       api.loginCompleter = null;
       api.shouldFailNext = false;
       await tester.tap(find.byKey(const Key('login_retry_btn')));
       await tester.pumpAndSettle();
 
-      expect(find.byType(CompanySelectScreen), findsOneWidget);
+      expect(find.byType(DashboardScreen), findsOneWidget);
       expect(api.profileFetchCount, 1);
     });
   });

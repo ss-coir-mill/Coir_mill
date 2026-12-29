@@ -685,6 +685,38 @@ def create_maintenance_record(
     db.commit()
     db.refresh(maint)
 
+    try:
+        from services.inapp_notification_service import InAppNotificationService
+        from routers.dashboard_router import invalidate_dashboard_cache
+        asset_obj = db.query(UniversalAsset).filter(UniversalAsset.id == maint.asset_id).first()
+        InAppNotificationService.emit_record_activity(
+            db,
+            actor=current_user,
+            module="Asset Management",
+            section="Asset Maintenance Payment",
+            action="Paid",
+            entity_type="asset_maintenance_records",
+            entity_id=maint.id,
+            entity_name=f"{asset_obj.name if asset_obj else 'Asset'} — {voucher.voucher_number}",
+            company_id=company_id,
+            after_state={
+                "amount": voucher.amount,
+                "payment_mode": voucher.payment_mode,
+                "payment_account": voucher.payment_account,
+                "status": maint.status,
+            },
+            media_url=f"/api/v1/assets/{asset_obj.id}/picture?v={asset_obj.primary_image_id}" if (asset_obj and asset_obj.primary_image_id) else None,
+            fallback_icon="payments",
+            target_route="assets.maintenance",
+            target_params={"asset_id": maint.asset_id, "maintenance_id": maint.id, "company_id": company_id},
+            required_permission="assets.view",
+            event_key=f"maint_paid:{company_id}:{voucher.id}",
+            commit=True,
+        )
+        invalidate_dashboard_cache(company_id)
+    except Exception:
+        pass
+
     return get_maintenance_detail(maint.id, company_id, current_user, db)
 
 
@@ -922,6 +954,35 @@ def update_maintenance_record(
         db.commit()
         db.refresh(maint)
         VerificationLockGuard.apply_post_mutation_transition("asset_maintenance_records", maint.id)
+        try:
+            from services.inapp_notification_service import InAppNotificationService
+            from routers.dashboard_router import invalidate_dashboard_cache
+            asset_obj = db.query(UniversalAsset).filter(UniversalAsset.id == maint.asset_id).first()
+            InAppNotificationService.emit_record_activity(
+                db,
+                actor=current_user,
+                module="Asset Management",
+                section="Asset Maintenance",
+                action="Updated",
+                entity_type="asset_maintenance_records",
+                entity_id=maint.id,
+                entity_name=f"{asset_obj.name if asset_obj else 'Asset'} — {maint.maintenance_code}",
+                company_id=company_id,
+                after_state={
+                    "status": maint.status,
+                    "total_cost": maint.total_cost,
+                    "next_service_date": maint.next_service_date,
+                },
+                media_url=f"/api/v1/assets/{asset_obj.id}/picture?v={asset_obj.primary_image_id}" if (asset_obj and asset_obj.primary_image_id) else None,
+                fallback_icon="build_circle",
+                target_route="assets.maintenance",
+                target_params={"asset_id": maint.asset_id, "maintenance_id": maint.id, "company_id": company_id},
+                required_permission="assets.view",
+                commit=True,
+            )
+            invalidate_dashboard_cache(company_id)
+        except Exception:
+            pass
         return get_maintenance_detail(maint.id, company_id, current_user, db)
     except HTTPException:
         db.rollback()
@@ -985,6 +1046,38 @@ def record_maintenance_payment(
     _recalculate_maintenance_financials(maint, db)
     db.commit()
     db.refresh(maint)
+
+    try:
+        from services.inapp_notification_service import InAppNotificationService
+        from routers.dashboard_router import invalidate_dashboard_cache
+        asset_obj = db.query(UniversalAsset).filter(UniversalAsset.id == maint.asset_id).first()
+        InAppNotificationService.emit_record_activity(
+            db,
+            actor=current_user,
+            module="Asset Management",
+            section="Asset Maintenance Payment",
+            action="Paid",
+            entity_type="asset_maintenance_records",
+            entity_id=maint.id,
+            entity_name=f"{asset_obj.name if asset_obj else 'Asset'} — {voucher.voucher_number}",
+            company_id=company_id,
+            after_state={
+                "amount": voucher.amount,
+                "payment_mode": voucher.payment_mode,
+                "payment_account": voucher.payment_account,
+                "status": maint.status,
+            },
+            media_url=f"/api/v1/assets/{asset_obj.id}/picture?v={asset_obj.primary_image_id}" if (asset_obj and asset_obj.primary_image_id) else None,
+            fallback_icon="payments",
+            target_route="assets.maintenance",
+            target_params={"asset_id": maint.asset_id, "maintenance_id": maint.id, "company_id": company_id},
+            required_permission="assets.view",
+            event_key=f"maint_paid:{company_id}:{voucher.id}",
+            commit=True,
+        )
+        invalidate_dashboard_cache(company_id)
+    except Exception:
+        pass
 
     return get_maintenance_detail(maint.id, company_id, current_user, db)
 

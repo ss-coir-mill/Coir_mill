@@ -428,9 +428,9 @@ void main() {
       expect(find.textContaining('App Update Available'), findsNothing);
 
       AppUpdateService.availableUpdate.value = const AppUpdateInfo(
-        latestVersion: '1.0.20',
-        buildNumber: 21,
-        tag: 'v1.0.20',
+        latestVersion: '9.9.0',
+        buildNumber: 999,
+        tag: 'v9.9.0',
         releaseNotes: 'Instant in-app updates ready.',
         mandatory: false,
         apkUrl: 'https://api.am.veininfotech.com/app/download-apk',
@@ -440,7 +440,7 @@ void main() {
       );
       await tester.pump();
 
-      expect(find.text('App Update Available: v1.0.20'), findsOneWidget);
+      expect(find.text('App Update Available: v9.9.0'), findsOneWidget);
       expect(find.text('Update Now'), findsOneWidget);
 
       await tester.tap(find.text('Update Now'));

@@ -1,8 +1,8 @@
 {
-  "latest_version": "1.0.22",
-  "build_number": 23,
-  "tag": "v1.0.22",
-  "release_notes": "Redesigned top navigation bar with dynamic selected company logo, company name, and page title in the right corner (with clean fallback company icon); accelerated login flow with immediate 'Signing in...' indicator, duplicate-submit guard, and reduced post-login queries; replaced Present tick mark in Attendance with Net Working Hours (Total - Permission) in hours & minutes; set Overtime as the default Job Work Type when adding a new Job Work entry.",
+  "latest_version": "1.0.23",
+  "build_number": 24,
+  "tag": "v1.0.23",
+  "release_notes": "Added Asset Picture configurable field type with upload/camera/preview/download and fallback icons; redesigned centralized Notification Center with real-time bell, RBAC/hierarchy scoping, activity diffs, expiry intervals, and Web notifications; added role-based System/Organization/Company dashboards with remembered company routing; added first-login Device Permissions onboarding & Settings screen.",
   "update_source": "hostinger_local",
   "local_apk_path": "/opt/ssms/releases/apk/SSMS_Account_Manager.apk",
   "apk_url": "",

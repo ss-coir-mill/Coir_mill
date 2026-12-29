@@ -437,6 +437,7 @@ class DynamicFormSchemaOut(BaseModel):
     unsectioned_fields: List[AssetFieldDefOut] = []
     document_requirements: List[AssetDocumentRequirementOut] = []
     version_number: int = 1
+    has_asset_picture: bool = False
 
 
 # =========================================================================
@@ -2998,12 +2999,18 @@ def get_form_schema(
                 if "show_core_specifications" in snap_data.get("asset_type", {}):
                     at_out.show_core_specifications = snap_data["asset_type"]["show_core_specifications"]
                 at_out.core_fields = snap_data.get("asset_type", {}).get("core_fields") or snap_data.get("core_fields")
+                has_pic_snap = any(
+                    (f.get("field_type") or "").strip().lower() == "asset_picture"
+                    and (f.get("target") or "asset") == "asset"
+                    for f in snap_data.get("fields", [])
+                )
                 return DynamicFormSchemaOut(
                     asset_type=at_out,
                     sections=sec_schemas,
                     unsectioned_fields=unsectioned,
                     document_requirements=doc_reqs,
-                    version_number=v_snap.version_number
+                    version_number=v_snap.version_number,
+                    has_asset_picture=has_pic_snap,
                 )
             except Exception:
                 pass  # Fall back to live schema if parsing fails
@@ -3119,12 +3126,17 @@ def get_form_schema(
     else:
         at_out.core_fields = []
 
+    has_pic_live = any(
+        (f.field_type or "").strip().lower() == "asset_picture"
+        for f in all_fields
+    )
     return DynamicFormSchemaOut(
         asset_type=at_out,
         sections=section_schemas,
         unsectioned_fields=unsectioned,
         document_requirements=[AssetDocumentRequirementOut.from_orm(dr) for dr in doc_requirements],
-        version_number=asset_type.current_version or 1
+        version_number=asset_type.current_version or 1,
+        has_asset_picture=has_pic_live,
     )
 
 

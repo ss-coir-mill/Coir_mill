@@ -76,6 +76,30 @@ class AuditService:
             db.add(entry)
             db.commit()
             db.refresh(entry)
+            try:
+                from services.inapp_notification_service import emit_from_audit_hook
+                actor_obj = None
+                if user_id:
+                    actor_obj = db.query(models.User).filter(models.User.id == user_id).first()
+                emit_from_audit_hook(
+                    db,
+                    action=action,
+                    entity_type=entity_type,
+                    entity_id=entity_id,
+                    company_id=company_id,
+                    organisation_id=organisation_id,
+                    module_name=module_name,
+                    entity_label=entity_label,
+                    summary_text=summary_text,
+                    actor=actor_obj,
+                    user_id=user_id,
+                    username=username,
+                    before_state=before_d if isinstance(before_d, dict) else None,
+                    after_state=after_d if isinstance(after_d, dict) else None,
+                )
+                db.commit()
+            except Exception:
+                pass
             return entry
         except Exception as e:
             db.rollback()

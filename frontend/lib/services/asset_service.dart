@@ -8,6 +8,8 @@ import 'sync_service.dart';
 import 'transaction_service.dart';
 
 class AssetService {
+  static final Map<String, Uint8List> _pictureCache = {};
+
   String _baseUrl = ApiService.defaultBaseUrl;
 
   Future<void> _initBaseUrl() async {
@@ -586,5 +588,88 @@ class AssetService {
       debugPrint('[AssetService] deleteMaintenanceRecord error: $e');
       return {'success': false, 'error': e.toString()};
     }
+  }
+
+  Future<Uint8List?> getAssetPictureBytes(
+    int assetId, {
+    int? imageVersionId,
+    bool asDownload = false,
+    bool forceRefresh = false,
+  }) async {
+    final cacheKey = '${assetId}_${imageVersionId ?? 0}';
+    if (!asDownload && !forceRefresh && _pictureCache.containsKey(cacheKey)) {
+      return _pictureCache[cacheKey];
+    }
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse(
+        '$_baseUrl/api/v1/assets/$assetId/picture${asDownload ? '?download=true' : ''}',
+      );
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+      if (res.statusCode == 200 && res.bodyBytes.isNotEmpty) {
+        if (!asDownload) {
+          if (_pictureCache.length > 80) _pictureCache.clear();
+          _pictureCache[cacheKey] = res.bodyBytes;
+        }
+        return res.bodyBytes;
+      }
+    } catch (e) {
+      debugPrint('[AssetService] getAssetPictureBytes error: $e');
+    }
+    return null;
+  }
+
+  Future<Map<String, dynamic>?> uploadAssetPicture({
+    required int assetId,
+    required String fileName,
+    required Uint8List fileBytes,
+  }) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      headers.remove('Content-Type');
+      final uri = Uri.parse('$_baseUrl/api/v1/assets/$assetId/picture');
+      final request = http.MultipartRequest('POST', uri)..headers.addAll(headers);
+      request.files.add(
+        http.MultipartFile.fromBytes('file', fileBytes, filename: fileName),
+      );
+      final streamed = await request.send().timeout(const Duration(seconds: 30));
+      final res = await http.Response.fromStream(streamed);
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        _pictureCache.removeWhere((k, _) => k.startsWith('${assetId}_'));
+        SyncService.notifyDataChanged();
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      } else {
+        String detail = 'Picture upload failed (${res.statusCode})';
+        try {
+          final decoded = jsonDecode(res.body);
+          if (decoded is Map && decoded['detail'] != null) {
+            detail = decoded['detail'].toString();
+          }
+        } catch (_) {}
+        throw Exception(detail);
+      }
+    } catch (e) {
+      debugPrint('[AssetService] uploadAssetPicture error: $e');
+      rethrow;
+    }
+  }
+
+  Future<bool> deleteAssetPicture(int assetId) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/api/v1/assets/$assetId/picture');
+      final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        _pictureCache.removeWhere((k, _) => k.startsWith('${assetId}_'));
+        SyncService.notifyDataChanged();
+        return true;
+      }
+    } catch (e) {
+      debugPrint('[AssetService] deleteAssetPicture error: $e');
+    }
+    return false;
   }
 }

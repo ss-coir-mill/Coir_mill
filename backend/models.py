@@ -1556,6 +1556,66 @@ class NotificationDeliveryAttempt(Base):
     notification = relationship('Notification', back_populates='attempts')
 
 
+class InAppNotification(Base):
+    __tablename__ = 'in_app_notifications'
+    __table_args__ = (
+        Index('ix_inapp_notif_comp_created', 'company_id', 'created_at'),
+        Index('ix_inapp_notif_org_created', 'organisation_id', 'created_at'),
+        Index('ix_inapp_notif_type_created', 'notification_type', 'created_at'),
+        Index('ix_inapp_notif_module_created', 'module', 'created_at'),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    event_key = Column(String(180), unique=True, nullable=True)
+    organisation_id = Column(Integer, nullable=True, index=True)
+    company_id = Column(Integer, nullable=True, index=True)
+    company_name = Column(String(200), nullable=True)
+    actor_user_id = Column(Integer, nullable=True, index=True)
+    actor_name = Column(String(150), nullable=True)
+    actor_profile_pic = Column(String(500), nullable=True)
+    notification_type = Column(String(40), nullable=False, default='activity', index=True)  # activity, asset_expiry, app_update, system
+    module = Column(String(80), nullable=False, index=True)
+    section = Column(String(100), nullable=True)
+    action = Column(String(50), nullable=False, default='Updated')
+    entity_type = Column(String(80), nullable=True, index=True)
+    entity_id = Column(Integer, nullable=True)
+    entity_name = Column(String(255), nullable=True)
+    title = Column(String(255), nullable=False)
+    message = Column(Text, nullable=False)
+    changes_summary = Column(Text, nullable=True)  # Human-readable JSON array of {field, before, after}
+    media_url = Column(String(500), nullable=True)
+    fallback_icon = Column(String(60), nullable=True)
+    target_route = Column(String(100), nullable=True)
+    target_params_json = Column(Text, nullable=True)
+    required_permission = Column(String(120), nullable=True)
+    min_scope = Column(String(30), nullable=False, default='company')  # system, organisation, company
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
+
+
+class InAppNotificationUserState(Base):
+    __tablename__ = 'in_app_notification_user_states'
+    __table_args__ = (
+        UniqueConstraint('notification_id', 'user_id', name='uq_inapp_notif_user_state'),
+        Index('ix_inapp_notif_user_state_lookup', 'user_id', 'is_deleted', 'is_read', 'notification_id'),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    notification_id = Column(Integer, ForeignKey('in_app_notifications.id', ondelete='CASCADE'), nullable=False, index=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    is_read = Column(Boolean, default=False, nullable=False)
+    read_at = Column(DateTime, nullable=True)
+    is_deleted = Column(Boolean, default=False, nullable=False)
+    deleted_at = Column(DateTime, nullable=True)
+
+
+class InAppNotificationWatermark(Base):
+    __tablename__ = 'in_app_notification_watermarks'
+
+    user_id = Column(Integer, primary_key=True)
+    mark_all_read_before = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+
 # =====================================================================
 # Universal Asset Management Models (Phase 2 Additive Rollout)
 # =====================================================================

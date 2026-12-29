@@ -6,6 +6,8 @@ import 'package:frontend/providers/company_provider.dart';
 import 'package:frontend/services/api_service.dart';
 import 'package:frontend/screens/login_screen.dart';
 import 'package:frontend/screens/company_select_screen.dart';
+import 'package:frontend/screens/dashboard_screen.dart';
+import 'package:frontend/screens/organization_dashboard_screen.dart';
 import 'package:frontend/screens/admin/super_admin_landing_screen.dart';
 import 'package:frontend/widgets/custom_scaffold.dart';
 
@@ -62,9 +64,9 @@ void main() {
       );
       await tester.pump();
 
-      await tester.enterText(find.widgetWithText(TextField, 'Username'), 'admin');
-      await tester.enterText(find.widgetWithText(TextField, 'Password'), 'admin');
-      await tester.tap(find.text('Login'));
+      await tester.enterText(find.byKey(const Key('login_username_field')), 'admin');
+      await tester.enterText(find.byKey(const Key('login_password_field')), 'admin');
+      await tester.tap(find.byKey(const Key('login_submit_btn')));
       await tester.pumpAndSettle();
 
       expect(cp.hasSuperAdminAuthority, isTrue);
@@ -73,7 +75,7 @@ void main() {
       expect(find.byType(CompanySelectScreen), findsNothing);
     });
 
-    testWidgets('2. Organization-Level Admin (OrgAdmin) login routes directly to Select Company without Super Admin controls', (WidgetTester tester) async {
+    testWidgets('2. Organization-Level Admin (OrgAdmin) single company enters Dashboard without Super Admin controls; multi-company enters OrganizationDashboardScreen', (WidgetTester tester) async {
       final cp = CompanyProvider();
       final api = _MockAuthApiService({
         'id': 1000013,
@@ -100,15 +102,15 @@ void main() {
       );
       await tester.pump();
 
-      await tester.enterText(find.widgetWithText(TextField, 'Username'), 'saravanan');
-      await tester.enterText(find.widgetWithText(TextField, 'Password'), 'pass');
-      await tester.tap(find.text('Login'));
+      await tester.enterText(find.byKey(const Key('login_username_field')), 'saravanan');
+      await tester.enterText(find.byKey(const Key('login_password_field')), 'pass');
+      await tester.tap(find.byKey(const Key('login_submit_btn')));
       await tester.pumpAndSettle();
 
       expect(cp.hasSuperAdminAuthority, isFalse);
       expect(cp.isSuperAdmin, isFalse);
       expect(cp.isSystemLevelScope, isFalse);
-      expect(find.byType(CompanySelectScreen), findsOneWidget);
+      expect(find.byType(DashboardScreen), findsOneWidget);
       expect(find.byType(SuperAdminLandingScreen), findsNothing);
       expect(find.text('Super Admin Context Control'), findsNothing);
       expect(find.text('Super Admin Landing Page'), findsNothing);
@@ -117,7 +119,7 @@ void main() {
       expect(find.byTooltip('Super Admin Command Center'), findsNothing);
     });
 
-    testWidgets('3. Organization-Level non-admin login routes directly to Select Company without Super Admin controls', (WidgetTester tester) async {
+    testWidgets('3. Organization-Level non-admin single company enters Dashboard without Super Admin controls', (WidgetTester tester) async {
       final cp = CompanyProvider();
       final api = _MockAuthApiService({
         'id': 200,
@@ -144,19 +146,19 @@ void main() {
       );
       await tester.pump();
 
-      await tester.enterText(find.widgetWithText(TextField, 'Username'), 'org_viewer');
-      await tester.enterText(find.widgetWithText(TextField, 'Password'), 'pass');
-      await tester.tap(find.text('Login'));
+      await tester.enterText(find.byKey(const Key('login_username_field')), 'org_viewer');
+      await tester.enterText(find.byKey(const Key('login_password_field')), 'pass');
+      await tester.tap(find.byKey(const Key('login_submit_btn')));
       await tester.pumpAndSettle();
 
       expect(cp.hasSuperAdminAuthority, isFalse);
-      expect(find.byType(CompanySelectScreen), findsOneWidget);
+      expect(find.byType(DashboardScreen), findsOneWidget);
       expect(find.byType(SuperAdminLandingScreen), findsNothing);
       expect(find.text('Super Admin Context Control'), findsNothing);
       expect(find.text('Work Org-Wide as Org Admin'), findsNothing);
     });
 
-    testWidgets('4. Company-Level Admin login routes directly to Select Company without Super Admin controls', (WidgetTester tester) async {
+    testWidgets('4. Company-Level Admin login enters Dashboard directly without Super Admin controls', (WidgetTester tester) async {
       final cp = CompanyProvider();
       final api = _MockAuthApiService({
         'id': 201,
@@ -183,20 +185,20 @@ void main() {
       );
       await tester.pump();
 
-      await tester.enterText(find.widgetWithText(TextField, 'Username'), 'comp_admin');
-      await tester.enterText(find.widgetWithText(TextField, 'Password'), 'pass');
-      await tester.tap(find.text('Login'));
+      await tester.enterText(find.byKey(const Key('login_username_field')), 'comp_admin');
+      await tester.enterText(find.byKey(const Key('login_password_field')), 'pass');
+      await tester.tap(find.byKey(const Key('login_submit_btn')));
       await tester.pumpAndSettle();
 
       expect(cp.hasSuperAdminAuthority, isFalse);
       expect(cp.isSystemLevelScope, isFalse);
-      expect(find.byType(CompanySelectScreen), findsOneWidget);
+      expect(find.byType(DashboardScreen), findsOneWidget);
       expect(find.byType(SuperAdminLandingScreen), findsNothing);
       expect(find.text('Super Admin Context Control'), findsNothing);
       expect(find.text('Work Org-Wide as Org Admin'), findsNothing);
     });
 
-    testWidgets('5. Company-Level non-admin (single company) lands on Select Company without skipping or Super Admin controls', (WidgetTester tester) async {
+    testWidgets('5. Company-Level non-admin (single company) lands on Dashboard directly; multi-company without saved selection opens Select Company', (WidgetTester tester) async {
       final cp = CompanyProvider();
       final api = _MockAuthApiService({
         'id': 1000017,
@@ -223,17 +225,51 @@ void main() {
       );
       await tester.pump();
 
-      await tester.enterText(find.widgetWithText(TextField, 'Username'), 'siva');
-      await tester.enterText(find.widgetWithText(TextField, 'Password'), 'pass');
-      await tester.tap(find.text('Login'));
+      await tester.enterText(find.byKey(const Key('login_username_field')), 'siva');
+      await tester.enterText(find.byKey(const Key('login_password_field')), 'pass');
+      await tester.tap(find.byKey(const Key('login_submit_btn')));
       await tester.pumpAndSettle();
 
       expect(cp.isCompanyLevelUser, isTrue);
       expect(cp.hasSuperAdminAuthority, isFalse);
-      expect(find.byType(CompanySelectScreen), findsOneWidget);
+      expect(find.byType(DashboardScreen), findsOneWidget);
       expect(find.byType(SuperAdminLandingScreen), findsNothing);
       expect(find.text('Super Admin Context Control'), findsNothing);
       expect(find.text('Work Org-Wide as Org Admin'), findsNothing);
+    });
+
+    testWidgets('5b. Multi-company regular user without saved selection opens Select Company', (WidgetTester tester) async {
+      final cp2 = CompanyProvider();
+      final api2 = _MockAuthApiService({
+        'id': 1000018,
+        'username': 'multi_user',
+        'role': 'Manager',
+        'is_global_admin': false,
+        'organisations': [
+          {'id': 100000, 'name': 'SS Group', 'code': 'SSCG', 'status': 'Active'},
+        ],
+        'companies': [
+          {'id': 100008, 'organisation_id': 100000, 'name': 'SS Coir Mill', 'code': 'SSCM', 'status': 'Active', 'role': 'Manager'},
+          {'id': 100009, 'organisation_id': 100000, 'name': 'SS Coir Fibre', 'code': 'SSCF', 'status': 'Active', 'role': 'Manager'},
+        ],
+        'permissions': ['sales.view'],
+      });
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<ApiService>.value(value: api2),
+            ChangeNotifierProvider<CompanyProvider>.value(value: cp2),
+          ],
+          child: const MaterialApp(home: LoginScreen()),
+        ),
+      );
+      await tester.pump();
+      await tester.enterText(find.byKey(const Key('login_username_field')), 'multi_user');
+      await tester.enterText(find.byKey(const Key('login_password_field')), 'pass');
+      await tester.tap(find.byKey(const Key('login_submit_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byType(CompanySelectScreen), findsOneWidget);
+      expect(find.byType(OrganizationDashboardScreen), findsNothing);
     });
 
     test('6. Spoofed isGlobalAdmin=true cannot grant Super Admin authority to OrgAdmin or Company roles', () async {

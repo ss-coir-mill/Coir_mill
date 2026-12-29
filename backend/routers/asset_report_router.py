@@ -434,8 +434,8 @@ def get_asset_reminders(
 
     records = db.query(AssetMaintenanceRecord).filter(
         AssetMaintenanceRecord.company_id == company_id,
-        AssetMaintenanceRecord.next_service_due != None,
-        AssetMaintenanceRecord.next_service_due <= cutoff
+        AssetMaintenanceRecord.next_service_date != None,
+        AssetMaintenanceRecord.next_service_date <= cutoff
     ).all()
 
     asset_ids = {r.asset_id for r in records}
@@ -452,7 +452,7 @@ def get_asset_reminders(
         t = types_map.get(a.asset_type_id)
         cat = t.category if t else "General"
 
-        due_date = r.next_service_due.date() if isinstance(r.next_service_due, datetime) else r.next_service_due
+        due_date = r.next_service_date.date() if isinstance(r.next_service_date, datetime) else r.next_service_date
         diff = (due_date - today).days
 
         if diff < 0:
@@ -473,7 +473,7 @@ def get_asset_reminders(
                 asset_name=a.name,
                 category=cat,
                 reminder_type=reminder_type,
-                due_date=r.next_service_due,
+                due_date=r.next_service_date,
                 days_remaining=diff,
                 status=stat,
                 service_center=r.service_center,

@@ -2,6 +2,7 @@ import 'maintenance_form_screen.dart';
 import '../../widgets/maintenance_payment_dialog.dart';
 import '../../widgets/maintenance_document_dialog.dart';
 import '../../widgets/document_capture_helper.dart';
+import '../../widgets/asset_picture_widget.dart';
 import '../../widgets/expiry_notifications_panel.dart';
 import '../../widgets/remark_display.dart';
 import '../../widgets/styled_tab_bar.dart';
@@ -1025,9 +1026,16 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                               children: [
                                 Row(
                                   children: [
-                                    CircleAvatar(
-                                      backgroundColor: Colors.teal.shade50,
-                                      child: Icon(_getCategoryIcon(asset['category_icon']), color: Colors.teal.shade700, size: 20),
+                                    AssetPictureThumbnail(
+                                      assetId: asset['id'] is int
+                                          ? asset['id'] as int
+                                          : int.tryParse('${asset['id']}') ?? 0,
+                                      primaryImageId: asset['primary_image_id'] is int
+                                          ? asset['primary_image_id'] as int
+                                          : int.tryParse('${asset['primary_image_id'] ?? ''}'),
+                                      categoryIcon: asset['category_icon']?.toString(),
+                                      size: 42,
+                                      borderRadius: 10,
                                     ),
                                     const SizedBox(width: 10),
                                     Expanded(
