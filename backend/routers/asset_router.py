@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import or_, and_, desc
 
 import database
+from tenant_db_manager import get_tenant_db, get_registry_db
 import auth
 import models
 from models_assets import (
@@ -289,7 +290,7 @@ def list_assets(
     search: Optional[str] = Query(None),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db),
+    db: Session = Depends(get_tenant_db),
     include_inactive: bool = Query(False)
 ):
     """
@@ -380,7 +381,7 @@ def create_asset(
     payload: AssetCreateIn,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Register a new physical asset along with core specifications and dynamic attributes.
@@ -522,7 +523,7 @@ def get_asset_detail(
     asset_id: int,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Get 360° Profile for an asset: core specifications, dynamic attribute values,
@@ -621,7 +622,7 @@ def update_asset(
     payload: AssetUpdateIn,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Update asset core attributes and dynamic field values non-destructively.
@@ -762,7 +763,7 @@ def delete_asset(
     asset_id: int,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Safe asset deletion guard (Decision 08):
@@ -903,7 +904,7 @@ def upgrade_asset_version(
     asset_id: int,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Upgrade an asset's category schema version to the latest published version.
@@ -946,7 +947,7 @@ def list_asset_documents(
     asset_id: int,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db),
+    db: Session = Depends(get_tenant_db),
     include_all_versions: bool = Query(False)
 ):
     """
@@ -1024,7 +1025,7 @@ def upload_asset_document(
     comments: Optional[str] = Form(None),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Upload a document instance against an asset and optional requirement.
@@ -1147,7 +1148,7 @@ def download_asset_document(
     download: bool = Query(False),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Stream attached document binary payload from decoupled LONGBLOB table.
@@ -1184,7 +1185,7 @@ def update_asset_document(
     payload: AssetDocumentUpdateIn,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """Update document instance metadata."""
     _verify_asset_access(db, current_user, company_id, "document.edit")
@@ -1216,7 +1217,7 @@ def upload_asset_picture(
     file: UploadFile = File(...),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db),
+    db: Session = Depends(get_tenant_db),
 ):
     """Upload or replace an asset's primary picture cleanly with image type/size validation."""
     _verify_asset_access(db, current_user, company_id, "edit")
@@ -1340,7 +1341,7 @@ def get_asset_picture(
     download: bool = Query(False),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db),
+    db: Session = Depends(get_tenant_db),
 ):
     """Stream the primary picture for an asset cleanly with inline preview or attachment download."""
     _verify_asset_access(db, current_user, company_id, "view")
@@ -1382,7 +1383,7 @@ def delete_asset_picture(
     asset_id: int,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db),
+    db: Session = Depends(get_tenant_db),
 ):
     """Clear the active picture reference on an asset non-destructively (soft-deletes active picture doc)."""
     _verify_asset_access(db, current_user, company_id, "edit")
@@ -1425,7 +1426,7 @@ def delete_asset_document(
     doc_id: int,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """Soft delete attached document."""
     _verify_asset_access(db, current_user, company_id, "document.delete")

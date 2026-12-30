@@ -65,9 +65,7 @@ def get_clients(
     current_user: models.User = Depends(require_customer_permission("read")),
     db: Session = Depends(get_tenant_db)
 ):
-    return db.query(models.Client).filter(
-        (models.Client.company_id == company_id) | (models.Client.company_id.is_(None))
-    ).all()
+    return db.query(models.Client).filter(models.Client.company_id == company_id).all()
 
 @router.put("/clients/{client_id}", response_model=schemas.Client)
 def update_client(
@@ -78,7 +76,7 @@ def update_client(
     db: Session = Depends(get_tenant_db)
 ):
     db_client = db.query(models.Client).filter(
-        (models.Client.company_id == company_id) | (models.Client.company_id.is_(None)),
+        models.Client.company_id == company_id,
         models.Client.id == client_id
     ).first()
     if not db_client:
@@ -97,7 +95,7 @@ def delete_client(
     db: Session = Depends(get_tenant_db)
 ):
     db_client = db.query(models.Client).filter(
-        (models.Client.company_id == company_id) | (models.Client.company_id.is_(None)),
+        models.Client.company_id == company_id,
         models.Client.id == client_id
     ).first()
     if not db_client:
@@ -468,7 +466,7 @@ def create_sales_order_payment(
         db.query(models.Invoice)
         .filter(
             models.Invoice.id == sale_id,
-            (models.Invoice.company_id == company_id) | (models.Invoice.company_id.is_(None)),
+            models.Invoice.company_id == company_id,
         )
         .first()
     )
@@ -479,7 +477,7 @@ def create_sales_order_payment(
         db.query(models.GstInvoice)
         .filter(
             models.GstInvoice.sale_id == sale_id,
-            (models.GstInvoice.company_id == company_id) | (models.GstInvoice.company_id.is_(None)),
+            models.GstInvoice.company_id == company_id,
         )
         .order_by(models.GstInvoice.id.desc())
         .all()
@@ -724,7 +722,7 @@ def get_gst_invoice_detail(
         db.query(models.GstInvoice)
         .filter(
             models.GstInvoice.id == invoice_id,
-            (models.GstInvoice.company_id == company_id) | (models.GstInvoice.company_id.is_(None)),
+            models.GstInvoice.company_id == company_id,
         )
         .first()
     )
@@ -788,7 +786,7 @@ def update_gst_invoice_detail(
                     db.query(models.GstInvoice.id)
                     .filter(
                         models.GstInvoice.id != invoice_id,
-                        (models.GstInvoice.company_id == company_id) | (models.GstInvoice.company_id.is_(None)),
+                        models.GstInvoice.company_id == company_id,
                         models.GstInvoice.invoice_no == clean_no,
                     )
                     .first()

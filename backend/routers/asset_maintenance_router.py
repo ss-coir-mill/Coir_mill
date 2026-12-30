@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import or_, and_, desc, func
 
 import database
+from tenant_db_manager import get_tenant_db, get_registry_db
 import auth
 import models
 from models_assets import (
@@ -459,7 +460,7 @@ def list_maintenance_records(
     search: Optional[str] = Query(None),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """Query company maintenance records with category, date-range, asset, status, payment, and search filters."""
     _verify_maintenance_access(db, current_user, company_id, "view")
@@ -592,7 +593,7 @@ def create_maintenance_record(
     payload: MaintenanceCreateIn,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Log a maintenance event, line-item particulars, and optional initial payment voucher (Decision 20).
@@ -725,7 +726,7 @@ def get_maintenance_detail(
     maintenance_id: int,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """Get complete maintenance details, line particulars, and payment vouchers."""
     _verify_maintenance_access(db, current_user, company_id, "view")
@@ -844,7 +845,7 @@ def update_maintenance_record(
     payload: MaintenanceUpdateIn,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Update maintenance record non-destructively.
@@ -1002,7 +1003,7 @@ def record_maintenance_payment(
     payload: PaymentVoucherIn,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Record an advance, installment, final settlement, or refund against a maintenance event.
@@ -1099,7 +1100,7 @@ def attach_maintenance_document(
     comments: Optional[str] = Form(None),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Upload and attach workshop invoices, bills, or replaced parts photos.
@@ -1195,7 +1196,7 @@ def download_document(
     download: bool = Query(False),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Stream attached document binary payload from decoupled LONGBLOB table.
@@ -1239,7 +1240,7 @@ def get_asset_maintenance_configuration(
     asset_id: int,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Retrieve category-level dynamic maintenance configuration (fields & doc rules) for a given asset.
@@ -1366,7 +1367,7 @@ def delete_maintenance_record(
     maintenance_id: int,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Deletes a Maintenance record and cleanly cascades its particulars, attached

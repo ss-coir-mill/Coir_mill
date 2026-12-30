@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, desc, or_
 
 import database
+from tenant_db_manager import get_tenant_db, get_registry_db
 import auth
 import models
 from models_assets import (
@@ -190,7 +191,7 @@ def get_asset_register_report(
     status_filter: Optional[str] = Query(None),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """Generate universal asset register with valuation and maintenance totals."""
     _verify_report_access(db, current_user, company_id)
@@ -306,7 +307,7 @@ def get_asset_tco_report(
     limit: int = Query(50, ge=1, le=200),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Calculate Total Cost of Ownership (TCO) ranked by lifetime maintenance expenditure.
@@ -400,7 +401,7 @@ def get_asset_reminders(
     days_ahead: int = Query(30, ge=1, le=180),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Get upcoming and overdue scheduled maintenance services within the specified window.
@@ -494,7 +495,7 @@ def get_document_expiries(
     stage: Optional[str] = Query(None),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Multi-stage statutory document expiry pipeline (Decision Spec Section 6.2).
@@ -728,7 +729,7 @@ def get_dashboard_expiry_notifications(
     reference_date: Optional[str] = Query(None),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db),
+    db: Session = Depends(get_tenant_db),
 ):
     """
     Unified Expiry Date Notifications feed for Home/Dashboard across:
@@ -1039,7 +1040,7 @@ def get_dashboard_expiry_notifications(
 def export_asset_register_csv(
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """Export complete Universal Asset Register to CSV."""
     _verify_report_access(db, current_user, company_id)

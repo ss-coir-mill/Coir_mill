@@ -1264,10 +1264,16 @@ def update_role(
                 detail="At least one company must be selected for a Company-Level Role."
             )
         if role.organisation_id:
-            invalid_comp = reg_db.query(models.Company).filter(
-                models.Company.id.in_(effective_company_ids),
-                models.Company.organisation_id != role.organisation_id
-            ).first()
+            selected_comps = reg_db.query(models.Company).filter(
+                models.Company.id.in_(effective_company_ids)
+            ).all()
+            invalid_comp = next(
+                (
+                    tc for tc in selected_comps
+                    if (tc.organization_id or getattr(tc, "organisation_id", None)) != role.organisation_id
+                ),
+                None,
+            )
             if invalid_comp:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,

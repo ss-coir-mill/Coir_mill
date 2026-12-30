@@ -59,7 +59,9 @@ def _resolve_scope(reg_db: Session, current_user: models.User) -> Tuple[bool, Op
 
     if is_org_admin and user_org:
         org_comp_ids = {
-            c.id for c in reg_db.query(models.Company.id).filter(models.Company.organisation_id == user_org).all()
+            c.id for c in reg_db.query(models.Company.id).filter(
+                or_(models.Company.organization_id == user_org, models.Company.organisation_id == user_org)
+            ).all()
         }
         return (False, int(user_org), org_comp_ids)
 

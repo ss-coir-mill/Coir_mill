@@ -22,9 +22,31 @@ import database
 import models
 from models_assets import AssetType, UniversalAsset, UniversalAssetDocument
 from rbac import RBACService
-from tenant_db_manager import get_registry_db
+from tenant_db_manager import TenantDatabaseManager, get_registry_db
 
 router = APIRouter(prefix="/api/v1/dashboard", tags=["Role-Based Dashboards"])
+
+
+def _run_with_company_session(
+    reg_db: Session,
+    fallback_db: Session,
+    company: models.Company,
+    fn,
+):
+    """Uses the company's dedicated tenant session when isolated, reusing fallback_db for shared central DB or tests."""
+    import main
+
+    overrides = getattr(main.app, "dependency_overrides", {}) or {}
+    if database.get_db in overrides or TenantDatabaseManager.uses_shared_central_db(company):
+        return fn(fallback_db)
+    tenant_sess = TenantDatabaseManager.get_company_session(company)
+    try:
+        return fn(tenant_sess)
+    finally:
+        try:
+            tenant_sess.close()
+        except Exception:
+            pass
 
 _DASHBOARD_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _CACHE_LOCK = threading.Lock()
@@ -536,13 +558,18 @@ def get_company_dashboard_summary(
         if not eff and not same_comp and not same_org_admin:
             raise HTTPException(status_code=403, detail="Access denied for this company.")
 
-    return _compute_company_summary(
-        db,
+    return _run_with_company_session(
         reg_db,
+        db,
         comp,
-        current_user,
-        from_date=from_date,
-        to_date=to_date,
+        lambda tdb: _compute_company_summary(
+            tdb,
+            reg_db,
+            comp,
+            current_user,
+            from_date=from_date,
+            to_date=to_date,
+        ),
     )
 
 
@@ -603,13 +630,18 @@ def get_organization_dashboard_summary(
 
     has_explicit_range, d_from, d_to = _parse_date_range(from_date, to_date)
     company_summaries = [
-        _compute_company_summary(
-            db,
+        _run_with_company_session(
             reg_db,
+            db,
             c,
-            current_user,
-            from_date=d_from.isoformat() if has_explicit_range else None,
-            to_date=d_to.isoformat() if has_explicit_range else None,
+            lambda tdb, comp_row=c: _compute_company_summary(
+                tdb,
+                reg_db,
+                comp_row,
+                current_user,
+                from_date=d_from.isoformat() if has_explicit_range else None,
+                to_date=d_to.isoformat() if has_explicit_range else None,
+            ),
         )
         for c in org_companies
     ]

@@ -204,11 +204,19 @@ def get_current_company_id(x_company_id: Optional[int] = Header(None), current_u
     if not getattr(current_user, "is_active", True) or getattr(current_user, "status", "Active") != "Active":
         raise HTTPException(status_code=403, detail=f"User '{current_user.username}' account is inactive.")
 
-    # 1. Global / SuperAdmin / Owner verified privilege
-    if (getattr(current_user, "is_global_admin", False) and current_user.role in ("SuperAdmin", "Admin", "Owner")) or \
-       (current_user.role in ("SuperAdmin", "Owner")) or \
-       (current_user.username and current_user.username.lower() == "admin") or \
-       (getattr(current_user, "id", None) in (1, 16, 101)):
+    # 1. Verified System / Global SuperAdmin privilege only (NEVER allow Org-level 'Owner' to bypass tenant isolation)
+    from rbac import RBACService
+    is_unscoped_super = (
+        (current_user.role == "SuperAdmin")
+        and getattr(current_user, "organization_id", None) is None
+        and getattr(current_user, "organisation_id", None) is None
+        and getattr(current_user, "company_id", None) is None
+    )
+    if (
+        RBACService.is_system_admin_user(db, current_user)
+        or (getattr(current_user, "is_global_admin", False) is True and current_user.role in ("SuperAdmin", "Admin"))
+        or is_unscoped_super
+    ):
         return target_id
 
     import datetime

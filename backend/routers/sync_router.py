@@ -85,8 +85,13 @@ def get_sync_stats(
         if target_tbl not in existing_tables:
             continue
         valid_cols = {col["name"] for col in inspector.get_columns(target_tbl)}
-        if "company_id" in valid_cols:
-            count = db.execute(text(f"SELECT COUNT(*) FROM `{target_tbl}` WHERE company_id = :comp OR company_id IS NULL"), {"comp": company_id}).scalar()
+        if target_tbl == "app_configurations":
+            count = db.execute(
+                text("SELECT COUNT(*) FROM `app_configurations` WHERE company_id = :comp OR (company_id IS NULL AND scope IN ('system', 'global'))"),
+                {"comp": company_id},
+            ).scalar()
+        elif "company_id" in valid_cols:
+            count = db.execute(text(f"SELECT COUNT(*) FROM `{target_tbl}` WHERE company_id = :comp"), {"comp": company_id}).scalar()
         else:
             count = db.execute(text(f"SELECT COUNT(*) FROM `{target_tbl}`")).scalar()
         stats[table_name] = count
@@ -727,7 +732,7 @@ def delete_table_records(
                     from routers.inventory_router import cleanup_raw_material_purchase_dependents
                     cleanup_raw_material_purchase_dependents(db, company_id, int(rec_id))
                 if has_company_id:
-                    sql = f"DELETE FROM `{target_table}` WHERE (company_id = :comp OR company_id IS NULL) AND ({cond})"
+                    sql = f"DELETE FROM `{target_table}` WHERE company_id = :comp AND ({cond})"
                 else:
                     sql = f"DELETE FROM `{target_table}` WHERE {cond}"
                 res = db.execute(text(sql), params)
@@ -757,8 +762,11 @@ def pull_table_records(
     valid_cols = {col["name"] for col in inspector.get_columns(target_table)}
     has_company_id = "company_id" in valid_cols
     
-    if has_company_id:
-        sql = f"SELECT * FROM `{target_table}` WHERE company_id = :comp OR company_id IS NULL"
+    if target_table == "app_configurations":
+        sql = "SELECT * FROM `app_configurations` WHERE company_id = :comp OR (company_id IS NULL AND scope IN ('system', 'global'))"
+        rows = db.execute(text(sql), {"comp": company_id}).mappings().all()
+    elif has_company_id:
+        sql = f"SELECT * FROM `{target_table}` WHERE company_id = :comp"
         rows = db.execute(text(sql), {"comp": company_id}).mappings().all()
     else:
         sql = f"SELECT * FROM `{target_table}`"
@@ -989,6 +997,48 @@ REGISTRY_SYNC_TABLES = {
 }
 
 
+SENSITIVE_SYNC_COLUMNS = {
+    "hashed_password",
+    "password_hash",
+    "api_key_encrypted",
+    "totp_secret",
+    "recovery_codes_hash",
+    "db_password_encrypted",
+    "secret",
+    "salt",
+}
+
+RESTRICTED_NON_ADMIN_RAW_TABLES = {
+    "user_mfa_credentials",
+    "stored_media_blobs",
+    "asset_document_blobs",
+    "notification_providers",
+    "notification_provider_audits",
+}
+
+
+def _is_safe_identifier(name: str) -> bool:
+    return bool(re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name or ""))
+
+
+def _sanitize_sync_row(row_dict: dict) -> dict:
+    for k in list(row_dict.keys()):
+        if k.lower() in SENSITIVE_SYNC_COLUMNS:
+            row_dict.pop(k, None)
+        elif hasattr(row_dict[k], "isoformat"):
+            row_dict[k] = row_dict[k].isoformat()
+    return row_dict
+
+
+def _build_sync_tenant_clause(table: str, valid_cols: set[str], company_id: int, *, is_write: bool = False) -> Optional[str]:
+    tbl = table.lower()
+    if tbl in REGISTRY_SYNC_TABLES or "company_id" not in valid_cols or not company_id:
+        return None
+    if not is_write and tbl == "app_configurations" and "scope" in valid_cols:
+        return "(company_id = :_sync_cid OR (company_id IS NULL AND scope IN ('system', 'global')))"
+    return "company_id = :_sync_cid"
+
+
 @contextmanager
 def _open_sync_read_session(
     table_name: Optional[str],
@@ -1003,13 +1053,16 @@ def _open_sync_read_session(
         return
 
     import main
-    if database.get_db in main.app.dependency_overrides:
+    override = (
+        main.app.dependency_overrides.get(get_tenant_db)
+        or main.app.dependency_overrides.get(database.get_db)
+    )
+    if override is not None:
         company = get_current_company(
             x_company_id=x_company_id,
             reg_db=reg_db,
             current_user=current_user,
         )
-        override = main.app.dependency_overrides[database.get_db]
         gen = override()
         if hasattr(gen, "__next__"):
             session = next(gen)
@@ -1054,6 +1107,8 @@ def db_query(
         raise HTTPException(status_code=400, detail="Missing 'table'")
     if table.lower() == "organisations":
         table = "organizations"
+    if not _is_safe_identifier(table):
+        raise HTTPException(status_code=400, detail="Invalid table identifier")
 
     columns = payload.get("columns")
     where = payload.get("where")
@@ -1065,31 +1120,50 @@ def db_query(
 
     col_str = "*"
     if columns and isinstance(columns, list) and len(columns) > 0:
-        col_str = ", ".join(f"`{c.strip().replace('`', '')}`" for c in columns)
+        clean_cols = [c.strip().replace("`", "") for c in columns]
+        if not all(_is_safe_identifier(c) for c in clean_cols):
+            raise HTTPException(status_code=400, detail="Invalid column identifier")
+        col_str = ", ".join(f"`{c}`" for c in clean_cols)
 
     sql = f"SELECT {'DISTINCT ' if distinct else ''}{col_str} FROM `{table}`"
     params = {}
+    where_parts = []
     if where:
         converted_where, params = _convert_positional_to_named(where, where_args)
-        sql += f" WHERE {converted_where}"
-
-    if order_by:
-        sql += f" ORDER BY {order_by}"
-    if limit is not None:
-        sql += f" LIMIT {int(limit)}"
-    if offset is not None:
-        sql += f" OFFSET {int(offset)}"
+        where_parts.append(f"({converted_where})")
 
     with _open_sync_read_session(table, x_company_id, current_user, reg_db) as (db, resolved_comp_id):
         try:
+            insp = inspect(db.bind)
+            existing_tables = set(insp.get_table_names())
+            if table not in existing_tables:
+                raise HTTPException(status_code=404, detail=f"Table '{table}' does not exist")
+            valid_cols = {col["name"] for col in insp.get_columns(table)}
+            is_super = RBACService.is_system_admin_user(reg_db, current_user)
+            if not is_super and table.lower() in RESTRICTED_NON_ADMIN_RAW_TABLES:
+                raise HTTPException(status_code=403, detail=f"Access denied for restricted table '{table}'")
+
+            tenant_clause = _build_sync_tenant_clause(table, valid_cols, resolved_comp_id, is_write=False)
+            if tenant_clause:
+                where_parts.insert(0, tenant_clause)
+                params["_sync_cid"] = resolved_comp_id
+            elif table.lower() == "organizations" and not is_super:
+                u_org = getattr(current_user, "organization_id", None) or getattr(current_user, "organisation_id", None)
+                if u_org:
+                    where_parts.insert(0, "organization_id = :_sync_oid")
+                    params["_sync_oid"] = int(u_org)
+
+            if where_parts:
+                sql += " WHERE " + " AND ".join(where_parts)
+            if order_by:
+                sql += f" ORDER BY {order_by}"
+            if limit is not None:
+                sql += f" LIMIT {int(limit)}"
+            if offset is not None:
+                sql += f" OFFSET {int(offset)}"
+
             rows = db.execute(text(sql), params).mappings().all()
-            result = []
-            for r in rows:
-                d = dict(r)
-                for k, v in d.items():
-                    if hasattr(v, "isoformat"):
-                        d[k] = v.isoformat()
-                result.append(d)
+            result = [_sanitize_sync_row(dict(r)) for r in rows]
             if table.lower() not in REGISTRY_SYNC_TABLES:
                 result = _inject_governance_states(db, resolved_comp_id, table, result)
             return result
@@ -1115,22 +1189,59 @@ def db_raw_query(
     if not (upper_sql.startswith("SELECT") or upper_sql.startswith("SHOW") or upper_sql.startswith("DESCRIBE") or upper_sql.startswith("EXPLAIN")):
         raise HTTPException(status_code=403, detail="raw-query is restricted to read-only statements")
 
-    match = re.search(r'\bFROM\s+[`"]?([a-zA-Z0-9_]+)[`"]?', sql, re.IGNORECASE)
-    detected_table = match.group(1).lower() if match else None
+    if re.search(r";\s*\S", sql) or re.search(r"\b(UNION|INTO\s+OUTFILE|INTO\s+DUMPFILE|LOAD_FILE|SLEEP|BENCHMARK)\b", upper_sql):
+        raise HTTPException(status_code=403, detail="Unsafe SQL construct rejected in raw-query")
+
+    referenced_tables = [
+        m.lower()
+        for m in re.findall(r'\b(?:FROM|JOIN)\s+[`"]?([a-zA-Z0-9_]+)[`"]?', sql, re.IGNORECASE)
+    ]
+    detected_table = referenced_tables[0] if referenced_tables else None
     if detected_table == "organisations":
         detected_table = "organizations"
+
+    is_super = RBACService.is_system_admin_user(reg_db, current_user)
+    if not is_super:
+        for rt in referenced_tables:
+            if rt in RESTRICTED_NON_ADMIN_RAW_TABLES or rt == "information_schema":
+                raise HTTPException(status_code=403, detail=f"Access denied for restricted table '{rt}' in raw-query")
 
     # Convert ? placeholders to :p0, :p1
     converted_sql, params = _convert_positional_to_named(sql, args)
     with _open_sync_read_session(detected_table, x_company_id, current_user, reg_db) as (db, resolved_comp_id):
         try:
+            if not is_super and referenced_tables:
+                company_tables = [
+                    ("organizations" if rt == "organisations" else rt)
+                    for rt in referenced_tables
+                    if rt not in REGISTRY_SYNC_TABLES and rt in SYNC_TABLES
+                ]
+                if company_tables and resolved_comp_id:
+                    has_cid_ref = bool(re.search(r"\bcompany_id\b", sql, re.IGNORECASE))
+                    arg_ints = set()
+                    for a in (args or []):
+                        try:
+                            arg_ints.add(int(a))
+                        except (TypeError, ValueError):
+                            pass
+                    literal_cids = {int(m) for m in re.findall(r"\bcompany_id\s*=\s*(\d+)", sql, re.IGNORECASE)}
+                    if not has_cid_ref or (resolved_comp_id not in arg_ints and resolved_comp_id not in literal_cids):
+                        raise HTTPException(
+                            status_code=403,
+                            detail="Cross-tenant raw query rejected: missing active company_id scope."
+                        )
+
             rows = db.execute(text(converted_sql), params).mappings().all()
             result = []
             for r in rows:
-                d = dict(r)
-                for k, v in d.items():
-                    if hasattr(v, "isoformat"):
-                        d[k] = v.isoformat()
+                d = _sanitize_sync_row(dict(r))
+                if not is_super and resolved_comp_id and "company_id" in d and d["company_id"] is not None:
+                    try:
+                        row_cid = int(d["company_id"])
+                        if row_cid != int(resolved_comp_id) and (detected_table != "app_configurations"):
+                            continue
+                    except (TypeError, ValueError):
+                        pass
                 result.append(d)
 
             if detected_table and detected_table not in REGISTRY_SYNC_TABLES:
@@ -1163,7 +1274,7 @@ def _recalculate_account_balance_sync(
         if account_id:
             acc = db.query(models.Account).filter(
                 models.Account.id == account_id,
-                (models.Account.company_id == company_id) | (models.Account.company_id == None)
+                models.Account.company_id == company_id,
             ).first()
         if not acc and clean_name:
             acc = db.query(models.Account).filter(
@@ -1236,8 +1347,8 @@ def db_insert(
 
     # Central Transaction Engine Tenant Isolation:
     # Always guarantee company_id is populated from authenticated session if missing or None
-    if "company_id" in valid_cols:
-        if (not data.get("company_id") or data.get("company_id") is None) and company_id:
+    if "company_id" in valid_cols and table.lower() not in REGISTRY_SYNC_TABLES:
+        if company_id:
             data["company_id"] = company_id
 
     target_cid = data.get("company_id") or company_id
@@ -1259,14 +1370,14 @@ def db_insert(
         # 2. Check by offline_id for strict idempotency
         if data.get("offline_id"):
             existing_tx = db.query(models.Transaction).filter(
-                (models.Transaction.company_id == target_cid) | (models.Transaction.company_id == None),
+                models.Transaction.company_id == target_cid,
                 models.Transaction.offline_id == data["offline_id"]
             ).first()
 
         # 3. Check by source identity
         if not existing_tx and data.get("source_module") and data.get("source_record_id"):
             q = db.query(models.Transaction).filter(
-                (models.Transaction.company_id == target_cid) | (models.Transaction.company_id == None),
+                models.Transaction.company_id == target_cid,
                 models.Transaction.source_module == data["source_module"],
                 models.Transaction.source_record_id == data["source_record_id"]
             )
@@ -1311,7 +1422,7 @@ def db_insert(
             existing_prod = db.query(models.Product).filter(models.Product.id == data["id"]).first()
         if not existing_prod and clean_name:
             existing_prod = db.query(models.Product).filter(
-                (models.Product.company_id == target_cid) | (models.Product.company_id.is_(None)),
+                models.Product.company_id == target_cid,
                 func.lower(models.Product.name) == clean_name.lower()
             ).first()
         if existing_prod:
@@ -1382,7 +1493,7 @@ def db_insert(
         if table.lower() == "transactions" and data.get("offline_id"):
             try:
                 conflicting_tx = db.query(models.Transaction).filter(
-                    (models.Transaction.company_id == target_cid) | (models.Transaction.company_id == None),
+                    models.Transaction.company_id == target_cid,
                     models.Transaction.offline_id == data["offline_id"]
                 ).first()
                 if conflicting_tx:
@@ -1431,14 +1542,21 @@ def db_update(
 
     valid_cols = {col["name"] for col in insp.get_columns(table)}
     data = {k: v for k, v in values.items() if k in valid_cols and k != "id"}
+    if "company_id" in data and table.lower() not in REGISTRY_SYNC_TABLES:
+        data["company_id"] = company_id
 
     _verify_sync_action_permission(table, "update", data, current_user, company_id, reg_db)
+
+    tenant_write_clause = _build_sync_tenant_clause(table, valid_cols, company_id, is_write=True)
 
     # Owner Decision 2: Guard against updating locked/verified records via DB update proxy
     id_rows = []
     if where:
         try:
             converted_w, w_p = _convert_positional_to_named(where, where_args)
+            if tenant_write_clause:
+                converted_w = f"({tenant_write_clause}) AND ({converted_w})"
+                w_p["_sync_cid"] = company_id
             pk = "organization_id" if table.lower() in ("organizations", "organisations") else "id"
             id_rows = db.execute(text(f"SELECT `{pk}` FROM `{table}` WHERE {converted_w}"), w_p).fetchall()
             for r in id_rows:
@@ -1466,6 +1584,9 @@ def db_update(
     if table.lower() == "transactions" and where:
         try:
             converted_w, w_p = _convert_positional_to_named(where, where_args)
+            if tenant_write_clause:
+                converted_w = f"({tenant_write_clause}) AND ({converted_w})"
+                w_p["_sync_cid"] = company_id
             existing_txns = db.execute(text(f"SELECT payment_account, company_id FROM transactions WHERE {converted_w}"), w_p).fetchall()
             old_accounts = [(row[0], row[1]) for row in existing_txns if row[0]]
         except Exception:
@@ -1503,6 +1624,9 @@ def db_update(
             from services.common_account_service import get_common_account_key, is_common_org_account
 
             converted_w, w_p = _convert_positional_to_named(where, where_args)
+            if tenant_write_clause:
+                converted_w = f"({tenant_write_clause}) AND ({converted_w})"
+                w_p["_sync_cid"] = company_id
             acc_id_rows = db.execute(text(f"SELECT id FROM accounts WHERE {converted_w}"), w_p).fetchall()
             for r in acc_id_rows:
                 if r and r[0]:
@@ -1520,13 +1644,19 @@ def db_update(
     params = {f"val_{k}": v for k, v in data.items()}
 
     sql = f"UPDATE `{table}` SET {', '.join(set_clauses)}"
+    upd_where_parts = []
+    if tenant_write_clause:
+        upd_where_parts.append(tenant_write_clause)
+        params["_sync_cid"] = company_id
     if where:
         converted_where, where_params = _convert_positional_to_named(where, where_args)
         params.update(where_params)
-        sql += f" WHERE {converted_where}"
+        upd_where_parts.append(f"({converted_where})")
+    if upd_where_parts:
+        sql += " WHERE " + " AND ".join(upd_where_parts)
 
     pre_inv_prod_ids, pre_inv_fg_ids = _collect_sync_inventory_targets_from_where(
-        db, table, where, where_args
+        db, table, where, where_args, company_id=company_id
     )
 
     try:
@@ -1540,7 +1670,7 @@ def db_update(
 
         # Recompute stock for affected products (both old and newly linked products)
         post_inv_prod_ids, post_inv_fg_ids = _collect_sync_inventory_targets_from_where(
-            db, table, where, where_args
+            db, table, where, where_args, company_id=company_id
         )
         pay_inv_prod_ids, pay_inv_fg_ids = _collect_sync_inventory_targets_from_payload(table, data)
         all_inv_prods = pre_inv_prod_ids | post_inv_prod_ids | pay_inv_prod_ids
@@ -1554,6 +1684,9 @@ def db_update(
         if table.lower() == "transactions" and where:
             from services.ledger_cascade_service import cascade_update_from_transaction
             converted_w, w_p = _convert_positional_to_named(where, where_args)
+            if tenant_write_clause:
+                converted_w = f"({tenant_write_clause}) AND ({converted_w})"
+                w_p["_sync_cid"] = company_id
             updated_id_rows = db.execute(text(f"SELECT id FROM transactions WHERE {converted_w}"), w_p).fetchall()
             updated_ids = [int(r[0]) for r in updated_id_rows if r and r[0]]
             if updated_ids:
@@ -1647,14 +1780,26 @@ def db_delete(
         raise HTTPException(status_code=400, detail="Missing 'table'")
     if table.lower() == "organisations":
         table = "organizations"
+    if not _is_safe_identifier(table):
+        raise HTTPException(status_code=400, detail="Invalid table identifier")
 
     _verify_sync_action_permission(table, "delete", {}, current_user, company_id, reg_db)
+
+    insp = inspect(db.bind)
+    existing_tables = set(insp.get_table_names())
+    if table not in existing_tables:
+        raise HTTPException(status_code=404, detail=f"Table '{table}' does not exist")
+    valid_cols = {col["name"] for col in insp.get_columns(table)}
+    tenant_del_clause = _build_sync_tenant_clause(table, valid_cols, company_id, is_write=True)
 
     # Owner Decision 2: Guard against deleting locked/verified records via DB delete proxy
     id_rows = []
     if where:
         try:
             converted_w, w_p = _convert_positional_to_named(where, where_args)
+            if tenant_del_clause:
+                converted_w = f"({tenant_del_clause}) AND ({converted_w})"
+                w_p["_sync_cid"] = company_id
             pk = "organization_id" if table.lower() in ("organizations", "organisations") else "id"
             id_rows = db.execute(text(f"SELECT `{pk}` FROM `{table}` WHERE {converted_w}"), w_p).fetchall()
             for r in id_rows:
@@ -1681,6 +1826,9 @@ def db_delete(
     if table.lower() == "transactions" and where:
         try:
             converted_w, w_p = _convert_positional_to_named(where, where_args)
+            if tenant_del_clause:
+                converted_w = f"({tenant_del_clause}) AND ({converted_w})"
+                w_p["_sync_cid"] = company_id
             existing_txns = db.execute(text(f"SELECT id, payment_account, company_id FROM transactions WHERE {converted_w}"), w_p).fetchall()
             txn_ids_to_cascade = [int(row[0]) for row in existing_txns if row[0]]
             old_accounts = [(row[1], row[2]) for row in existing_txns if row[1]]
@@ -1689,12 +1837,19 @@ def db_delete(
 
     sql = f"DELETE FROM `{table}`"
     params = {}
+    del_where_parts = []
+    if tenant_del_clause:
+        del_where_parts.append(tenant_del_clause)
+        params["_sync_cid"] = company_id
     if where:
-        converted_where, params = _convert_positional_to_named(where, where_args)
-        sql += f" WHERE {converted_where}"
+        converted_where, w_params = _convert_positional_to_named(where, where_args)
+        params.update(w_params)
+        del_where_parts.append(f"({converted_where})")
+    if del_where_parts:
+        sql += " WHERE " + " AND ".join(del_where_parts)
 
     pre_inv_prod_ids, pre_inv_fg_ids = _collect_sync_inventory_targets_from_where(
-        db, table, where, where_args
+        db, table, where, where_args, company_id=company_id
     )
 
     try:
@@ -1970,7 +2125,7 @@ def _collect_sync_inventory_targets_from_payload(table: str, data: dict) -> tupl
 
 
 def _collect_sync_inventory_targets_from_where(
-    db: Session, table: str, where: Optional[str], where_args: list
+    db: Session, table: str, where: Optional[str], where_args: list, company_id: Optional[int] = None
 ) -> tuple[set[int], set[int]]:
     t = table.lower()
     prod_ids: set[int] = set()
@@ -1979,6 +2134,9 @@ def _collect_sync_inventory_targets_from_where(
         return prod_ids, fg_ids
     try:
         converted_w, w_p = _convert_positional_to_named(where, where_args or [])
+        if company_id and t not in REGISTRY_SYNC_TABLES:
+            converted_w = f"(company_id = :_sync_cid) AND ({converted_w})"
+            w_p["_sync_cid"] = company_id
         if t == "raw_material_purchases":
             rows = db.execute(text(f"SELECT product_id FROM raw_material_purchases WHERE {converted_w}"), w_p).fetchall()
             for r in rows:

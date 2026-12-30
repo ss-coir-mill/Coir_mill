@@ -272,11 +272,17 @@ def resolve_fallback_company(
         if comp:
             return comp
 
+    from rbac import RBACService
+    is_unscoped_super = (
+        (current_user.role == "SuperAdmin")
+        and getattr(current_user, "organization_id", None) is None
+        and getattr(current_user, "organisation_id", None) is None
+        and getattr(current_user, "company_id", None) is None
+    )
     is_sys = (
-        (getattr(current_user, "is_global_admin", False) and current_user.role in ("SuperAdmin", "Admin", "Owner"))
-        or (current_user.role in ("SuperAdmin", "Owner"))
-        or (current_user.username and current_user.username.lower() == "admin")
-        or (getattr(current_user, "id", None) in (1, 16, 101))
+        RBACService.is_system_admin_user(reg_db, current_user)
+        or (getattr(current_user, "is_global_admin", False) is True and current_user.role in ("SuperAdmin", "Admin"))
+        or is_unscoped_super
     )
     if is_sys:
         return (
@@ -326,8 +332,19 @@ def get_current_company(
             detail=f"User '{current_user.username}' account is inactive."
         )
 
-    # 1. Global / SuperAdmin verified privilege
-    if (getattr(current_user, "is_global_admin", False) and current_user.role in ("SuperAdmin", "Admin")) or (current_user.role == "SuperAdmin" and getattr(current_user, "id", None) in (1, 16)):
+    # 1. Global / SuperAdmin verified privilege (never grant to Org-scoped Owner/Admin)
+    from rbac import RBACService
+    is_unscoped_super = (
+        (current_user.role == "SuperAdmin")
+        and getattr(current_user, "organization_id", None) is None
+        and getattr(current_user, "organisation_id", None) is None
+        and getattr(current_user, "company_id", None) is None
+    )
+    if (
+        RBACService.is_system_admin_user(reg_db, current_user)
+        or (getattr(current_user, "is_global_admin", False) is True and current_user.role in ("SuperAdmin", "Admin"))
+        or is_unscoped_super
+    ):
         return company
 
     import datetime

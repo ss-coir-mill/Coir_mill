@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import or_, and_, func
 
 import database
+from tenant_db_manager import get_tenant_db, get_registry_db
 import auth
 import models
 from models_assets import (
@@ -1029,7 +1030,7 @@ def list_asset_types(
     scope: Optional[str] = Query(None),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db),
+    db: Session = Depends(get_tenant_db),
     include_inactive: bool = Query(False)
 ):
     """
@@ -1065,7 +1066,7 @@ def create_unified_asset_category(
     payload: UnifiedCategoryCreate,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Unified Full-Page Asset Category Creation Workflow.
@@ -1437,7 +1438,7 @@ def create_asset_type(
     payload: AssetTypeCreate,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """Register a new asset category scoped to organization or company."""
     _verify_can_create_category(db, current_user, company_id)
@@ -1523,7 +1524,7 @@ def update_asset_type(
     payload: AssetTypeUpdate,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """Update asset type metadata."""
     _verify_can_edit_category(db, current_user, company_id)
@@ -1570,7 +1571,7 @@ def delete_asset_type(
     type_id: int,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Deactivate or delete an asset category with dependency checking.
@@ -1662,7 +1663,7 @@ def reactivate_asset_type(
     type_id: int,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """Reactivate an archived asset category."""
     _verify_can_edit_category(db, current_user, company_id)
@@ -1703,7 +1704,7 @@ def list_sections(
     type_id: int,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db),
+    db: Session = Depends(get_tenant_db),
     include_inactive: bool = Query(False)
 ):
     """List layout sections configured for an asset type (system, org standard + company extensions)."""
@@ -1727,7 +1728,7 @@ def create_section(
     payload: AssetSectionCreate,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """Add a layout section block to an asset type."""
     _verify_can_add_extensions(db, current_user, company_id)
@@ -1781,7 +1782,7 @@ def update_section(
     payload: AssetSectionUpdate,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """Update section properties (name, sort order, collapsible)."""
     _verify_can_edit_category(db, current_user, company_id)
@@ -1810,7 +1811,7 @@ def delete_section(
     section_id: int,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """Delete a layout section. Safely reassigns child fields to unsectioned (NULL)."""
     _verify_can_delete_category(db, current_user, company_id)
@@ -1843,7 +1844,7 @@ def list_fields(
     type_id: int,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db),
+    db: Session = Depends(get_tenant_db),
     include_inactive: bool = Query(False)
 ):
     """List dynamic field definitions for an asset type (system, org + company extensions)."""
@@ -1870,7 +1871,7 @@ def create_field(
     payload: AssetFieldDefCreate,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """Configure a new dynamic typed field for an asset type."""
     _verify_can_add_extensions(db, current_user, company_id)
@@ -1936,7 +1937,7 @@ def bulk_reorder_fields(
     payload: BulkReorderPayload,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """Bulk update sort orders and section allocations for dynamic fields."""
     _verify_can_edit_category(db, current_user, company_id)
@@ -1960,7 +1961,7 @@ def update_field(
     payload: AssetFieldDefUpdate,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """Update dynamic field definition properties."""
     _verify_can_edit_category(db, current_user, company_id)
@@ -2004,7 +2005,7 @@ def deactivate_field(
     field_id: int,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Deactivate a field definition.
@@ -2043,7 +2044,7 @@ def toggle_field_visibility(
     field_id: int,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Toggle field visibility on the entry form.
@@ -2168,7 +2169,7 @@ def get_lookup_library(
     include_inactive: bool = Query(False),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Search and query the Central Asset Field Lookup Library.
@@ -2321,7 +2322,7 @@ def create_lookup_field(
     payload: AssetLookupFieldCreate,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Create a new field in the Central Asset Field Lookup Library (Core or Suggestion).
@@ -2441,7 +2442,7 @@ def update_lookup_field(
     payload: AssetLookupFieldUpdate,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Update field properties in the Central Asset Field Lookup Library.
@@ -2559,7 +2560,7 @@ def delete_lookup_field(
     field_id: int,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Deactivate or remove a suggestion field from the central lookup library.
@@ -2592,7 +2593,7 @@ def create_custom_lookup_field(
     payload: AssetLookupFieldCreate,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """Create a company-scoped custom field in the central lookup library."""
     return create_lookup_field(payload, company_id, current_user, db)
@@ -2604,7 +2605,7 @@ def add_field_from_lookup_library(
     payload: AddFromLookupPayload,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Attach a predefined field from the Central Lookup Library to an asset type.
@@ -2690,7 +2691,7 @@ def list_document_requirements(
     type_id: int,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db),
+    db: Session = Depends(get_tenant_db),
     include_inactive: bool = Query(False)
 ):
     """List document requirements configured for an asset type (system/org standard + company extensions)."""
@@ -2714,7 +2715,7 @@ def create_document_requirement(
     payload: AssetDocumentRequirementCreate,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """Add a document requirement specification to an asset category."""
     _verify_can_add_extensions(db, current_user, company_id)
@@ -2773,7 +2774,7 @@ def update_document_requirement(
     payload: AssetDocumentRequirementUpdate,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """Update document requirement rules."""
     _verify_can_edit_category(db, current_user, company_id)
@@ -2802,7 +2803,7 @@ def delete_document_requirement(
     req_id: int,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """Delete or deactivate a document requirement."""
     _verify_can_delete_category(db, current_user, company_id)
@@ -2838,7 +2839,7 @@ def publish_category_version(
     payload: PublishVersionIn,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Publish an immutable version snapshot of the current category schema.
@@ -2867,7 +2868,7 @@ def list_category_versions(
     type_id: int,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """List historical schema version snapshots for a category."""
     _verify_can_view_config(db, current_user, company_id)
@@ -2886,7 +2887,7 @@ def get_form_schema(
     version_id: Optional[int] = Query(None),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Returns the consolidated layout schema for an asset type:
@@ -3152,7 +3153,7 @@ def get_form_schema(
 
 @router.get("/core-fields/defaults")
 def get_default_core_fields(
-    db: Session = Depends(database.get_db),
+    db: Session = Depends(get_registry_db),
     current_user: models.User = Depends(auth.get_current_user),
     x_company_id: Optional[int] = Header(None)
 ):
@@ -3221,7 +3222,7 @@ def get_default_core_fields(
 @router.put("/core-fields/defaults")
 def update_default_core_fields(
     payload: CoreFieldDefaultsUpdate,
-    db: Session = Depends(database.get_db),
+    db: Session = Depends(get_registry_db),
     current_user: models.User = Depends(auth.get_current_user),
     x_company_id: Optional[int] = Header(None)
 ):
@@ -3252,7 +3253,7 @@ def restore_type_defaults(
     type_id: int,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Restore system default sections and fields for this asset type from its template.
@@ -3838,7 +3839,7 @@ PREDEFINED_TEMPLATES = [
 def seed_templates(
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db),
+    db: Session = Depends(get_tenant_db),
     force_reseed: bool = Query(False)
 ):
     """
@@ -3941,7 +3942,7 @@ def get_category_full_config(
     type_id: int,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Retrieve complete category configuration including asset fields, asset documents,
@@ -4151,7 +4152,7 @@ def get_category_maintenance_config(
     type_id: int,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Return dynamic maintenance fields and document requirements configured for an asset type.
@@ -4226,7 +4227,7 @@ def update_unified_asset_category(
     payload: UnifiedCategoryCreate,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Unified Category Edit & Version Publication Workflow.

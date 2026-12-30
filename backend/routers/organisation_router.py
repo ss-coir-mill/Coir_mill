@@ -1531,34 +1531,30 @@ def _execute_company_cascade_deletion(reg_db: Session, company_id: int):
     except Exception:
         pass
 
-    # 4. Universal Asset child tables before universal assets
+    # 4. Universal Asset child tables before universal assets (exact child-to-parent order)
+    _safe_delete("asset_document_blobs", "document_id IN (SELECT id FROM universal_asset_documents WHERE company_id = :cid)", {"cid": company_id})
+    _safe_delete("asset_document_notifications", "company_id = :cid", {"cid": company_id})
     _safe_delete("universal_asset_documents", "company_id = :cid", {"cid": company_id})
-    _safe_delete("universal_asset_maintenance_records", "company_id = :cid", {"cid": company_id})
-    _safe_delete("universal_asset_field_values", "company_id = :cid", {"cid": company_id})
+    _safe_delete("asset_field_values", "asset_id IN (SELECT id FROM universal_assets WHERE company_id = :cid)", {"cid": company_id})
+    _safe_delete("asset_maintenance_particulars", "maintenance_id IN (SELECT id FROM asset_maintenance_records WHERE company_id = :cid)", {"cid": company_id})
+    _safe_delete("asset_maintenance_payments", "company_id = :cid", {"cid": company_id})
+    _safe_delete("asset_maintenance_records", "company_id = :cid", {"cid": company_id})
+    _safe_delete("asset_legacy_mappings", "universal_asset_id IN (SELECT id FROM universal_assets WHERE company_id = :cid)", {"cid": company_id})
     _safe_delete("universal_assets", "company_id = :cid", {"cid": company_id})
 
-    # Asset definitions & sections for custom company asset types
-    try:
-        reg_db.execute(text("""
-            DELETE FROM asset_field_definitions 
-            WHERE asset_type_id IN (SELECT id FROM asset_types WHERE company_id = :cid)
-        """), {"cid": company_id})
-        reg_db.execute(text("""
-            DELETE FROM asset_sections 
-            WHERE asset_type_id IN (SELECT id FROM asset_types WHERE company_id = :cid)
-        """), {"cid": company_id})
-    except Exception:
-        pass
+    # Asset definitions, sections, document requirements & versions for custom company asset types
+    _safe_delete("asset_field_definitions", "asset_type_id IN (SELECT id FROM asset_types WHERE company_id = :cid)", {"cid": company_id})
+    _safe_delete("asset_sections", "asset_type_id IN (SELECT id FROM asset_types WHERE company_id = :cid)", {"cid": company_id})
+    _safe_delete("asset_document_requirements", "company_id = :cid", {"cid": company_id})
     _safe_delete("asset_field_definitions", "company_id = :cid", {"cid": company_id})
     _safe_delete("asset_sections", "company_id = :cid", {"cid": company_id})
+    _safe_delete("asset_type_versions", "asset_type_id IN (SELECT id FROM asset_types WHERE company_id = :cid)", {"cid": company_id})
     _safe_delete("asset_types", "company_id = :cid", {"cid": company_id})
     _safe_delete("asset_lookup_fields", "company_id = :cid", {"cid": company_id})
 
     # 5. Legacy Asset & Maintenance tables (ordered child-to-parent)
-    _safe_delete("asset_maintenance_payments", "company_id = :cid", {"cid": company_id})
     _safe_delete("asset_maintenance_parts", "company_id = :cid", {"cid": company_id})
     _safe_delete("asset_expense_parts", "company_id = :cid", {"cid": company_id})
-    _safe_delete("asset_maintenance_records", "company_id = :cid", {"cid": company_id})
     _safe_delete("asset_maintenance", "company_id = :cid", {"cid": company_id})
     _safe_delete("asset_expenses", "company_id = :cid", {"cid": company_id})
     _safe_delete("asset_documents", "company_id = :cid", {"cid": company_id})
@@ -1581,23 +1577,28 @@ def _execute_company_cascade_deletion(reg_db: Session, company_id: int):
     _safe_delete("payrolls", "company_id = :cid", {"cid": company_id})
     _safe_delete("employees", "company_id = :cid", {"cid": company_id})
 
-    # 7. Invoices, Sales & Vendors
+    # 7. Invoices, Sales, Parties & Vendors
+    _safe_delete("invoice_payments", "company_id = :cid", {"cid": company_id})
     _safe_delete("gst_invoice_items", "company_id = :cid", {"cid": company_id})
     _safe_delete("gst_invoices", "company_id = :cid", {"cid": company_id})
     _safe_delete("gst_customers", "company_id = :cid", {"cid": company_id})
     _safe_delete("invoice_items", "company_id = :cid", {"cid": company_id})
     _safe_delete("invoices", "company_id = :cid", {"cid": company_id})
     _safe_delete("clients", "company_id = :cid", {"cid": company_id})
-    _safe_delete("vendors", "company_id = :cid", {"cid": company_id})
+    _safe_delete("other_parties", "company_id = :cid", {"cid": company_id})
 
-    # 8. Inventory & Production
+    # 8. Inventory & Production (before vendors/employees FK)
     _safe_delete("purchase_invoice_items", "company_id = :cid", {"cid": company_id})
     _safe_delete("purchase_invoices", "company_id = :cid", {"cid": company_id})
+    _safe_delete("stock_adjustments", "company_id = :cid", {"cid": company_id})
     _safe_delete("product_entries", "company_id = :cid", {"cid": company_id})
-    _safe_delete("inventory_ledger", "company_id = :cid", {"cid": company_id})
-    _safe_delete("products", "company_id = :cid", {"cid": company_id})
-    _safe_delete("product_types", "company_id = :cid", {"cid": company_id})
     _safe_delete("raw_material_purchases", "company_id = :cid", {"cid": company_id})
+    _safe_delete("vendors", "company_id = :cid", {"cid": company_id})
+    _safe_delete("inventory_ledger", "company_id = :cid", {"cid": company_id})
+    _safe_delete("ratio_configs", "company_id = :cid", {"cid": company_id})
+    _safe_delete("products", "company_id = :cid", {"cid": company_id})
+    _safe_delete("product_sub_types", "company_id = :cid", {"cid": company_id})
+    _safe_delete("product_types", "company_id = :cid", {"cid": company_id})
     _safe_delete("spare_parts", "company_id = :cid", {"cid": company_id})
     _safe_delete("spare_part_categories", "company_id = :cid", {"cid": company_id})
     _safe_delete("job_work_entries", "company_id = :cid", {"cid": company_id})
@@ -1610,13 +1611,25 @@ def _execute_company_cascade_deletion(reg_db: Session, company_id: int):
     _safe_delete("expenses", "company_id = :cid", {"cid": company_id})
     _safe_delete("expense_types", "company_id = :cid", {"cid": company_id})
 
-    # 10. Finance & Configuration
+    # 10. Finance, Periods, Notifications, Media & Governance
+    _safe_delete("period_opening_balance_audits", "company_id = :cid", {"cid": company_id})
+    _safe_delete("period_opening_balances", "company_id = :cid", {"cid": company_id})
+    _safe_delete("period_closing_snapshots", "company_id = :cid", {"cid": company_id})
+    _safe_delete("financial_periods", "company_id = :cid", {"cid": company_id})
+    _safe_delete("daily_ledger_balances", "company_id = :cid", {"cid": company_id})
     _safe_delete("transactions", "company_id = :cid", {"cid": company_id})
     _safe_delete("accounts", "company_id = :cid", {"cid": company_id})
-    _safe_delete("ratio_configs", "company_id = :cid", {"cid": company_id})
     _safe_delete("unit_configs", "company_id = :cid", {"cid": company_id})
     _safe_delete("app_configurations", "company_id = :cid", {"cid": company_id})
     _safe_delete("company_profile", "company_id = :cid", {"cid": company_id})
+    _safe_delete("in_app_notification_user_states", "notification_id IN (SELECT id FROM in_app_notifications WHERE company_id = :cid)", {"cid": company_id})
+    _safe_delete("in_app_notifications", "company_id = :cid", {"cid": company_id})
+    _safe_delete("notification_action_configs", "company_id = :cid", {"cid": company_id})
+    _safe_delete("stored_media_blobs", "company_id = :cid", {"cid": company_id})
+    _safe_delete("recycle_bin_items", "company_id = :cid", {"cid": company_id})
+    _safe_delete("audit_chain_heads", "company_id = :cid", {"cid": company_id})
+    _safe_delete("idempotency_keys", "company_id = :cid", {"cid": company_id})
+    _safe_delete("user_permission_overrides", "company_id = :cid", {"cid": company_id})
     _safe_delete("audit_logs", "company_id = :cid", {"cid": company_id})
     _safe_delete("user_company_permissions", "company_id = :cid", {"cid": company_id})
 
@@ -4416,7 +4429,7 @@ def get_user_effective_permissions_endpoint(
 
                 (models.Company.organization_id == user_org_id) |
 
-                (models.Company.organisation_id == user_org_id),
+                or_(models.Company.organization_id == user_org_id, models.Company.organisation_id == user_org_id),
 
                 models.Company.is_active == True
 

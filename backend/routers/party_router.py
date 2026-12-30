@@ -76,9 +76,7 @@ def list_other_parties(
     db: Session = Depends(get_tenant_db),
 ):
     _require_other_party_perm(reg_db, current_user, company.id, "view")
-    q = db.query(models.OtherParty).filter(
-        or_(models.OtherParty.company_id == company.id, models.OtherParty.company_id.is_(None))
-    )
+    q = db.query(models.OtherParty).filter(models.OtherParty.company_id == company.id)
     if not include_inactive:
         q = q.filter(or_(models.OtherParty.is_active == True, models.OtherParty.is_active.is_(None)))
     return q.order_by(models.OtherParty.name.asc(), models.OtherParty.id.asc()).all()
@@ -156,7 +154,7 @@ def update_other_party(
         db.query(models.OtherParty)
         .filter(
             models.OtherParty.id == party_id,
-            or_(models.OtherParty.company_id == company.id, models.OtherParty.company_id.is_(None)),
+            models.OtherParty.company_id == company.id,
         )
         .first()
     )
@@ -180,7 +178,7 @@ def update_other_party(
 
     # Keep cached party_name on linked transactions consistent when party is renamed
     db.query(models.Transaction).filter(
-        or_(models.Transaction.company_id == company.id, models.Transaction.company_id.is_(None)),
+        models.Transaction.company_id == company.id,
         models.Transaction.party_type == "other_party",
         models.Transaction.party_id == party_id,
     ).update({"party_name": clean_name}, synchronize_session=False)
@@ -222,7 +220,7 @@ def delete_other_party(
         db.query(models.OtherParty)
         .filter(
             models.OtherParty.id == party_id,
-            or_(models.OtherParty.company_id == company.id, models.OtherParty.company_id.is_(None)),
+            models.OtherParty.company_id == company.id,
         )
         .first()
     )
@@ -232,7 +230,7 @@ def delete_other_party(
     linked_tx = (
         db.query(models.Transaction)
         .filter(
-            or_(models.Transaction.company_id == company.id, models.Transaction.company_id.is_(None)),
+            models.Transaction.company_id == company.id,
             models.Transaction.party_type == "other_party",
             models.Transaction.party_id == party_id,
         )
@@ -312,7 +310,7 @@ def get_party_general_transactions(
     txns = (
         db.query(models.Transaction)
         .filter(
-            or_(models.Transaction.company_id == company.id, models.Transaction.company_id.is_(None)),
+            models.Transaction.company_id == company.id,
             models.Transaction.party_type.in_(aliases),
             models.Transaction.party_id == party_id,
         )

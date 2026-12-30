@@ -26,9 +26,7 @@ def get_vendors(
     current_user: models.User = Depends(require_permission("purchases", "read")),
     db: Session = Depends(get_tenant_db)
 ):
-    return db.query(models.Vendor).filter(
-        (models.Vendor.company_id == company_id) | (models.Vendor.company_id.is_(None))
-    ).all()
+    return db.query(models.Vendor).filter(models.Vendor.company_id == company_id).all()
 
 @router.put("/{vendor_id}", response_model=schemas.Vendor)
 def update_vendor(
@@ -45,7 +43,7 @@ def update_vendor(
         entity_id=vendor_id
     )
     db_vendor = db.query(models.Vendor).filter(
-        (models.Vendor.company_id == company_id) | (models.Vendor.company_id.is_(None)),
+        models.Vendor.company_id == company_id,
         models.Vendor.id == vendor_id
     ).first()
     if not db_vendor:
@@ -71,7 +69,7 @@ def delete_vendor(
         entity_id=vendor_id
     )
     db_vendor = db.query(models.Vendor).filter(
-        (models.Vendor.company_id == company_id) | (models.Vendor.company_id.is_(None)),
+        models.Vendor.company_id == company_id,
         models.Vendor.id == vendor_id
     ).first()
     if not db_vendor:
