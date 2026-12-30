@@ -8,11 +8,17 @@ import '../services/api_service.dart';
 import '../services/format_service.dart';
 import '../services/transaction_service.dart';
 import '../services/sync_service.dart';
+import 'access_denied_screen.dart';
 import 'financial_period_ledger_screen.dart';
 
 class PaymentAccountScreen extends StatefulWidget {
   final bool autoOpenAdd;
-  const PaymentAccountScreen({super.key, this.autoOpenAdd = false});
+  final bool showAppBar;
+  const PaymentAccountScreen({
+    super.key,
+    this.autoOpenAdd = false,
+    this.showAppBar = false,
+  });
 
   @override
   State<PaymentAccountScreen> createState() => _PaymentAccountScreenState();
@@ -296,11 +302,27 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final canView = canViewPaymentAccounts(context);
+    final canCreate = canCreatePaymentAccount(context);
+    final canEdit = canEditPaymentAccount(context);
+    final canDelete = canDeletePaymentAccount(context);
+
+    if (!canView) {
+      const denied = AccessDeniedScreen(module: 'Payment Accounts');
+      if (widget.showAppBar) {
+        return Scaffold(
+          appBar: AppBar(title: const Text('Payment Accounts')),
+          body: denied,
+        );
+      }
+      return denied;
+    }
+
     final filtered = _accounts
         .where((c) => (c['name'] ?? '').toString().toLowerCase().contains(_search.toLowerCase()))
         .toList();
 
-    return Column(
+    final bodyContent = Column(
       children: [
         Padding(
           padding: const EdgeInsets.all(12),
@@ -343,11 +365,12 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                     : const Icon(Icons.sync),
                 label: const Text('Sync Now'),
               ),
-              ElevatedButton.icon(
-                onPressed: () => _showAddEditDialog(),
-                icon: const Icon(Icons.add),
-                label: const Text('Add Account'),
-              ),
+              if (canCreate)
+                ElevatedButton.icon(
+                  onPressed: () => _showAddEditDialog(),
+                  icon: const Icon(Icons.add),
+                  label: const Text('Add Account'),
+                ),
             ],
           ),
         ),
@@ -430,83 +453,73 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                                     ),
                                     const SizedBox(width: 10),
                                     Expanded(
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                      child: Wrap(
+                                        spacing: 6,
+                                        runSpacing: 4,
+                                        crossAxisAlignment: WrapCrossAlignment.center,
                                         children: [
-                                          Row(
-                                            children: [
-                                              Flexible(
-                                                child: Text(
-                                                  item['name'] ?? '',
-                                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                                                  overflow: TextOverflow.ellipsis,
-                                                ),
-                                              ),
-                                              const SizedBox(width: 8),
-                                              Container(
-                                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                                decoration: BoxDecoration(
-                                                  color: Colors.blueGrey.shade50,
-                                                  borderRadius: BorderRadius.circular(4),
-                                                  border: Border.all(color: Colors.blueGrey.shade200),
-                                                ),
-                                                child: Text(
-                                                  accType,
-                                                  style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade800, fontWeight: FontWeight.w600),
-                                                ),
-                                              ),
-                                              const SizedBox(width: 6),
-                                              Container(
-                                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                                decoration: BoxDecoration(
-                                                  color: isActive ? Colors.green.shade50 : Colors.red.shade50,
-                                                  borderRadius: BorderRadius.circular(4),
-                                                ),
-                                                child: Text(
-                                                  isActive ? 'Active' : 'Inactive',
-                                                  style: TextStyle(fontSize: 11, color: isActive ? Colors.green.shade800 : Colors.red.shade800, fontWeight: FontWeight.bold),
-                                                ),
-                                              ),
-                                              if (isDefault) ...[
-                                                const SizedBox(width: 6),
-                                                Container(
-                                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                                  decoration: BoxDecoration(
-                                                    color: Colors.amber.shade100,
-                                                    borderRadius: BorderRadius.circular(4),
-                                                    border: Border.all(color: Colors.amber.shade400),
-                                                  ),
-                                                  child: Text(
-                                                    'Default',
-                                                    style: TextStyle(
-                                                      fontSize: 11,
-                                                      color: Colors.amber.shade900,
-                                                      fontWeight: FontWeight.bold,
-                                                    ),
-                                                  ),
-                                                ),
-                                              ],
-                                              if (isCommonOrg) ...[
-                                                const SizedBox(width: 6),
-                                                Container(
-                                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                                  decoration: BoxDecoration(
-                                                    color: Colors.deepPurple.shade50,
-                                                    borderRadius: BorderRadius.circular(4),
-                                                    border: Border.all(color: Colors.deepPurple.shade300),
-                                                  ),
-                                                  child: Text(
-                                                    'Common (Org)',
-                                                    style: TextStyle(
-                                                      fontSize: 11,
-                                                      color: Colors.deepPurple.shade800,
-                                                      fontWeight: FontWeight.bold,
-                                                    ),
-                                                  ),
-                                                ),
-                                              ],
-                                            ],
+                                          Text(
+                                            item['name'] ?? '',
+                                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                                            overflow: TextOverflow.ellipsis,
                                           ),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: Colors.blueGrey.shade50,
+                                              borderRadius: BorderRadius.circular(4),
+                                              border: Border.all(color: Colors.blueGrey.shade200),
+                                            ),
+                                            child: Text(
+                                              accType,
+                                              style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade800, fontWeight: FontWeight.w600),
+                                            ),
+                                          ),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: isActive ? Colors.green.shade50 : Colors.red.shade50,
+                                              borderRadius: BorderRadius.circular(4),
+                                            ),
+                                            child: Text(
+                                              isActive ? 'Active' : 'Inactive',
+                                              style: TextStyle(fontSize: 11, color: isActive ? Colors.green.shade800 : Colors.red.shade800, fontWeight: FontWeight.bold),
+                                            ),
+                                          ),
+                                          if (isDefault)
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                              decoration: BoxDecoration(
+                                                color: Colors.amber.shade100,
+                                                borderRadius: BorderRadius.circular(4),
+                                                border: Border.all(color: Colors.amber.shade400),
+                                              ),
+                                              child: Text(
+                                                'Default',
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  color: Colors.amber.shade900,
+                                                  fontWeight: FontWeight.bold,
+                                                ),
+                                              ),
+                                            ),
+                                          if (isCommonOrg)
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                              decoration: BoxDecoration(
+                                                color: Colors.deepPurple.shade50,
+                                                borderRadius: BorderRadius.circular(4),
+                                                border: Border.all(color: Colors.deepPurple.shade300),
+                                              ),
+                                              child: Text(
+                                                'Common (Org)',
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  color: Colors.deepPurple.shade800,
+                                                  fontWeight: FontWeight.bold,
+                                                ),
+                                              ),
+                                            ),
                                         ],
                                       ),
                                     ),
@@ -536,16 +549,18 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                                         );
                                       },
                                     ),
-                                    IconButton(
-                                      icon: const Icon(Icons.edit, color: Colors.blue),
-                                      tooltip: 'Edit Account',
-                                      onPressed: () => _showAddEditDialog(item),
-                                    ),
-                                    IconButton(
-                                      icon: const Icon(Icons.delete, color: Colors.red),
-                                      tooltip: 'Delete Account',
-                                      onPressed: () => _deleteAccount(item),
-                                    ),
+                                    if (canEdit)
+                                      IconButton(
+                                        icon: const Icon(Icons.edit, color: Colors.blue),
+                                        tooltip: 'Edit Account',
+                                        onPressed: () => _showAddEditDialog(item),
+                                      ),
+                                    if (canDelete)
+                                      IconButton(
+                                        icon: const Icon(Icons.delete, color: Colors.red),
+                                        tooltip: 'Delete Account',
+                                        onPressed: () => _deleteAccount(item),
+                                      ),
                                   ],
                                 ),
                                 const Divider(height: 16),
@@ -601,47 +616,53 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                                     ),
                                 ],
                                 Row(
-                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          _activePeriodInfo != null && periodRow != null
-                                              ? 'Opening Balance (${_activePeriodInfo!['name'] ?? 'Period'}):'
-                                              : 'Opening Balance:',
-                                          style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          '${FormatService.currencySymbol}${openBal.toStringAsFixed(2)}',
-                                          style: TextStyle(
-                                            fontWeight: FontWeight.w600,
-                                            fontSize: 14,
-                                            color: Colors.blueGrey.shade800,
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            _activePeriodInfo != null && periodRow != null
+                                                ? 'Opening Balance (${_activePeriodInfo!['name'] ?? 'Period'}):'
+                                                : 'Opening Balance:',
+                                            style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
                                           ),
-                                        ),
-                                      ],
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            '${FormatService.currencySymbol}${openBal.toStringAsFixed(2)}',
+                                            style: TextStyle(
+                                              fontWeight: FontWeight.w600,
+                                              fontSize: 14,
+                                              color: Colors.blueGrey.shade800,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                     ),
-                                    Column(
-                                      crossAxisAlignment: CrossAxisAlignment.end,
-                                      children: [
-                                        Text(
-                                          _activePeriodInfo != null && periodRow != null
-                                              ? 'Period Closing Balance:'
-                                              : 'Current Balance:',
-                                          style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          '${FormatService.currencySymbol}${effectiveCurrentBal.toStringAsFixed(2)}',
-                                          style: TextStyle(
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 15,
-                                            color: effectiveCurrentBal >= 0 ? Colors.green.shade800 : Colors.red.shade800,
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.end,
+                                        children: [
+                                          Text(
+                                            _activePeriodInfo != null && periodRow != null
+                                                ? 'Period Closing Balance:'
+                                                : 'Current Balance:',
+                                            textAlign: TextAlign.end,
+                                            style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
                                           ),
-                                        ),
-                                      ],
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            '${FormatService.currencySymbol}${effectiveCurrentBal.toStringAsFixed(2)}',
+                                            style: TextStyle(
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 15,
+                                              color: effectiveCurrentBal >= 0 ? Colors.green.shade800 : Colors.red.shade800,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -654,6 +675,14 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
         ),
       ],
     );
+
+    if (widget.showAppBar) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Payment Accounts')),
+        body: bodyContent,
+      );
+    }
+    return bodyContent;
   }
 }
 
@@ -674,14 +703,88 @@ PaymentAccountKind classifyPaymentAccountType(String? accountType) {
   return PaymentAccountKind.bank;
 }
 
+bool canViewPaymentAccounts(BuildContext context) {
+  try {
+    final cp = Provider.of<CompanyProvider?>(context, listen: false);
+    if (cp == null) return true;
+    return cp.isSuperAdmin ||
+        cp.hasSuperAdminAuthority ||
+        cp.isOrgAdmin ||
+        cp.hasPermission('ledger.accounts', 'view') ||
+        cp.hasPermission('ledger.accounts', 'read') ||
+        cp.hasPermission('ledger.accounts', 'create') ||
+        cp.hasPermission('ledger.accounts', 'manage') ||
+        cp.hasPermission('ledger.accounts', 'set_default') ||
+        cp.hasPermission('ledger.accounts', 'delete') ||
+        cp.hasPermission('ledger', 'manage') ||
+        cp.hasLookupPermission('Payment Account', 'view');
+  } catch (_) {
+    return true;
+  }
+}
+
+bool canCreatePaymentAccount(BuildContext context) {
+  try {
+    final cp = Provider.of<CompanyProvider?>(context, listen: false);
+    if (cp == null) return true;
+    if (cp.isReadOnly) return false;
+    return cp.isSuperAdmin ||
+        cp.hasSuperAdminAuthority ||
+        cp.isOrgAdmin ||
+        cp.hasPermission('ledger.accounts', 'create') ||
+        cp.hasPermission('ledger.accounts', 'manage') ||
+        cp.hasPermission('ledger', 'manage') ||
+        cp.hasLookupPermission('Payment Account', 'create');
+  } catch (_) {
+    return true;
+  }
+}
+
+bool canEditPaymentAccount(BuildContext context) {
+  try {
+    final cp = Provider.of<CompanyProvider?>(context, listen: false);
+    if (cp == null) return true;
+    if (cp.isReadOnly) return false;
+    return cp.isSuperAdmin ||
+        cp.hasSuperAdminAuthority ||
+        cp.isOrgAdmin ||
+        cp.hasPermission('ledger.accounts', 'manage') ||
+        cp.hasPermission('ledger.accounts', 'edit') ||
+        cp.hasPermission('ledger', 'manage') ||
+        cp.hasLookupPermission('Payment Account', 'edit');
+  } catch (_) {
+    return true;
+  }
+}
+
+bool canDeletePaymentAccount(BuildContext context) {
+  try {
+    final cp = Provider.of<CompanyProvider?>(context, listen: false);
+    if (cp == null) return true;
+    if (cp.isReadOnly) return false;
+    return cp.isSuperAdmin ||
+        cp.hasSuperAdminAuthority ||
+        cp.isOrgAdmin ||
+        cp.hasPermission('ledger.accounts', 'delete') ||
+        cp.hasPermission('ledger.accounts', 'manage') ||
+        cp.hasPermission('ledger', 'manage') ||
+        cp.hasLookupPermission('Payment Account', 'delete');
+  } catch (_) {
+    return true;
+  }
+}
+
 bool canSetDefaultAccount(BuildContext context) {
   try {
     final cp = Provider.of<CompanyProvider?>(context, listen: false);
     if (cp == null) return true;
     if (cp.isReadOnly) return false;
     return cp.isSuperAdmin ||
+        cp.hasSuperAdminAuthority ||
+        cp.isOrgAdmin ||
         cp.hasPermission('ledger.accounts', 'set_default') ||
-        cp.hasPermission('ledger.accounts', 'manage');
+        cp.hasPermission('ledger.accounts', 'manage') ||
+        cp.hasPermission('ledger', 'manage');
   } catch (_) {
     return true;
   }

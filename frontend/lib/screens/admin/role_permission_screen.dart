@@ -3593,14 +3593,6 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                   leaf('settings.preferences.view', customTitle: 'View Data, Currency, Font, Colour & Theme Settings'),
                   leaf('settings.preferences.manage', customTitle: 'Edit Data & Currency Format, Font, Colour, Layout & Dark/Light Mode'),
                   branch(
-                    'set_notif_config_branch',
-                    'Notification Configuration',
-                    children: [
-                      leaf('settings.notification_config.view', customTitle: 'View Notification Action Configuration'),
-                      leaf('settings.notification_config.manage', customTitle: 'Enable / Disable Module & Action Notifications'),
-                    ],
-                  ),
-                  branch(
                     'set_round_off_settings_branch',
                     'Round-Off Settings',
                     children: [
@@ -3609,6 +3601,14 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                     ],
                   ),
                   leaf('settings.global_preferences.manage', customTitle: 'Enforce Global Format & Appearance (System SuperAdmin Only)', sensitive: true),
+                ],
+              ),
+              branch(
+                'set_notif_config_branch',
+                'Notification Configuration',
+                children: [
+                  leaf('settings.notification_config.view', customTitle: 'View Notification Action Configuration'),
+                  leaf('settings.notification_config.manage', customTitle: 'Enable / Disable Module & Action Notifications'),
                 ],
               ),
               branch(
@@ -3774,7 +3774,9 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                 'set_pay_accounts_branch',
                 'Payment Accounts',
                 children: [
-                  leaf('ledger.accounts.view', customTitle: 'View Payment Accounts'),
+                  leaf('ledger.accounts.view',
+                      customTitle: 'View Payment Accounts',
+                      customSubtitle: 'View Payment Accounts & balances (also controls Daily Ledger → View Payment Account)'),
                   leaf('ledger.accounts.create', customTitle: 'Add Payment Account'),
                   leaf('ledger.accounts.manage', customTitle: 'Edit Payment Account'),
                   leaf('ledger.accounts.set_default', customTitle: 'Set Default Payment Account'),
@@ -3843,6 +3845,16 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
             'set_hr_payroll_branch',
             'HR & Payroll',
             children: [
+              branch(
+                'set_designations_branch',
+                'Designations',
+                children: [
+                  leaf('lookup.designation.view', customTitle: 'View Designations'),
+                  leaf('lookup.designation.create', customTitle: 'Add Designation'),
+                  leaf('lookup.designation.edit', customTitle: 'Edit Designation'),
+                  leaf('lookup.designation.delete', customTitle: 'Delete Designation', sensitive: true),
+                ],
+              ),
               branch(
                 'set_employee_types_branch',
                 'Employee Types',

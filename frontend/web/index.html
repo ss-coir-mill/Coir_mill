@@ -47,6 +47,9 @@
   <script>
     (function () {
       function bootFlutter(verTag) {
+        if (verTag) {
+          window.__TRAKLY_WEB_VERSION_TAG__ = verTag;
+        }
         var s = document.createElement('script');
         s.src = 'flutter_bootstrap.js' + (verTag ? ('?v=' + encodeURIComponent(verTag)) : '');
         s.async = true;
@@ -65,15 +68,21 @@
             var prev = '';
             try { prev = localStorage.getItem('trakly_web_boot_version') || ''; } catch (_) {}
             var tasks = [];
+            if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+              tasks.push(
+                navigator.serviceWorker.getRegistrations().then(function (regs) {
+                  return Promise.all(regs.map(function (reg) {
+                    var swUrl = (reg.active && reg.active.scriptURL) || (reg.waiting && reg.waiting.scriptURL) || (reg.installing && reg.installing.scriptURL) || '';
+                    if (prev !== tag || swUrl.indexOf('flutter_service_worker.js') !== -1) {
+                      return reg.unregister();
+                    }
+                    return Promise.resolve();
+                  }));
+                }).catch(function () {})
+              );
+            }
             if (prev !== tag) {
               try { localStorage.setItem('trakly_web_boot_version', tag); } catch (_) {}
-              if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
-                tasks.push(
-                  navigator.serviceWorker.getRegistrations().then(function (regs) {
-                    return Promise.all(regs.map(function (reg) { return reg.unregister(); }));
-                  }).catch(function () {})
-                );
-              }
               if ('caches' in window && window.caches.keys) {
                 tasks.push(
                   window.caches.keys().then(function (keys) {
@@ -81,6 +90,8 @@
                   }).catch(function () {})
                 );
               }
+              tasks.push(fetch('flutter_bootstrap.js', { cache: 'reload' }).catch(function () {}));
+              tasks.push(fetch('main.dart.js', { cache: 'reload' }).catch(function () {}));
             }
             Promise.all(tasks).finally(function () { bootFlutter(tag); });
           })

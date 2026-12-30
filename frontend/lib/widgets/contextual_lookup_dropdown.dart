@@ -151,7 +151,7 @@ class _ContextualLookupDropdownState extends State<ContextualLookupDropdown> {
         );
       case 'Payment Account':
         return MaterialPageRoute<String>(
-          builder: (_) => const PaymentAccountScreen(autoOpenAdd: true),
+          builder: (_) => const PaymentAccountScreen(autoOpenAdd: true, showAppBar: true),
         );
       default:
         return MaterialPageRoute<String>(

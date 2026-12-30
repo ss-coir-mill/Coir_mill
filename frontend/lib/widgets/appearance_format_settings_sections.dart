@@ -11,9 +11,7 @@ import '../widgets/app_standard_dropdown.dart';
 /// Expanded settings panel covering Data & Currency Format, Appearance (A–E),
 /// Live Preview, Reset to Default, and Global Admin / Organisation sync.
 class FormatSettingsPanel extends StatefulWidget {
-  final bool focusNotifications;
-
-  const FormatSettingsPanel({super.key, this.focusNotifications = false});
+  const FormatSettingsPanel({super.key});
 
   @override
   State<FormatSettingsPanel> createState() => _FormatSettingsPanelState();
@@ -58,17 +56,6 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
   late Map<String, dynamic> _draft;
   DateTime _samplePickedDate = DateTime(2026, 12, 14, 14, 30);
 
-  // Notification Action Configuration state
-  final ScrollController _scrollController = ScrollController();
-  final GlobalKey _notifSectionKey = GlobalKey();
-  List<Map<String, dynamic>> _notifConfigs = [];
-  List<Map<String, dynamic>> _notifMandatorySecurity = [];
-  bool _notifLoading = false;
-  bool _notifSaving = false;
-  bool _notifDirty = false;
-  String? _notifError;
-  String _notifScope = 'company';
-
   @override
   void initState() {
     super.initState();
@@ -78,7 +65,6 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
 
   @override
   void dispose() {
-    _scrollController.dispose();
     if (_livePreviewEnabled) {
       FormatService.instance.cancelPreview();
     }
@@ -184,124 +170,6 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
       }
       _isLoading = false;
     });
-    await _loadNotificationConfigs();
-    if (widget.focusNotifications && mounted) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToNotificationConfig());
-    }
-  }
-
-  void _scrollToNotificationConfig() {
-    final ctx = _notifSectionKey.currentContext;
-    if (ctx != null) {
-      Scrollable.ensureVisible(
-        ctx,
-        duration: const Duration(milliseconds: 300),
-        curve: Curves.easeOutCubic,
-      );
-    }
-  }
-
-  String _resolveNotificationScope(CompanyProvider company) {
-    if (company.hasSuperAdminAuthority && _applyGlobally) return 'system';
-    if ((company.isOrgAdmin || company.hasSuperAdminAuthority) &&
-        (_selectedOrgId != null && _selectedOrgId! > 0) &&
-        (company.currentCompanyId == null || company.isSystemLevelScope || company.isOrgAdmin)) {
-      return 'organisation';
-    }
-    if (company.currentCompanyId != null && company.currentCompanyId! > 0) {
-      return 'company';
-    }
-    if (_selectedOrgId != null && _selectedOrgId! > 0) return 'organisation';
-    return company.hasSuperAdminAuthority ? 'system' : 'company';
-  }
-
-  Future<void> _loadNotificationConfigs() async {
-    if (!mounted) return;
-    final company = Provider.of<CompanyProvider>(context, listen: false);
-    final api = Provider.of<ApiService>(context, listen: false);
-    final scope = _resolveNotificationScope(company);
-    setState(() {
-      _notifLoading = true;
-      _notifError = null;
-      _notifScope = scope;
-    });
-    try {
-      final res = await api.getNotificationActionConfigs(
-        scope: scope,
-        organisationId: _selectedOrgId,
-        companyId: company.currentCompanyId,
-      );
-      if (!mounted) return;
-      final rawItems = (res?['items'] as List?) ?? [];
-      final rawSec = (res?['mandatory_security'] as List?) ?? [];
-      setState(() {
-        _notifScope = (res?['scope'] ?? scope).toString();
-        _notifConfigs = rawItems
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
-        _notifMandatorySecurity = rawSec
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
-        _notifDirty = false;
-        _notifLoading = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _notifLoading = false;
-        _notifError = e.toString().replaceFirst('Exception: ', '');
-      });
-    }
-  }
-
-  Future<void> _saveNotificationConfigs() async {
-    if (!mounted || _notifConfigs.isEmpty) return;
-    final company = Provider.of<CompanyProvider>(context, listen: false);
-    final api = Provider.of<ApiService>(context, listen: false);
-    setState(() {
-      _notifSaving = true;
-      _notifError = null;
-    });
-    try {
-      final payload = _notifConfigs
-          .map((it) => {
-                'action_key': it['action_key'],
-                'enabled': it['enabled'] == true,
-              })
-          .toList();
-      final res = await api.saveNotificationActionConfigs(
-        scope: _notifScope,
-        organisationId: _selectedOrgId,
-        companyId: company.currentCompanyId,
-        items: payload,
-      );
-      if (!mounted) return;
-      final rawItems = (res?['items'] as List?) ?? [];
-      setState(() {
-        if (rawItems.isNotEmpty) {
-          _notifConfigs = rawItems
-              .whereType<Map>()
-              .map((e) => Map<String, dynamic>.from(e))
-              .toList();
-        }
-        _notifDirty = false;
-        _notifSaving = false;
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text('Notification settings saved and active immediately.'),
-          backgroundColor: Colors.green.shade700,
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _notifSaving = false;
-        _notifError = e.toString().replaceFirst('Exception: ', '');
-      });
-    }
   }
 
   Future<void> _onOrgChanged(int orgId) async {
@@ -328,7 +196,6 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
       if (_livePreviewEnabled) {
         FormatService.instance.startPreview(_draft);
       }
-      _loadNotificationConfigs();
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -683,46 +550,10 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
 
     return LayoutBuilder(
       builder: (context, viewportConstraints) {
-        final canSeeNotifShortcut = isSysAdmin ||
-            company.hasPermission('settings.notification_config', 'view') ||
-            company.hasPermission('settings.notification_config', 'manage') ||
-            company.hasPermission('settings.preferences', 'view') ||
-            company.hasPermission('settings.preferences', 'manage') ||
-            company.hasPermission('settings.global_preferences', 'manage');
         final content = Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-        if (canSeeNotifShortcut)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: Card(
-              elevation: 0,
-              color: Colors.teal.withValues(alpha: 0.08),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-                side: BorderSide(color: Colors.teal.shade200),
-              ),
-              child: ListTile(
-                dense: true,
-                leading: Icon(Icons.notifications_active_outlined, color: Colors.teal.shade700),
-                title: const Text(
-                  'Notification Rules & Action Alerts',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
-                ),
-                subtitle: const Text(
-                  'Configure which business actions in each module trigger notifications.',
-                  style: TextStyle(fontSize: 11.5),
-                ),
-                trailing: OutlinedButton(
-                  key: const Key('jump_to_notif_cfg_btn'),
-                  onPressed: _scrollToNotificationConfig,
-                  child: const Text('Configure'),
-                ),
-                onTap: _scrollToNotificationConfig,
-              ),
-            ),
-          ),
         Card(
           elevation: 0,
           color: Theme.of(context).brightness == Brightness.dark
@@ -1390,293 +1221,12 @@ class _FormatSettingsPanelState extends State<FormatSettingsPanel> {
             ),
           ),
         ),
-        const SizedBox(height: 12),
-        _buildNotificationConfigSection(context, company, isSysAdmin),
           ],
         );
         return viewportConstraints.hasBoundedHeight
-            ? SingleChildScrollView(controller: _scrollController, child: content)
+            ? SingleChildScrollView(child: content)
             : content;
       },
-    );
-  }
-
-  Widget _buildNotificationConfigSection(
-    BuildContext context,
-    CompanyProvider company,
-    bool isSysAdmin,
-  ) {
-    final canViewNotifCfg = isSysAdmin ||
-        company.hasPermission('settings.notification_config', 'view') ||
-        company.hasPermission('settings.notification_config', 'manage') ||
-        company.hasPermission('settings.preferences', 'view') ||
-        company.hasPermission('settings.preferences', 'manage') ||
-        company.hasPermission('settings.global_preferences', 'manage');
-    if (!canViewNotifCfg) {
-      return const SizedBox.shrink();
-    }
-
-    final canManageNotifCfg = isSysAdmin ||
-        company.hasPermission('settings.notification_config', 'manage') ||
-        company.hasPermission('settings.global_preferences', 'manage') ||
-        (!company.hasPermission('settings.notification_config', 'view') &&
-            company.hasPermission('settings.preferences', 'manage'));
-
-    // Group items by module
-    final Map<String, List<Map<String, dynamic>>> grouped = {};
-    for (final it in _notifConfigs) {
-      final mod = (it['module'] ?? 'General').toString();
-      grouped.putIfAbsent(mod, () => []).add(it);
-    }
-    final allEnabled = _notifConfigs.isNotEmpty &&
-        _notifConfigs.every((it) => it['enabled'] == true);
-    final scopeLabel = _notifScope == 'system'
-        ? 'System Defaults'
-        : (_notifScope == 'organisation' ? 'Organization Scope' : 'Company Scope');
-
-    return KeyedSubtree(
-      key: const Key('format_notification_config_section'),
-      child: Container(
-        key: _notifSectionKey,
-        child: _SettingsSectionCard(
-        title: 'Notification Configuration',
-        icon: Icons.notifications_active_outlined,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Chip(
-                  avatar: const Icon(Icons.layers_outlined, size: 15),
-                  label: Text(scopeLabel, style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
-                  visualDensity: VisualDensity.compact,
-                ),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    if (canManageNotifCfg) ...[
-                      OutlinedButton.icon(
-                        key: const Key('notif_cfg_select_all_btn'),
-                        onPressed: _notifConfigs.isEmpty || _notifSaving
-                            ? null
-                            : () {
-                                setState(() {
-                                  for (final it in _notifConfigs) {
-                                    it['enabled'] = !allEnabled;
-                                  }
-                                  _notifDirty = true;
-                                });
-                              },
-                        icon: Icon(allEnabled ? Icons.deselect : Icons.select_all, size: 16),
-                        label: Text(allEnabled ? 'Deselect All' : 'Select All'),
-                      ),
-                      FilledButton.icon(
-                        key: const Key('notif_cfg_save_btn'),
-                        style: FilledButton.styleFrom(backgroundColor: Colors.teal.shade700),
-                        onPressed: (!_notifDirty || _notifSaving) ? null : _saveNotificationConfigs,
-                        icon: _notifSaving
-                            ? const SizedBox(
-                                width: 15,
-                                height: 15,
-                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                              )
-                            : const Icon(Icons.save_outlined, size: 16),
-                        label: Text(_notifSaving ? 'Saving...' : 'Save Notifications'),
-                      ),
-                    ],
-                  ],
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Choose which business actions trigger in-app & external push notifications. Changes apply immediately on save.',
-              style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
-            ),
-            if (!canManageNotifCfg) ...[
-              const SizedBox(height: 8),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.amber.shade50,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.amber.shade300),
-                ),
-                child: const Text(
-                  'Read-only access: your role allows viewing Notification Configuration without editing it.',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
-                ),
-              ),
-            ],
-            if (_notifError != null) ...[
-              const SizedBox(height: 8),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.red.shade50,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.red.shade200),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.error_outline, size: 16, color: Colors.red),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        _notifError!,
-                        style: TextStyle(fontSize: 12, color: Colors.red.shade800),
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: _loadNotificationConfigs,
-                      child: const Text('Retry'),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-            if (_notifLoading)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 16),
-                child: Center(child: CircularProgressIndicator()),
-              )
-            else ...[
-              const SizedBox(height: 10),
-              ...grouped.entries.map((entry) {
-                final modName = entry.key;
-                final actions = entry.value;
-                final modAllEnabled = actions.every((a) => a['enabled'] == true);
-                final modEnabledCount = actions.where((a) => a['enabled'] == true).length;
-
-                return Container(
-                  margin: const EdgeInsets.only(bottom: 10),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: Colors.grey.shade300),
-                  ),
-                  child: Column(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: Colors.teal.withValues(alpha: 0.08),
-                          borderRadius: const BorderRadius.vertical(top: Radius.circular(9)),
-                        ),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                '$modName ($modEnabledCount/${actions.length})',
-                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
-                              ),
-                            ),
-                            Switch(
-                              key: Key('notif_mod_toggle_${modName.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '_')}'),
-                              value: modAllEnabled,
-                              onChanged: canManageNotifCfg && !_notifSaving
-                                  ? (val) {
-                                      setState(() {
-                                        for (final a in actions) {
-                                          a['enabled'] = val;
-                                        }
-                                        _notifDirty = true;
-                                      });
-                                    }
-                                  : null,
-                            ),
-                          ],
-                        ),
-                      ),
-                      const Divider(height: 1),
-                      ...actions.map((act) {
-                        final key = (act['action_key'] ?? '').toString();
-                        final enabled = act['enabled'] == true;
-                        return SwitchListTile(
-                          key: Key('notif_action_toggle_$key'),
-                          dense: true,
-                          value: enabled,
-                          onChanged: canManageNotifCfg && !_notifSaving
-                              ? (val) {
-                                  setState(() {
-                                    act['enabled'] = val;
-                                    _notifDirty = true;
-                                  });
-                                }
-                              : null,
-                          title: Text(
-                            '${act['section'] ?? ''} → ${act['label'] ?? ''}',
-                            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                          ),
-                          subtitle: (act['description']?.toString().isNotEmpty == true)
-                              ? Text(
-                                  act['description'].toString(),
-                                  style: const TextStyle(fontSize: 11.5),
-                                )
-                              : null,
-                        );
-                      }),
-                    ],
-                  ),
-                );
-              }),
-              if (_notifMandatorySecurity.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Colors.blueGrey.withValues(alpha: 0.08),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: Colors.blueGrey.shade200),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Row(
-                        children: [
-                          Icon(Icons.security, size: 17, color: Colors.blueGrey),
-                          SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              'Mandatory Security & Governance Notifications (Always Enabled)',
-                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      ..._notifMandatorySecurity.map(
-                        (s) => Padding(
-                          padding: const EdgeInsets.only(bottom: 3),
-                          child: Row(
-                            children: [
-                              const Icon(Icons.lock_outline, size: 13, color: Colors.blueGrey),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  '${s['label'] ?? ''}: ${s['description'] ?? ''}',
-                                  style: const TextStyle(fontSize: 11.5),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ],
-          ],
-        ),
-        ),
-      ),
     );
   }
 

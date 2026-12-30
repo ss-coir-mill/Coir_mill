@@ -7,9 +7,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:frontend/providers/company_provider.dart';
 import 'package:frontend/screens/company_dashboard_screen.dart';
 import 'package:frontend/screens/company_select_screen.dart';
+import 'package:frontend/screens/config_screen.dart';
 import 'package:frontend/screens/config/asset_category_create_screen.dart';
 import 'package:frontend/screens/dashboard_screen.dart';
 import 'package:frontend/screens/login_screen.dart';
+import 'package:frontend/screens/notification_configuration_screen.dart';
 import 'package:frontend/screens/notifications_center_screen.dart';
 import 'package:frontend/screens/organization_dashboard_screen.dart';
 import 'package:frontend/screens/organization_home_screen.dart';
@@ -661,15 +663,18 @@ void main() {
     expect(find.byType(FloatingActionButton), findsNothing);
   });
 
-  testWidgets('8. FormatSettingsPanel renders Notification Configuration section with toggles & mandatory notice', (tester) async {
+  testWidgets('8. NotificationConfigurationScreen is separated from FormatSettingsPanel and accessible via ConfigScreen System menu', (tester) async {
     final cp = CompanyProvider()
       ..currentCompanyId = 1
       ..companyName = 'Mill Alpha'
       ..isGlobalAdmin = true;
+    final mockApi = _MockNotifCfgApiService(profileToReturn: {});
+
+    // 1. Format & Appearance no longer embeds Notification Configuration
     await tester.pumpWidget(
       MultiProvider(
         providers: [
-          Provider<ApiService>.value(value: _MockNotifCfgApiService(profileToReturn: {})),
+          Provider<ApiService>.value(value: mockApi),
           ChangeNotifierProvider<CompanyProvider>.value(value: cp),
         ],
         child: const MaterialApp(
@@ -679,16 +684,38 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const Key('jump_to_notif_cfg_btn')), findsOneWidget);
-    await tester.scrollUntilVisible(
-      find.byKey(const Key('format_notification_config_section')),
-      250,
-      scrollable: find.byType(Scrollable).first,
+    expect(find.byKey(const Key('jump_to_notif_cfg_btn')), findsNothing);
+    expect(find.byKey(const Key('format_notification_config_section')), findsNothing);
+    expect(find.text('Notification Configuration'), findsNothing);
+
+    // 2. ConfigScreen System category opens standalone NotificationConfigurationScreen
+    tester.view.physicalSize = const Size(1280, 1400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<ApiService>.value(value: mockApi),
+          ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+        ],
+        child: const MaterialApp(home: ConfigScreen()),
+      ),
     );
-    expect(find.byKey(const Key('format_notification_config_section')), findsOneWidget);
-    await tester.tap(find.text('Notification Configuration').last);
     await tester.pumpAndSettle();
 
+    expect(find.text('System'), findsOneWidget);
+    await tester.tap(find.text('System'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Notification Configuration'), findsOneWidget);
+    await tester.ensureVisible(find.text('Notification Configuration'));
+    await tester.tap(find.text('Notification Configuration'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(NotificationConfigurationScreen), findsOneWidget);
+    expect(find.byKey(const Key('notification_configuration_page')), findsOneWidget);
     expect(find.byKey(const Key('notif_action_toggle_hr.employees.create')), findsOneWidget);
     expect(find.textContaining('Mandatory Security & Governance Notifications'), findsOneWidget);
 

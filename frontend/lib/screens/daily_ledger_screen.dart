@@ -28,6 +28,7 @@ import '../widgets/styled_tab_bar.dart';
 import '../widgets/form_validation_helper.dart';
 import '../utils/employee_type_helper.dart';
 import 'financial_period_ledger_screen.dart';
+import 'payment_account_screen.dart';
 
 class DailyLedgerScreen extends StatefulWidget {
   final TransactionService? txnService;
@@ -631,7 +632,6 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
         appBar: AppBar(
           title: const Text('Daily Ledger & Reports', overflow: TextOverflow.ellipsis),
           actions: [
-            _buildTopRightPaymentAccountSelector(),
             if (_isVerificationEnabled && _canCurrentUserVerify)
               IconButton(
                 icon: const Icon(Icons.verified_user),
@@ -653,6 +653,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
         ),
         body: Column(
           children: [
+            _buildPinnedPaymentAccountBalanceBar(companyProvider),
             // TabBarView
             Expanded(
               child: TabBarView(
@@ -735,159 +736,151 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                             ),
                             Padding(
                               padding: const EdgeInsets.fromLTRB(12, 2, 12, 4),
-                              child: SingleChildScrollView(
-                                scrollDirection: Axis.horizontal,
-                                child: Row(
-                                  children: [
-                                    OutlinedButton.icon(
-                                      style: OutlinedButton.styleFrom(
-                                        visualDensity: VisualDensity.compact,
-                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                              child: SizedBox(
+                                width: double.infinity,
+                                child: Builder(builder: (dlBtnCtx) {
+                                  final cp = Provider.of<CompanyProvider>(dlBtnCtx);
+                                  final canExport = cp.hasSuperAdminAuthority ||
+                                      cp.hasPermission('ledger.reports', 'export') ||
+                                      cp.hasPermission('system.reports', 'export') ||
+                                      cp.hasPermission('ledger', 'manage');
+                                  final canPeriods = cp.hasSuperAdminAuthority ||
+                                      cp.hasPermission('ledger.periods', 'view') ||
+                                      cp.hasPermission('ledger', 'manage');
+                                  return Wrap(
+                                    spacing: 6,
+                                    runSpacing: 6,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    children: [
+                                      OutlinedButton.icon(
+                                        style: OutlinedButton.styleFrom(
+                                          visualDensity: VisualDensity.compact,
+                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                        ),
+                                        icon: const Icon(Icons.filter_list, size: 16),
+                                        label: const Text('Filter', style: TextStyle(fontSize: 12)),
+                                        onPressed: _showSearchDialog,
                                       ),
-                                      icon: const Icon(Icons.filter_list, size: 16),
-                                      label: const Text('Filter', style: TextStyle(fontSize: 12)),
-                                      onPressed: _showSearchDialog,
-                                    ),
-                                    Builder(builder: (dlBtnCtx) {
-                                      final cp = Provider.of<CompanyProvider>(dlBtnCtx);
-                                      final canExport = cp.hasSuperAdminAuthority ||
-                                          cp.hasPermission('ledger.reports', 'export') ||
-                                          cp.hasPermission('system.reports', 'export') ||
-                                          cp.hasPermission('ledger', 'manage');
-                                      final canPeriods = cp.hasSuperAdminAuthority ||
-                                          cp.hasPermission('ledger.periods', 'view') ||
-                                          cp.hasPermission('ledger', 'manage');
-                                      return Wrap(
-                                        spacing: 6,
-                                        children: [
-                                          if (canExport)
-                                            OutlinedButton.icon(
-                                              style: OutlinedButton.styleFrom(
-                                                visualDensity: VisualDensity.compact,
-                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                              ),
-                                              icon: const Icon(Icons.download_rounded, size: 16),
-                                              label: const Text('Download', style: TextStyle(fontSize: 12)),
-                                              onPressed: _showDownloadReportDialog,
-                                            ),
-                                          if (canPeriods)
-                                            OutlinedButton.icon(
-                                              style: OutlinedButton.styleFrom(
-                                                visualDensity: VisualDensity.compact,
-                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                              ),
-                                              icon: const Icon(Icons.date_range_outlined, size: 16),
-                                              label: const Text('Periods', style: TextStyle(fontSize: 12)),
-                                              onPressed: () {
-                                                Navigator.push(
-                                                  context,
-                                                  MaterialPageRoute(
-                                                    builder: (_) => const FinancialPeriodLedgerScreen(
-                                                      initialEntityType: 'payment_account',
-                                                    ),
-                                                  ),
-                                                );
-                                              },
-                                            ),
-                                        ],
-                                      );
-                                    }),
-                                    if (_periods.isNotEmpty) ...[
-                                      const SizedBox(width: 6),
-                                      PopupMenuButton<int>(
-                                        key: const Key('daily_ledger_period_selector'),
-                                        tooltip: 'Filter Daily Ledger by Financial Period',
-                                        onSelected: (pid) {
-                                          setState(() {
-                                            if (pid == -1) {
-                                              _selectedPeriodId = null;
-                                              _userClearedPeriod = true;
-                                              _activePeriod = null;
-                                            } else {
-                                              _selectedPeriodId = pid;
-                                              _userClearedPeriod = false;
-                                            }
-                                          });
-                                          _loadData();
-                                        },
-                                        itemBuilder: (_) => [
-                                          const PopupMenuItem<int>(
-                                            value: -1,
-                                            child: Text('All Dates / All Periods'),
+                                      if (canExport)
+                                        OutlinedButton.icon(
+                                          style: OutlinedButton.styleFrom(
+                                            visualDensity: VisualDensity.compact,
+                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                                           ),
-                                          ..._periods.map((p) {
-                                            final pid = (p['id'] is num)
-                                                ? (p['id'] as num).toInt()
-                                                : (int.tryParse(p['id']?.toString() ?? '') ?? 0);
-                                            return PopupMenuItem<int>(
-                                              value: pid,
-                                              child: Text(
-                                                '${p['name'] ?? 'Period'} (${p['status'] ?? 'Open'})',
-                                                style: TextStyle(
-                                                  fontWeight: pid == _selectedPeriodId ? FontWeight.bold : FontWeight.normal,
+                                          icon: const Icon(Icons.download_rounded, size: 16),
+                                          label: const Text('Download', style: TextStyle(fontSize: 12)),
+                                          onPressed: _showDownloadReportDialog,
+                                        ),
+                                      if (canPeriods)
+                                        OutlinedButton.icon(
+                                          style: OutlinedButton.styleFrom(
+                                            visualDensity: VisualDensity.compact,
+                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                          ),
+                                          icon: const Icon(Icons.date_range_outlined, size: 16),
+                                          label: const Text('Periods', style: TextStyle(fontSize: 12)),
+                                          onPressed: () {
+                                            Navigator.push(
+                                              context,
+                                              MaterialPageRoute(
+                                                builder: (_) => const FinancialPeriodLedgerScreen(
+                                                  initialEntityType: 'payment_account',
                                                 ),
                                               ),
                                             );
-                                          }),
-                                        ],
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                                          decoration: BoxDecoration(
-                                            color: Colors.indigo.shade50,
-                                            borderRadius: BorderRadius.circular(8),
-                                            border: Border.all(color: Colors.indigo.shade300),
-                                          ),
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Icon(Icons.calendar_view_month, size: 14, color: Colors.indigo.shade800),
-                                              const SizedBox(width: 4),
-                                              Text(
-                                                _activePeriod != null
-                                                    ? 'Period: ${_activePeriod!['name'] ?? ''}'
-                                                    : 'Period: All',
-                                                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Colors.indigo.shade900),
-                                              ),
-                                              const Icon(Icons.arrow_drop_down, size: 15),
-                                            ],
+                                          },
+                                        ),
+                                      if (_periods.isNotEmpty)
+                                        PopupMenuButton<int>(
+                                          key: const Key('daily_ledger_period_selector'),
+                                          tooltip: 'Filter Daily Ledger by Financial Period',
+                                          onSelected: (pid) {
+                                            setState(() {
+                                              if (pid == -1) {
+                                                _selectedPeriodId = null;
+                                                _userClearedPeriod = true;
+                                                _activePeriod = null;
+                                              } else {
+                                                _selectedPeriodId = pid;
+                                                _userClearedPeriod = false;
+                                              }
+                                            });
+                                            _loadData();
+                                          },
+                                          itemBuilder: (_) => [
+                                            const PopupMenuItem<int>(
+                                              value: -1,
+                                              child: Text('All Dates / All Periods'),
+                                            ),
+                                            ..._periods.map((p) {
+                                              final pid = (p['id'] is num)
+                                                  ? (p['id'] as num).toInt()
+                                                  : (int.tryParse(p['id']?.toString() ?? '') ?? 0);
+                                              return PopupMenuItem<int>(
+                                                value: pid,
+                                                child: Text(
+                                                  '${p['name'] ?? 'Period'} (${p['status'] ?? 'Open'})',
+                                                  style: TextStyle(
+                                                    fontWeight: pid == _selectedPeriodId ? FontWeight.bold : FontWeight.normal,
+                                                  ),
+                                                ),
+                                              );
+                                            }),
+                                          ],
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                            decoration: BoxDecoration(
+                                              color: Colors.indigo.shade50,
+                                              borderRadius: BorderRadius.circular(8),
+                                              border: Border.all(color: Colors.indigo.shade300),
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(Icons.calendar_view_month, size: 14, color: Colors.indigo.shade800),
+                                                const SizedBox(width: 4),
+                                                Text(
+                                                  _activePeriod != null
+                                                      ? 'Period: ${_activePeriod!['name'] ?? ''}'
+                                                      : 'Period: All',
+                                                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Colors.indigo.shade900),
+                                                ),
+                                                const Icon(Icons.arrow_drop_down, size: 15),
+                                              ],
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                    ],
-                                    if (_filterAccount != null && _filterAccount!.isNotEmpty) ...[
-                                      const SizedBox(width: 6),
-                                      Chip(
-                                        avatar: const Icon(Icons.filter_alt, size: 14, color: Colors.teal),
-                                        label: Text('Account: $_filterAccount', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-                                        deleteIcon: const Icon(Icons.close, size: 14),
-                                        onDeleted: () {
-                                          setState(() => _filterAccount = null);
-                                          _loadData();
-                                        },
-                                        backgroundColor: Colors.teal.shade50,
-                                        visualDensity: VisualDensity.compact,
-                                      ),
-                                    ],
-                                    if (_fromDate != null || _toDate != null || _filterAccount != null || _selectedTxnType != null || _selectedModule != null || _searchQuery.isNotEmpty) ...[
-                                      const SizedBox(width: 4),
-                                      TextButton.icon(
-                                        style: TextButton.styleFrom(
+                                      if (_filterAccount != null && _filterAccount!.isNotEmpty)
+                                        Chip(
+                                          avatar: const Icon(Icons.filter_alt, size: 14, color: Colors.teal),
+                                          label: Text('Account: $_filterAccount', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                          deleteIcon: const Icon(Icons.close, size: 14),
+                                          onDeleted: () {
+                                            setState(() => _filterAccount = null);
+                                            _loadData();
+                                          },
+                                          backgroundColor: Colors.teal.shade50,
                                           visualDensity: VisualDensity.compact,
-                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                                         ),
-                                        icon: const Icon(Icons.clear, color: Colors.red, size: 16),
-                                        label: const Text('Clear', style: TextStyle(color: Colors.red, fontSize: 12)),
-                                        onPressed: () {
-                                          _searchController.clear();
-                                          setState(() {
-                                            _fromDate = null; _toDate = null; _filterAccount = null; _selectedTxnType = null; _selectedModule = null; _searchQuery = '';
-                                          });
-                                          _loadData();
-                                        },
-                                      ),
+                                      if (_fromDate != null || _toDate != null || _filterAccount != null || _selectedTxnType != null || _selectedModule != null || _searchQuery.isNotEmpty)
+                                        TextButton.icon(
+                                          style: TextButton.styleFrom(
+                                            visualDensity: VisualDensity.compact,
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                          ),
+                                          icon: const Icon(Icons.clear, color: Colors.red, size: 16),
+                                          label: const Text('Clear', style: TextStyle(color: Colors.red, fontSize: 12)),
+                                          onPressed: () {
+                                            _searchController.clear();
+                                            setState(() {
+                                              _fromDate = null; _toDate = null; _filterAccount = null; _selectedTxnType = null; _selectedModule = null; _searchQuery = '';
+                                            });
+                                            _loadData();
+                                          },
+                                        ),
                                     ],
-                                  ],
-                                ),
+                                  );
+                                }),
                               ),
                             ),
                             // Collapsible Executive Overview Banner
@@ -1012,9 +1005,116 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
     return double.tryParse(open?.toString() ?? '') ?? 0.0;
   }
 
+  static const String _openPaymentAccountsMenuToken = '__OPEN_PAYMENT_ACCOUNTS__';
+
+  bool _canViewPaymentAccounts(CompanyProvider cp) {
+    return cp.isSuperAdmin ||
+        cp.hasSuperAdminAuthority ||
+        cp.isOrgAdmin ||
+        cp.hasPermission('ledger.accounts', 'view') ||
+        cp.hasPermission('ledger.accounts', 'read') ||
+        cp.hasPermission('ledger.accounts', 'create') ||
+        cp.hasPermission('ledger.accounts', 'manage') ||
+        cp.hasPermission('ledger.accounts', 'set_default') ||
+        cp.hasPermission('ledger.accounts', 'delete') ||
+        cp.hasPermission('ledger', 'manage') ||
+        cp.hasLookupPermission('Payment Account', 'view');
+  }
+
+  void _openPaymentAccountsScreen() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => const PaymentAccountScreen(showAppBar: true),
+      ),
+    ).then((_) {
+      if (mounted) _loadData();
+    });
+  }
+
+  Widget _buildPinnedPaymentAccountBalanceBar(CompanyProvider cp) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final canOpenAccounts = _canViewPaymentAccounts(cp);
+
+    return Container(
+      key: const Key('daily_ledger_payment_account_balance_bar'),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: isDark ? Colors.teal.shade900.withValues(alpha: 0.25) : Colors.teal.shade50,
+        border: Border(
+          bottom: BorderSide(
+            color: isDark ? Colors.teal.shade700 : Colors.teal.shade200,
+          ),
+        ),
+      ),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.account_balance_wallet_outlined,
+                    size: 16,
+                    color: isDark ? Colors.teal.shade200 : Colors.teal.shade800,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    'Payment Account Balance:',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: isDark ? Colors.teal.shade100 : Colors.teal.shade900,
+                    ),
+                  ),
+                ],
+              ),
+              _buildTopRightPaymentAccountSelector(),
+            ],
+          ),
+          if (canOpenAccounts)
+            OutlinedButton.icon(
+              key: const Key('daily_ledger_view_payment_account_btn'),
+              style: OutlinedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                side: BorderSide(color: isDark ? Colors.teal.shade400 : Colors.teal.shade400),
+              ),
+              icon: Icon(
+                Icons.open_in_new,
+                size: 15,
+                color: isDark ? Colors.teal.shade200 : Colors.teal.shade800,
+              ),
+              label: Text(
+                'View Payment Account',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: isDark ? Colors.teal.shade100 : Colors.teal.shade900,
+                ),
+              ),
+              onPressed: _openPaymentAccountsScreen,
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildTopRightPaymentAccountSelector() {
     final balanceAccounts = _resolvedBalanceAccounts();
     final hasSelection = _balanceViewAccount != null && _balanceViewAccount!.isNotEmpty;
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    final canOpenAccounts = _canViewPaymentAccounts(cp);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     // View Balance only (does NOT filter Daily Ledger transaction records)
     double currentBal = 0.0;
@@ -1035,216 +1135,256 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
 
     final isPositive = currentBal >= 0;
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8.0, horizontal: 4.0),
-      child: PopupMenuButton<String?>(
-        tooltip: 'View Payment Account Balance (Does not filter records)',
-        initialValue: _balanceViewAccount,
-        offset: const Offset(0, 42),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        onSelected: (val) {
-          setState(() {
-            _userPickedBalanceView = true;
-            _balanceViewAccount = val;
-          });
-        },
-        itemBuilder: (context) {
-          final totalAll = balanceAccounts.fold<double>(
-            0.0,
-            (sum, a) => sum + _accountBalanceValue(a),
-          );
+    return PopupMenuButton<String?>(
+      key: const Key('daily_ledger_payment_account_balance_selector'),
+      tooltip: 'View Payment Account Balance (Does not filter records)',
+      initialValue: _balanceViewAccount,
+      offset: const Offset(0, 40),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      onSelected: (val) {
+        if (val == _openPaymentAccountsMenuToken) {
+          _openPaymentAccountsScreen();
+          return;
+        }
+        setState(() {
+          _userPickedBalanceView = true;
+          _balanceViewAccount = val;
+        });
+      },
+      itemBuilder: (context) {
+        final totalAll = balanceAccounts.fold<double>(
+          0.0,
+          (sum, a) => sum + _accountBalanceValue(a),
+        );
 
-          return [
-            PopupMenuItem<String?>(
-              value: null,
+        return [
+          PopupMenuItem<String?>(
+            value: null,
+            child: Row(
+              children: [
+                const Icon(Icons.all_inbox, size: 18, color: Colors.blueGrey),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'All Payment Accounts',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: totalAll >= 0 ? Colors.green.shade50 : Colors.red.shade50,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    '${FormatService.currencySymbol}${totalAll.toStringAsFixed(2)}',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 12,
+                      color: totalAll >= 0 ? Colors.green.shade800 : Colors.red.shade800,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const PopupMenuDivider(),
+          ...balanceAccounts.map((acc) {
+            final name = acc['name']?.toString() ?? '';
+            final bal = _accountBalanceValue(acc);
+            final openBal = (acc['opening_balance'] as num?)?.toDouble() ??
+                double.tryParse(acc['opening_balance']?.toString() ?? '') ??
+                0.0;
+            final isBank = (acc['type']?.toString().toLowerCase().contains('bank') ?? false) ||
+                name.toLowerCase().contains('bank');
+            final isSelected = hasSelection &&
+                _balanceViewAccount!.trim().toLowerCase() == name.trim().toLowerCase();
+            final isDefault = TransactionService.isAccountDefault(acc);
+
+            return PopupMenuItem<String?>(
+              value: name,
               child: Row(
                 children: [
-                  const Icon(Icons.all_inbox, size: 18, color: Colors.blueGrey),
+                  Icon(
+                    isBank ? Icons.account_balance : Icons.payments,
+                    size: 18,
+                    color: isBank ? Colors.indigo : Colors.teal,
+                  ),
                   const SizedBox(width: 8),
-                  const Expanded(
-                    child: Text(
-                      'All Payment Accounts',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 2,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              name,
+                              style: TextStyle(
+                                fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                                color: isSelected
+                                    ? (isDark ? Colors.teal.shade200 : Colors.teal.shade900)
+                                    : Theme.of(context).colorScheme.onSurface,
+                                fontSize: 13,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            if (isDefault)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: Colors.amber.shade100,
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  'Default',
+                                  style: TextStyle(
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.amber.shade900,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                        Text(
+                          'Default Opening: ${FormatService.currencySymbol}${openBal.toStringAsFixed(2)}',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                   const SizedBox(width: 8),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
-                      color: totalAll >= 0 ? Colors.green.shade50 : Colors.red.shade50,
+                      color: bal >= 0 ? Colors.green.shade50 : Colors.red.shade50,
                       borderRadius: BorderRadius.circular(6),
                     ),
                     child: Text(
-                      '${FormatService.currencySymbol}${totalAll.toStringAsFixed(2)}',
+                      '${FormatService.currencySymbol}${bal.toStringAsFixed(2)}',
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
                         fontSize: 12,
-                        color: totalAll >= 0 ? Colors.green.shade800 : Colors.red.shade800,
+                        color: bal >= 0 ? Colors.green.shade800 : Colors.red.shade800,
+                      ),
+                    ),
+                  ),
+                  if (isSelected) ...[
+                    const SizedBox(width: 6),
+                    Icon(Icons.check, size: 16, color: Colors.teal.shade700),
+                  ],
+                ],
+              ),
+            );
+          }),
+          if (canOpenAccounts) ...[
+            const PopupMenuDivider(),
+            const PopupMenuItem<String?>(
+              value: _openPaymentAccountsMenuToken,
+              child: Row(
+                children: [
+                  Icon(Icons.open_in_new, size: 17, color: Colors.teal),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'View Payment Account',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
+                        color: Colors.teal,
                       ),
                     ),
                   ),
                 ],
               ),
             ),
-            const PopupMenuDivider(),
-            ...balanceAccounts.map((acc) {
-              final name = acc['name']?.toString() ?? '';
-              final bal = _accountBalanceValue(acc);
-              final openBal = (acc['opening_balance'] as num?)?.toDouble() ??
-                  double.tryParse(acc['opening_balance']?.toString() ?? '') ??
-                  0.0;
-              final isBank = (acc['type']?.toString().toLowerCase().contains('bank') ?? false) ||
-                  name.toLowerCase().contains('bank');
-              final isSelected = hasSelection &&
-                  _balanceViewAccount!.trim().toLowerCase() == name.trim().toLowerCase();
-              final isDefault = TransactionService.isAccountDefault(acc);
-
-              return PopupMenuItem<String?>(
-                value: name,
-                child: Row(
-                  children: [
-                    Icon(
-                      isBank ? Icons.account_balance : Icons.payments,
-                      size: 18,
-                      color: isBank ? Colors.indigo : Colors.teal,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Wrap(
-                            spacing: 6,
-                            runSpacing: 2,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Text(
-                                name,
-                                style: TextStyle(
-                                  fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                                  color: isSelected ? Colors.teal.shade900 : Colors.black87,
-                                  fontSize: 13,
-                                ),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              if (isDefault)
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                                  decoration: BoxDecoration(
-                                    color: Colors.amber.shade100,
-                                    borderRadius: BorderRadius.circular(4),
-                                  ),
-                                  child: Text(
-                                    'Default',
-                                    style: TextStyle(
-                                      fontSize: 9.5,
-                                      fontWeight: FontWeight.bold,
-                                      color: Colors.amber.shade900,
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                          Text(
-                            'Default Opening: ${FormatService.currencySymbol}${openBal.toStringAsFixed(2)}',
-                            style: TextStyle(fontSize: 10.5, color: Colors.grey.shade600),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: bal >= 0 ? Colors.green.shade50 : Colors.red.shade50,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        '${FormatService.currencySymbol}${bal.toStringAsFixed(2)}',
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 12,
-                          color: bal >= 0 ? Colors.green.shade800 : Colors.red.shade800,
-                        ),
-                      ),
-                    ),
-                    if (isSelected) ...[
-                      const SizedBox(width: 6),
-                      Icon(Icons.check, size: 16, color: Colors.teal.shade700),
-                    ],
-                  ],
-                ),
-              );
-            }),
-          ];
-        },
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(
-              color: hasSelection ? Colors.teal.shade600 : Colors.teal.shade200,
-              width: hasSelection ? 1.4 : 1.0,
+          ],
+        ];
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: isDark ? const Color(0xFF0F172A) : Colors.white,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: hasSelection
+                ? (isDark ? Colors.teal.shade400 : Colors.teal.shade600)
+                : (isDark ? Colors.teal.shade700 : Colors.teal.shade300),
+            width: hasSelection ? 1.5 : 1.0,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.06),
+              blurRadius: 3,
+              offset: const Offset(0, 1),
             ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withOpacity(0.06),
-                blurRadius: 3,
-                offset: const Offset(0, 1),
+          ],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              hasSelection
+                  ? ((_balanceViewAccount?.toLowerCase().contains('bank') ?? false)
+                      ? Icons.account_balance
+                      : Icons.payments)
+                  : Icons.account_balance_wallet,
+              size: 16,
+              color: isDark ? Colors.teal.shade300 : Colors.teal.shade700,
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                hasSelection ? _balanceViewAccount! : 'All Accounts',
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 12.5,
+                  color: hasSelection
+                      ? (isDark ? Colors.teal.shade100 : Colors.teal.shade900)
+                      : (isDark ? Colors.white : Colors.black87),
+                ),
+                overflow: TextOverflow.ellipsis,
               ),
-            ],
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                hasSelection
-                    ? ((_balanceViewAccount?.toLowerCase().contains('bank') ?? false)
-                        ? Icons.account_balance
-                        : Icons.payments)
-                    : Icons.account_balance_wallet,
-                size: 15,
-                color: hasSelection ? Colors.teal.shade800 : Colors.teal.shade700,
-              ),
-              const SizedBox(width: 4),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 92),
-                child: Text(
-                  hasSelection ? _balanceViewAccount! : 'All Accounts',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 11,
-                    color: hasSelection ? Colors.teal.shade900 : Colors.black87,
-                  ),
-                  overflow: TextOverflow.ellipsis,
+            ),
+            const SizedBox(width: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: isPositive
+                    ? (isDark ? Colors.green.shade900.withValues(alpha: 0.5) : Colors.green.shade50)
+                    : (isDark ? Colors.red.shade900.withValues(alpha: 0.5) : Colors.red.shade50),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: isPositive ? Colors.green.shade400 : Colors.red.shade400,
+                  width: 0.9,
                 ),
               ),
-              const SizedBox(width: 4),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                decoration: BoxDecoration(
-                  color: isPositive ? Colors.green.shade50 : Colors.red.shade50,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: isPositive ? Colors.green.shade300 : Colors.red.shade300,
-                    width: 0.8,
-                  ),
-                ),
-                child: Text(
-                  '${FormatService.currencySymbol}${currentBal.toStringAsFixed(2)}',
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.bold,
-                    color: isPositive ? Colors.green.shade900 : Colors.red.shade900,
-                  ),
+              child: Text(
+                '${FormatService.currencySymbol}${currentBal.toStringAsFixed(2)}',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.bold,
+                  color: isPositive
+                      ? (isDark ? Colors.green.shade200 : Colors.green.shade900)
+                      : (isDark ? Colors.red.shade200 : Colors.red.shade900),
                 ),
               ),
-              const SizedBox(width: 2),
-              const Icon(Icons.arrow_drop_down, size: 16, color: Colors.black54),
-            ],
-          ),
+            ),
+            const SizedBox(width: 3),
+            Icon(
+              Icons.arrow_drop_down,
+              size: 18,
+              color: isDark ? Colors.grey.shade300 : Colors.black54,
+            ),
+          ],
         ),
       ),
     );

@@ -1,8 +1,8 @@
 {
-  "latest_version": "1.0.26",
-  "build_number": 27,
-  "tag": "v1.0.26",
-  "release_notes": "Fixed Employee Profile Picture loading (removed 401 auth barrier on image GET), restored Organization Logo fallback in top title bar, aligned top navbar with left branding + open center + flush-right action icons, promoted Settings & Config directly in Side Drawer, disabled stale JS caching & Android-style update prompts on Web, and added prominent Notification Configuration quick-access inside Format & Appearance.",
+  "latest_version": "1.0.27",
+  "build_number": 28,
+  "tag": "v1.0.27",
+  "release_notes": "Added dedicated Payment Account Balance bar and RBAC-gated View Payment Account navigation in Daily Ledger, separated Notification Configuration into a standalone System settings page, updated Role Permission Tree (including Designations & Notification Configuration), and enforced query-versioned Web bundle loading to eliminate stale update prompts.",
   "update_source": "hostinger_local",
   "local_apk_path": "/opt/ssms/releases/apk/SSMS_Account_Manager.apk",
   "apk_url": "",

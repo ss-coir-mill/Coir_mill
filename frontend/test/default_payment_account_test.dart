@@ -304,6 +304,89 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Petty Cash'), findsOneWidget);
       expect(find.text('₹1500.00'), findsOneWidget);
+
+      // View Payment Account toolbar button is visible and opens PaymentAccountScreen
+      expect(find.byKey(const Key('daily_ledger_view_payment_account_btn')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('daily_ledger_view_payment_account_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byType(PaymentAccountScreen), findsOneWidget);
+      expect(find.text('Payment Accounts'), findsOneWidget);
+      expect(find.text('HDFC Bank'), findsOneWidget);
+    });
+
+    testWidgets('hides View Payment Account when company user lacks ledger.accounts permission and enforces view-only RBAC', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      // 1. User with only ledger.daily.view cannot see View Payment Account
+      final restrictedCp = CompanyProvider()
+        ..currentCompanyId = 1
+        ..companyName = 'Alpha Coir'
+        ..currentOrgId = 10
+        ..currentRole = 'Operator'
+        ..userGlobalRole = 'Operator';
+      restrictedCp.setAvailableEntities(
+        orgs: const [
+          {'organization_id': 10, 'org_name': 'Alpha Group'},
+        ],
+        companies: const [
+          {'id': 1, 'name': 'Alpha Coir'},
+        ],
+        permissions: const ['ledger.daily.view'],
+      );
+      final fakeApi = _FakeDefaultAccountApiService();
+      final fakeTxn = _FakeDefaultAccountTxnService(fakeApi);
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<CompanyProvider>.value(value: restrictedCp),
+            Provider<ApiService>.value(value: fakeApi),
+          ],
+          child: MaterialApp(home: DailyLedgerScreen(txnService: fakeTxn)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('daily_ledger_view_payment_account_btn')), findsNothing);
+
+      // 2. View-only user with ledger.accounts.view sees View Payment Account on narrow Android layout & opens read-only PaymentAccountScreen
+      final viewOnlyCp = CompanyProvider()
+        ..currentCompanyId = 1
+        ..companyName = 'Alpha Coir'
+        ..currentOrgId = 10
+        ..currentRole = 'Auditor'
+        ..userGlobalRole = 'Auditor';
+      viewOnlyCp.setAvailableEntities(
+        orgs: const [
+          {'organization_id': 10, 'org_name': 'Alpha Group'},
+        ],
+        companies: const [
+          {'id': 1, 'name': 'Alpha Coir'},
+        ],
+        permissions: const ['ledger.daily.view', 'ledger.accounts.view'],
+      );
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<CompanyProvider>.value(value: viewOnlyCp),
+            Provider<ApiService>.value(value: fakeApi),
+          ],
+          child: MaterialApp(home: DailyLedgerScreen(txnService: fakeTxn)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('daily_ledger_view_payment_account_btn')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('daily_ledger_view_payment_account_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byType(PaymentAccountScreen), findsOneWidget);
+      expect(find.text('HDFC Bank'), findsOneWidget);
+      expect(find.text('Add Account'), findsNothing);
+      expect(find.byIcon(Icons.edit), findsNothing);
+      expect(find.byIcon(Icons.delete), findsNothing);
     });
   });
 

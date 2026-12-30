@@ -19,6 +19,7 @@ import '../services/database_helper.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'payment_account_screen.dart';
 import 'financial_period_ledger_screen.dart';
+import 'notification_configuration_screen.dart';
 import 'party_management_screen.dart';
 import 'product_screen.dart';
 import 'company_select_screen.dart';
@@ -227,6 +228,7 @@ class ConfigScreen extends StatelessWidget {
           () => _push(context, 'Display Prefs', const DisplayPrefsTab()),
         ),
       if (isSys ||
+          company.hasSuperAdminAuthority ||
           company.hasPermission('settings.preferences', 'view') ||
           company.hasPermission('settings.preferences', 'manage') ||
           company.hasPermission('settings.round_off', 'view') ||
@@ -238,18 +240,19 @@ class ConfigScreen extends StatelessWidget {
           () => _push(context, 'Format & Appearance', const FormatSettingsTab()),
         ),
       if (isSys ||
+          company.hasSuperAdminAuthority ||
           company.hasPermission('settings.notification_config', 'view') ||
           company.hasPermission('settings.notification_config', 'manage') ||
-          company.hasPermission('settings.preferences', 'view') ||
-          company.hasPermission('settings.preferences', 'manage') ||
-          company.hasPermission('settings.global_preferences', 'manage'))
+          company.hasPermission('settings.global_preferences', 'manage') ||
+          (!company.hasPermission('settings.notification_config', 'view') &&
+              (company.hasPermission('settings.preferences', 'view') ||
+                  company.hasPermission('settings.preferences', 'manage'))))
         _buildConfigItem(
           'Notification Configuration',
           Icons.notifications_paused_outlined,
-          () => _push(
+          () => Navigator.push(
             context,
-            'Notification Configuration',
-            const FormatSettingsTab(focusNotifications: true),
+            MaterialPageRoute(builder: (_) => const NotificationConfigurationScreen()),
           ),
         ),
       if (isSys)
@@ -3749,10 +3752,8 @@ class _CloudSyncTabState extends State<CloudSyncTab> {
 
 // --- Organization Date & Currency Format Settings ---
 class FormatSettingsTab extends StatelessWidget {
-  final bool focusNotifications;
-
-  const FormatSettingsTab({super.key, this.focusNotifications = false});
+  const FormatSettingsTab({super.key});
 
   @override
-  Widget build(BuildContext context) => FormatSettingsPanel(focusNotifications: focusNotifications);
+  Widget build(BuildContext context) => const FormatSettingsPanel();
 }
