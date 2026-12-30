@@ -319,9 +319,17 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
             _selectedCoreFields.add(Map<String, dynamic>.from(f));
           }
         } else {
-          final id = f['id'] as int?;
+          final id = (f['id'] as num?)?.toInt();
+          final dupIdx = _categoryFields.indexWhere(
+            (cf) => (cf['field_code'] ?? cf['code'] ?? '').toString().trim().toLowerCase() == code,
+          );
+          final inCore = _selectedCoreFields.any(
+            (cf) => (cf['field_code'] ?? cf['code'] ?? '').toString().trim().toLowerCase() == code,
+          );
           if (id != null && !_selectedLibraryIds.contains(id)) {
             _selectedLibraryIds.add(id);
+          }
+          if (dupIdx < 0 && !inCore) {
             _categoryFields.add({
               'lookup_field_id': id,
               'field_name': f['display_label'] ?? f['field_name'] ?? code,
@@ -334,6 +342,8 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
               'source': 'library',
               'library_category': f['category'],
             });
+          } else if (dupIdx >= 0 && id != null && _categoryFields[dupIdx]['lookup_field_id'] == null) {
+            _categoryFields[dupIdx]['lookup_field_id'] = id;
           }
         }
       }
@@ -1157,6 +1167,7 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
           _selectedCoreFields[existingIdx]['is_admin_protected'] = true;
           _selectedCoreFields[existingIdx]['is_required'] = true;
         } else {
+          _categoryFields.removeWhere((f) => (f['field_code'] ?? f['code'] ?? '').toString().toLowerCase() == pCode);
           final allAvailable = _dynamicCoreFields.isNotEmpty ? _dynamicCoreFields : _standardCoreFields;
           final std = allAvailable.firstWhere(
             (f) => (f['field_code'] ?? f['code'] ?? '').toString().toLowerCase() == pCode,
@@ -1196,23 +1207,36 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
 
   // ── Asset Field Helpers ───────────────────────────────────────────────────
   void _toggleLibraryField(Map<String, dynamic> libField) {
-    final id = libField['id'] as int;
+    final id = (libField['id'] as num?)?.toInt();
+    final code = (libField['field_code'] ?? libField['code'] ?? '').toString().trim().toLowerCase();
     setState(() {
-      if (_selectedLibraryIds.contains(id)) {
-        _selectedLibraryIds.remove(id);
-        _categoryFields.removeWhere((f) => f['lookup_field_id'] == id);
+      final existingIdx = _categoryFields.indexWhere((f) {
+        final fLookupId = (f['lookup_field_id'] as num?)?.toInt();
+        final fCode = (f['field_code'] ?? f['code'] ?? '').toString().trim().toLowerCase();
+        return (id != null && fLookupId == id) || (code.isNotEmpty && fCode == code);
+      });
+      if ((id != null && _selectedLibraryIds.contains(id)) || existingIdx >= 0) {
+        if (id != null) _selectedLibraryIds.remove(id);
+        _categoryFields.removeWhere((f) {
+          final fLookupId = (f['lookup_field_id'] as num?)?.toInt();
+          final fCode = (f['field_code'] ?? f['code'] ?? '').toString().trim().toLowerCase();
+          return (id != null && fLookupId == id) || (code.isNotEmpty && fCode == code);
+        });
       } else {
-        _selectedLibraryIds.add(id);
+        if (_selectedCoreFields.any((cf) => (cf['field_code'] ?? cf['code'] ?? '').toString().trim().toLowerCase() == code)) {
+          return;
+        }
+        if (id != null) _selectedLibraryIds.add(id);
         _categoryFields.add({
           'lookup_field_id': id,
           'field_name': libField['display_label'] ?? libField['field_name'],
           'field_code': libField['field_code'],
-          'field_type': libField['data_type'] ?? 'text',
+          'field_type': libField['data_type'] ?? libField['field_type'] ?? 'text',
           'unit': libField['unit'],
           'options_json': libField['options_json'],
           'validation_rules': libField['validation_rules'],
           'is_expiry_date': _isFieldExpiryDate(libField),
-          'is_required': libField['is_required_by_default'] ?? false,
+          'is_required': libField['is_required_by_default'] ?? libField['is_required'] ?? false,
           'sort_order': _categoryFields.length,
           'source': 'library',
           'library_category': libField['category'],
@@ -1235,17 +1259,37 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
         _maintenanceFields.any(matches);
   }
 
+  Map<String, dynamic>? _resolveBackingField(Map<String, dynamic> field) {
+    final src = (field['source'] ?? '').toString().trim().toLowerCase();
+    final fCode = (field['field_code'] ?? '').toString().trim().toLowerCase();
+    final fName = (field['field_name'] ?? '').toString().trim().toLowerCase();
+    final pool = src == 'core' ? _selectedCoreFields : _categoryFields;
+    for (final item in pool) {
+      if (identical(item, field)) return item;
+    }
+    for (final item in pool) {
+      final iCode = (item['field_code'] ?? '').toString().trim().toLowerCase();
+      final iName = (item['field_name'] ?? '').toString().trim().toLowerCase();
+      if ((fCode.isNotEmpty && iCode == fCode) || (fName.isNotEmpty && iName == fName)) {
+        return item;
+      }
+    }
+    return null;
+  }
+
   Future<void> _showEditCategoryFieldDialog(Map<String, dynamic> field) async {
-    final nameCtrl = TextEditingController(text: (field['field_name'] ?? '').toString());
-    final unitCtrl = TextEditingController(text: (field['unit'] ?? '').toString());
-    String selectedType = (field['field_type'] ?? 'text').toString().toLowerCase();
+    // _unifiedConfiguredFields returns shallow copies; resolve the backing map so self-comparison and updates work.
+    final targetField = _resolveBackingField(field) ?? field;
+    final nameCtrl = TextEditingController(text: (targetField['field_name'] ?? '').toString());
+    final unitCtrl = TextEditingController(text: (targetField['unit'] ?? '').toString());
+    String selectedType = (targetField['field_type'] ?? 'text').toString().toLowerCase();
     if (!_fieldTypes.contains(selectedType)) selectedType = 'text';
-    bool isReq = field['is_required'] == true;
-    bool isExpiry = selectedType == 'date' && _isFieldExpiryDate(field);
+    bool isReq = targetField['is_required'] == true;
+    bool isExpiry = selectedType == 'date' && _isFieldExpiryDate(targetField);
     String initialOpts = '';
-    if (field['options_json'] != null) {
+    if (targetField['options_json'] != null) {
       try {
-        final decoded = jsonDecode(field['options_json'].toString());
+        final decoded = jsonDecode(targetField['options_json'].toString());
         if (decoded is List) initialOpts = decoded.join(', ');
       } catch (_) {}
     }
@@ -1255,7 +1299,7 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setDlgState) => AlertDialog(
-          title: Text('Edit Field: ${field['field_name'] ?? ''}'),
+          title: Text('Edit Field: ${targetField['field_name'] ?? ''}'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -1332,7 +1376,7 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                 if (newName.isEmpty) return;
                 final allCurrentFields = [..._selectedCoreFields, ..._categoryFields, ..._maintenanceFields];
                 final dup = allCurrentFields.any((other) {
-                  if (identical(other, field)) return false;
+                  if (identical(other, targetField)) return false;
                   return (other['field_name'] ?? '').toString().trim().toLowerCase() == newName.toLowerCase();
                 });
                 if (dup) {
@@ -1342,20 +1386,20 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                   return;
                 }
                 setState(() {
-                  field['field_name'] = newName;
-                  field['field_type'] = selectedType;
-                  field['unit'] = unitCtrl.text.trim().isNotEmpty ? unitCtrl.text.trim() : null;
-                  field['is_required'] = isReq;
+                  targetField['field_name'] = newName;
+                  targetField['field_type'] = selectedType;
+                  targetField['unit'] = unitCtrl.text.trim().isNotEmpty ? unitCtrl.text.trim() : null;
+                  targetField['is_required'] = isReq;
                   if (selectedType == 'date') {
-                    field['is_expiry_date'] = isExpiry;
+                    targetField['is_expiry_date'] = isExpiry;
                   } else {
-                    field['is_expiry_date'] = false;
+                    targetField['is_expiry_date'] = false;
                   }
                   if (selectedType == 'dropdown') {
                     final opts = optsCtrl.text.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
-                    field['options_json'] = jsonEncode(opts);
+                    targetField['options_json'] = jsonEncode(opts);
                   } else {
-                    field['options_json'] = null;
+                    targetField['options_json'] = null;
                   }
                 });
                 Navigator.pop(ctx);
@@ -1762,9 +1806,9 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
     try {
       // Prevent duplicate category names before submitting
       final existingTypes = await _configService.getAssetTypes(includeInactive: false);
-      final currentEditId = _isEditMode ? (widget.categoryToEdit!['id'] as int?) : null;
+      final currentEditId = _isEditMode ? (widget.categoryToEdit!['id'] as num?)?.toInt() : null;
       final dupCategory = existingTypes.any((t) {
-        final tid = t['id'] as int?;
+        final tid = (t['id'] as num?)?.toInt();
         if (currentEditId != null && tid == currentEditId) return false;
         final tName = (t['name'] ?? '').toString().trim().toLowerCase();
         final tCode = (t['code'] ?? '').toString().trim().toLowerCase();

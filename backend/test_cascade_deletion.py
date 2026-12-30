@@ -23,8 +23,7 @@ def cascade_test_env():
         # Initial cleanup safety
         from sqlalchemy import text
         for tbl in ['invoice_items', 'invoices', 'clients', 'products', 'product_types',
-                    'transactions', 'accounts', 'vehicle_maintenance_particulars',
-                    'vehicle_maintenance_records', 'vehicles', 'payrolls', 'attendances',
+                    'transactions', 'accounts', 'vehicles', 'payrolls', 'attendances',
                     'employees', 'app_configurations']:
             try:
                 db.execute(text(f"DELETE FROM {tbl} WHERE company_id IN (8888, 8889)"))
@@ -103,7 +102,7 @@ def cascade_test_env():
         )
         db.add(pay)
 
-        # 3. Vehicle & Maintenance
+        # 3. Vehicle (legacy table retained)
         veh = models.Vehicle(
             company_id=comp_id,
             vehicle_number="TN88-TEST-8888",
@@ -111,23 +110,6 @@ def cascade_test_env():
         )
         db.add(veh)
         db.commit()
-
-        vmr = models.VehicleMaintenanceRecord(
-            company_id=comp_id,
-            vehicle_id=veh.id,
-            maintenance_date="2026-10-29",
-            total_amount=1500.0
-        )
-        db.add(vmr)
-        db.commit()
-
-        vmp = models.VehicleMaintenanceParticular(
-            company_id=comp_id,
-            maintenance_id=vmr.id,
-            description="Oil Change",
-            amount=1500.0
-        )
-        db.add(vmp)
 
         # 4. Account & Transaction
         acc = models.Account(
@@ -206,7 +188,6 @@ def cascade_test_env():
             "comp_id": comp_id,
             "emp_id": emp.id,
             "veh_id": veh.id,
-            "vmr_id": vmr.id,
             "acc_id": acc.id,
             "prod_id": prod.id,
             "inv_id": inv.id
@@ -255,10 +236,8 @@ def test_cascade_delete_company_deletes_all_related_records(cascade_test_env):
         assert db.query(models.Attendance).filter(models.Attendance.company_id == comp_id).count() == 0
         assert db.query(models.Payroll).filter(models.Payroll.company_id == comp_id).count() == 0
 
-        # Vehicles & Maintenance deleted
+        # Vehicles deleted
         assert db.query(models.Vehicle).filter(models.Vehicle.company_id == comp_id).count() == 0
-        assert db.query(models.VehicleMaintenanceRecord).filter(models.VehicleMaintenanceRecord.company_id == comp_id).count() == 0
-        assert db.query(models.VehicleMaintenanceParticular).filter(models.VehicleMaintenanceParticular.company_id == comp_id).count() == 0
 
         # Ledger & Accounts deleted
         assert db.query(models.Account).filter(models.Account.company_id == comp_id).count() == 0

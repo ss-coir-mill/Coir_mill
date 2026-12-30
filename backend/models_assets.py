@@ -260,7 +260,6 @@ class UniversalAsset(Base):
     field_values = relationship("AssetFieldValue", back_populates="asset", cascade="all, delete-orphan")
     documents = relationship("UniversalAssetDocument", back_populates="asset", cascade="all, delete-orphan")
     maintenance_records = relationship("AssetMaintenanceRecord", back_populates="asset", cascade="all, delete-orphan")
-    legacy_mappings = relationship("AssetLegacyMapping", back_populates="asset", cascade="all, delete-orphan")
 
 
 class AssetFieldValue(Base):
@@ -552,24 +551,5 @@ class AssetMaintenancePayment(Base):
     # Relationships
     maintenance = relationship("AssetMaintenanceRecord", back_populates="payments")
 
-
-class AssetLegacyMapping(Base):
-    """
-    Legacy ID cross-reference table to maintain 100% relational integrity with historical data.
-    """
-    __tablename__ = "asset_legacy_mappings"
-
-    id = Column(Integer, primary_key=True, index=True)
-    universal_asset_id = Column(Integer, ForeignKey("universal_assets.id", ondelete="CASCADE"), nullable=False, index=True)
-    legacy_module = Column(String(50), nullable=False)  # vehicles, factory_assets, assets
-    legacy_table = Column(String(50), nullable=False)  # vehicles, factory_assets, assets
-    legacy_id = Column(Integer, nullable=False, index=True)
-    migrated_at = Column(DateTime, default=datetime.datetime.utcnow)
-
-    __table_args__ = (
-        UniqueConstraint("legacy_table", "legacy_id", name="uq_legacy_map"),
-    )
-
-    # Relationships
-    asset = relationship("UniversalAsset", back_populates="legacy_mappings")
+# AssetLegacyMapping retired in Alembic a2b3c4d5e6f7.
 

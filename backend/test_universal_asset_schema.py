@@ -31,7 +31,6 @@ from models_assets import (
     AssetMaintenanceRecord,
     AssetMaintenanceParticular,
     AssetMaintenancePayment,
-    AssetLegacyMapping,
 )
 
 
@@ -342,34 +341,14 @@ def test_06_maintenance_multi_payment_vouchers(db_session):
     assert retrieved.total_cost == total_paid_vouchers
 
 
-def test_07_legacy_id_mapping(db_session):
-    """Test AssetLegacyMapping cross-reference entity for migration tracking."""
-    asset = db_session.query(UniversalAsset).filter_by(asset_code="TN38AA1234").first()
-
-    mapping = AssetLegacyMapping(
-        universal_asset_id=asset.id,
-        legacy_module="vehicles",
-        legacy_table="vehicles",
-        legacy_id=1
-    )
-    db_session.add(mapping)
-    db_session.commit()
-
-    retrieved = db_session.query(AssetLegacyMapping).filter_by(legacy_table="vehicles", legacy_id=1).first()
-    assert retrieved is not None
-    assert retrieved.universal_asset_id == asset.id
-    assert retrieved.asset.asset_code == "TN38AA1234"
-
-
 def test_08_cascade_and_isolation_rules(db_session):
-    """Verify cascade deletes: deleting an asset cascades to field_values, documents, blobs, and mappings."""
+    """Verify cascade deletes: deleting an asset cascades to field_values and documents."""
     asset = db_session.query(UniversalAsset).filter_by(asset_code="TN38AA1234").first()
     asset_id = asset.id
 
     # Count related objects before deletion
     assert db_session.query(AssetFieldValue).filter_by(asset_id=asset_id).count() == 3
     assert db_session.query(UniversalAssetDocument).filter_by(asset_id=asset_id).count() == 1
-    assert db_session.query(AssetLegacyMapping).filter_by(universal_asset_id=asset_id).count() == 1
 
     # In SQLite, delete the asset (maintenance has RESTRICT so we clear maintenance first to test asset cascade)
     db_session.query(AssetMaintenancePayment).delete()
@@ -382,7 +361,6 @@ def test_08_cascade_and_isolation_rules(db_session):
     assert db_session.query(UniversalAsset).filter_by(id=asset_id).first() is None
     assert db_session.query(AssetFieldValue).filter_by(asset_id=asset_id).count() == 0
     assert db_session.query(UniversalAssetDocument).filter_by(asset_id=asset_id).count() == 0
-    assert db_session.query(AssetLegacyMapping).filter_by(universal_asset_id=asset_id).count() == 0
 
 
 if __name__ == "__main__":

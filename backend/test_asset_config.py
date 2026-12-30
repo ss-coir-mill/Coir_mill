@@ -1152,3 +1152,79 @@ def test_12_user_permission_overrides_isolate_single_user(client):
         "/api/v1/asset-reports/expiry-notifications?reference_date=2026-12-06",
         headers={"Authorization": f"Bearer {tok_a}", "X-Company-Id": "1"},
     ).status_code == 200
+
+
+def test_13_unified_category_edit_preserves_fields_and_avoids_false_duplicate(client):
+    """Unified category edit should allow saving existing name/fields and still block true duplicates."""
+    tok_admin = get_token(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok_admin}", "X-Company-Id": "1"}
+
+    create_payload = {
+        "name": "Edit Regression Category",
+        "code": "EDIT_REG_CAT",
+        "category": "Vehicle",
+        "icon": "directions_car",
+        "scope": "organization",
+        "show_core_specifications": True,
+        "core_fields": [
+            {"field_name": "Asset Code / Registration No", "field_code": "asset_code", "field_type": "text", "is_required": True, "is_locked": True},
+            {"field_name": "Asset Name / Title", "field_code": "name", "field_type": "text", "is_required": True, "is_locked": True},
+            {"field_name": "Notes / Remarks", "field_code": "notes", "field_type": "textarea", "is_required": False},
+        ],
+        "fields": [
+            {"field_name": "Asset Picture", "field_code": "asset_picture", "field_type": "asset_picture", "is_required": False, "sort_order": 0},
+            {"field_name": "Fuel Type", "field_code": "fuel_type", "field_type": "text", "is_required": False, "sort_order": 1},
+        ],
+        "document_requirements": [],
+        "is_maintenance_enabled": True,
+        "maintenance_fields": [
+            {"field_name": "Maintenance Date", "field_code": "maintenance_date", "field_type": "date", "is_required": True, "sort_order": 0},
+        ],
+        "maintenance_document_requirements": [],
+    }
+    create_resp = client.post("/api/v1/asset-config/types/unified", json=create_payload, headers=headers)
+    assert create_resp.status_code == 201, create_resp.text
+    type_id = create_resp.json()["id"]
+
+    # Roundtrip via full-config and save edit with updated field unit/required flag
+    full_resp = client.get(f"/api/v1/asset-config/types/{type_id}/full-config", headers=headers)
+    assert full_resp.status_code == 200, full_resp.text
+    full_data = full_resp.json()
+
+    update_payload = {
+        "name": "Edit Regression Category",
+        "code": "EDIT_REG_CAT",
+        "category": "Vehicle",
+        "icon": "directions_car",
+        "description": "Updated description",
+        "scope": "organization",
+        "show_core_specifications": True,
+        "core_fields": full_data["core_fields"],
+        "fields": [
+            {
+                "field_name": f["field_name"],
+                "field_code": f["field_code"],
+                "field_type": f["field_type"],
+                "unit": "Liters" if f["field_code"] == "fuel_type" else f.get("unit"),
+                "is_required": True if f["field_code"] == "fuel_type" else f.get("is_required", False),
+                "sort_order": f.get("sort_order", 0),
+            }
+            for f in full_data["asset_fields"]
+        ],
+        "document_requirements": full_data["asset_document_requirements"],
+        "is_maintenance_enabled": True,
+        "maintenance_fields": full_data["maintenance_fields"],
+        "maintenance_document_requirements": full_data["maintenance_document_requirements"],
+    }
+    upd_resp = client.put(f"/api/v1/asset-config/categories/{type_id}/unified-update", json=update_payload, headers=headers)
+    assert upd_resp.status_code == 200, upd_resp.text
+    assert upd_resp.json()["current_version"] == 2
+
+    # True duplicate field inside payload.fields should still return 400
+    dup_payload = dict(update_payload)
+    dup_payload["fields"] = list(update_payload["fields"]) + [
+        {"field_name": "Asset Picture", "field_code": "asset_picture", "field_type": "asset_picture", "is_required": False, "sort_order": 2}
+    ]
+    dup_resp = client.put(f"/api/v1/asset-config/categories/{type_id}/unified-update", json=dup_payload, headers=headers)
+    assert dup_resp.status_code == 400
+    assert "duplicate" in dup_resp.json()["detail"].lower()

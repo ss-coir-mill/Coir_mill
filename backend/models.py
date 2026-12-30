@@ -1095,54 +1095,7 @@ class InvoicePayment(Base):
     created_by = Column(Integer, nullable=True)
     created_at = Column(String(50), nullable=True)
 
-class VehicleDocument(Base):
-    __tablename__ = 'vehicle_documents'
-    company_id = Column(Integer, ForeignKey('companies.id'))
-    id = Column(Integer, primary_key=True, index=True)
-    vehicle_id = Column(Integer, ForeignKey('vehicles.id'))
-    document_type = Column(String(255))
-    provider = Column(String(255))
-    document_number = Column(String(255))
-    effective_date = Column(String(255))
-    expiry_date = Column(String(255))
-    status = Column(String(255))
-    comments = Column(String(255))
-    file_path = Column(String(255))
-    file_name = Column(String(255))
-    created_at = Column(String(255))
-
-class VehicleMaintenanceRecord(Base):
-    __tablename__ = 'vehicle_maintenance_records'
-    company_id = Column(Integer, ForeignKey('companies.id'))
-    id = Column(Integer, primary_key=True, index=True)
-    vehicle_id = Column(Integer, ForeignKey('vehicles.id'))
-    maintenance_date = Column(String(255))
-    total_amount = Column(Float)
-    paid_amount = Column(Float)
-    unpaid_amount = Column(Float)
-    payment_account = Column(String(255))
-    payment_account_type = Column(String(255))
-    status = Column(String(255))
-    created_at = Column(String(255))
-
-class VehicleMaintenanceParticular(Base):
-    __tablename__ = 'vehicle_maintenance_particulars'
-    company_id = Column(Integer, ForeignKey('companies.id'))
-    id = Column(Integer, primary_key=True, index=True)
-    maintenance_id = Column(Integer, ForeignKey('vehicle_maintenance_records.id'))
-    type = Column(String(255))
-    particular = Column(String(255))
-    description = Column(String(255))
-    amount = Column(Float)
-
-class VehicleMaintenanceDocument(Base):
-    __tablename__ = 'vehicle_maintenance_documents'
-    company_id = Column(Integer, ForeignKey('companies.id'))
-    id = Column(Integer, primary_key=True, index=True)
-    maintenance_id = Column(Integer)
-    file_path = Column(String(255))
-    file_name = Column(String(255))
-    upload_date = Column(String(255))
+# VehicleDocument, VehicleMaintenanceRecord, VehicleMaintenanceParticular, VehicleMaintenanceDocument retired in Alembic a2b3c4d5e6f7.
 
 class Asset(Base):
     __tablename__ = 'assets'
@@ -1179,161 +1132,8 @@ class Vehicle(Base):
     status = Column(String(255), default='Active')
     notes = Column(String(255))
 
-class FactoryMaintenanceRecord(Base):
-    __tablename__ = 'factory_maintenance_records'
-    company_id = Column(Integer, ForeignKey('companies.id'))
-    id = Column(Integer, primary_key=True, index=True)
-    factory_asset_id = Column(Integer, ForeignKey('factory_assets.id'))
-    maintenance_date = Column(String(255))
-    payment_account = Column(String(255))
-    payment_account_type = Column(String(255))
-    other_description = Column(String(255))
-    other_amount = Column(Float)
-    total_amount = Column(Float)
-    status = Column(String(255))
-    created_at = Column(String(255))
-
-class FactoryMaintenanceParticular(Base):
-    __tablename__ = 'factory_maintenance_particulars'
-    company_id = Column(Integer, ForeignKey('companies.id'))
-    id = Column(Integer, primary_key=True, index=True)
-    record_id = Column(Integer, ForeignKey('factory_maintenance_records.id'))
-    type = Column(String(255))
-    particular = Column(String(255))
-    unit = Column(String(255))
-    count = Column(Float)
-    amount = Column(Float)
-
-class FactoryAsset(Base):
-    __tablename__ = 'factory_assets'
-    company_id = Column(Integer, ForeignKey('companies.id'))
-    id = Column(Integer, primary_key=True, index=True)
-    asset_id = Column(Integer)
-    asset_number = Column(String(255))
-    category = Column(String(255), nullable=True)
-    name = Column(String(255), nullable=True)
-    asset_type = Column(String(255))
-    particulars = Column(String(255))
-    serial_number = Column(String(255))
-    installation_date = Column(String(255))
-    current_hours = Column(Float)
-    status = Column(String(255), default='Active')
-    notes = Column(String(255))
-
-class AssetExpense(Base):
-    __tablename__ = 'asset_expenses'
-    company_id = Column(Integer, ForeignKey('companies.id'))
-    id = Column(Integer, primary_key=True, index=True)
-    asset_id = Column(Integer, ForeignKey('assets.id'))
-    expense_date = Column(String(255))
-    expense_type = Column(String(255))
-    expense_category = Column(String(255), nullable=True)
-    description = Column(String(255))
-    parts_cost = Column(Float)
-    labour_cost = Column(Float)
-    other_cost = Column(Float)
-    other_cost_desc = Column(String(255))
-    amount = Column(Float)
-    vendor = Column(String(255))
-    bill_number = Column(String(255))
-    payment_method = Column(String(255))
-    bill_photo_path = Column(String(255))
-    spare_part_category = Column(String(255))
-    spare_part_name = Column(String(255))
-    custom_spare_part_name = Column(String(255))
-    quantity = Column(Float)
-    unit_price = Column(Float)
-    notes = Column(String(255))
-    paid_amount = Column(Float, default=0.0)
-    pending_amount = Column(Float, default=0.0)
-    payment_status = Column(String(255), default='Paid')
-    payment_account = Column(String(255), nullable=True)
-    created_at = Column(String(255))
-    updated_at = Column(String(255))
-
-class AssetExpensePart(Base):
-    __tablename__ = 'asset_expense_parts'
-    company_id = Column(Integer, ForeignKey('companies.id'))
-    id = Column(Integer, primary_key=True, index=True)
-    expense_id = Column(Integer, ForeignKey('asset_expenses.id'))
-    category = Column(String(255))
-    spare_part = Column(String(255))
-    custom_part_name = Column(String(255))
-    unit = Column(String(50))
-    quantity = Column(Float)
-    unit_price = Column(Float)
-    total_cost = Column(Float)
-    created_at = Column(String(255))
-
-class AssetMaintenance(Base):
-    __tablename__ = 'asset_maintenance'
-    company_id = Column(Integer, ForeignKey('companies.id'))
-    id = Column(Integer, primary_key=True, index=True)
-    asset_id = Column(Integer, ForeignKey('assets.id'))
-    maintenance_date = Column(String(255))
-    maintenance_type = Column(String(255))
-    description = Column(String(255))
-    parts_cost = Column(Float)
-    labour_cost = Column(Float)
-    other_charges = Column(Float, default=0.0)
-    discount = Column(Float, default=0.0)
-    cost = Column(Float)
-    vendor = Column(String(255))
-    bill_number = Column(String(255))
-    spare_part_category = Column(String(255))
-    spare_part_name = Column(String(255))
-    custom_spare_part_name = Column(String(255))
-    quantity = Column(Float)
-    unit_price = Column(Float)
-    invoice_photo_path = Column(String(255))
-    next_due_date = Column(String(255))
-    next_due_km = Column(Float)
-    next_due_hours = Column(Float)
-    status = Column(String(255))
-    notes = Column(String(255))
-    paid_amount = Column(Float, default=0.0)
-    unpaid_amount = Column(Float, default=0.0)
-    payment_account = Column(String(255))
-    payment_account_type = Column(String(255))
-    created_at = Column(String(255))
-
-class AssetMaintenancePart(Base):
-    __tablename__ = 'asset_maintenance_parts'
-    company_id = Column(Integer, ForeignKey('companies.id'))
-    id = Column(Integer, primary_key=True, index=True)
-    maintenance_id = Column(Integer, ForeignKey('asset_maintenance.id'))
-    category = Column(String(255))
-    spare_part = Column(String(255))
-    custom_part_name = Column(String(255))
-    unit = Column(String(50))
-    quantity = Column(Float)
-    unit_price = Column(Float)
-    total_cost = Column(Float)
-    created_at = Column(String(255))
-
-class AssetDocument(Base):
-    __tablename__ = 'asset_documents'
-    company_id = Column(Integer, ForeignKey('companies.id'))
-    id = Column(Integer, primary_key=True, index=True)
-    asset_id = Column(Integer, ForeignKey('assets.id'))
-    document_type = Column(String(255))
-    file_path = Column(String(255))
-    file_name = Column(String(255))
-    description = Column(String(255))
-    upload_date = Column(String(255))
-    created_at = Column(String(255))
-    updated_at = Column(String(255))
-
-class ExpenseType(Base):
-    __tablename__ = 'expense_types'
-    company_id = Column(Integer, ForeignKey('companies.id'))
-    id = Column(Integer, primary_key=True, index=True)
-    name = Column(String(255))
-    description = Column(String(255))
-    active = Column(Integer)
-    display_order = Column(Integer)
-    created_at = Column(String(255))
-    updated_at = Column(String(255))
+# FactoryMaintenanceRecord, FactoryMaintenanceParticular, FactoryAsset, AssetExpense, AssetExpensePart,
+# AssetMaintenance, AssetMaintenancePart, AssetDocument, ExpenseType retired in Alembic a2b3c4d5e6f7.
 
 class Expense(Base):
     __tablename__ = 'expenses'
@@ -1370,48 +1170,7 @@ class Expense(Base):
     created_at = Column(String(255))
     updated_at = Column(String(255))
 
-class ExpenseCostField(Base):
-    __tablename__ = 'expense_cost_fields'
-    company_id = Column(Integer, ForeignKey('companies.id'))
-    id = Column(Integer, primary_key=True, index=True)
-    name = Column(String(255))
-    description = Column(String(255))
-    field_type = Column(String(255))
-    calculation_type = Column(String(255))
-    active = Column(Integer)
-    required = Column(Integer)
-    display_order = Column(Integer)
-
-class ExpenseCostItem(Base):
-    __tablename__ = 'expense_cost_items'
-    company_id = Column(Integer, ForeignKey('companies.id'))
-    id = Column(Integer, primary_key=True, index=True)
-    expense_id = Column(Integer)
-    cost_field_id = Column(Integer)
-    value = Column(String(255))
-    calculation_type = Column(String(255))
-
-class ExpenseAttachment(Base):
-    __tablename__ = 'expense_attachments'
-    company_id = Column(Integer, ForeignKey('companies.id'))
-    id = Column(Integer, primary_key=True, index=True)
-    expense_id = Column(Integer, ForeignKey('expenses.id'))
-    file_name = Column(String(255))
-    file_path = Column(String(255))
-    file_type = Column(String(255))
-    uploaded_at = Column(String(255))
-
-class SparePartCategorie(Base):
-    __tablename__ = 'spare_part_categories'
-    company_id = Column(Integer, ForeignKey('companies.id'))
-    id = Column(Integer, primary_key=True, index=True)
-    name = Column(String(255))
-    asset_type = Column(String(255))
-    vehicle_type = Column(String(255))
-    machine_type = Column(String(255))
-    status = Column(String(255))
-    created_at = Column(String(255))
-    updated_at = Column(String(255))
+# ExpenseCostField, ExpenseCostItem, ExpenseAttachment, SparePartCategorie retired in Alembic a2b3c4d5e6f7.
 
 class SparePart(Base):
     __tablename__ = 'spare_parts'
@@ -1648,7 +1407,6 @@ from models_assets import (
     AssetMaintenanceRecord,
     AssetMaintenanceParticular,
     AssetMaintenancePayment,
-    AssetLegacyMapping,
 )
 
 
