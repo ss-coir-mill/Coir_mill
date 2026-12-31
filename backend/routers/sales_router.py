@@ -193,6 +193,7 @@ def update_invoice(
     invoice: schemas.InvoiceCreate,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(require_permission("sales", "update")),
+    reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db)
 ):
     db_invoice = LockManager.acquire_level1_entity(db, models.Invoice, invoice_id)
@@ -216,59 +217,163 @@ def update_invoice(
 
     before_state = {
         "client_id": db_invoice.client_id,
-        "total_amount": float(db_invoice.total_amount) if db_invoice.total_amount else 0.0
+        "total_amount": float(db_invoice.total_amount) if db_invoice.total_amount else 0.0,
+        "paid_amount": float(db_invoice.paid_amount) if db_invoice.paid_amount else 0.0,
+        "payment_status": db_invoice.payment_status,
     }
 
-    updated = crud.update_invoice(db, invoice_id, invoice)
-
-    if any(
-        getattr(invoice, k, None) is not None
-        for k in ("paid_amount", "payment_account", "payment_date", "payment_status")
-    ):
+    try:
+        from sqlalchemy import and_, or_
+        from services.invoice_payment_service import (
+            TERMINAL_EXCLUDED_INVOICE_STATUSES,
+            _sync_sale_order_from_gst_invoices,
+            sync_gst_invoice_from_sales_order,
+        )
         from services.ledger_cascade_service import upsert_linked_ledger_transaction
 
-        eff_cid = updated.company_id or company_id
-        paid_amt = float(updated.paid_amount or 0.0)
-        net_tot = max(0.0, float(updated.total_amount or 0.0) - float(updated.discount or 0.0))
-        if not getattr(invoice, "payment_status", None):
-            if paid_amt >= net_tot - 0.01 and net_tot > 0:
+        prev_paid = round(float(db_invoice.paid_amount or 0.0), 2)
+        updated = crud.update_invoice(
+            db,
+            invoice_id,
+            invoice,
+            preserve_payments=True,
+            commit=False,
+        )
+
+        # Preserve authoritative payments & ledger history AND propagate changes
+        # atomically to any linked Sales / GST Invoice:
+        # 1) Synchronise linked GstInvoice (+ items, subtotal, taxes, round-off, grand_total,
+        #    balance_amount, status) without altering existing payments or duplicating ledger txns.
+        synced_gi = sync_gst_invoice_from_sales_order(
+            db,
+            updated,
+            company_id=eff_cid,
+            current_user=current_user,
+            reg_db=reg_db,
+        )
+        linked_gst = (
+            [synced_gi]
+            if synced_gi is not None
+            else [
+                gi
+                for gi in db.query(models.GstInvoice)
+                .filter(
+                    models.GstInvoice.sale_id == invoice_id,
+                    (models.GstInvoice.company_id == eff_cid) | (models.GstInvoice.company_id.is_(None)),
+                )
+                .all()
+                if str(gi.status or "").strip().lower() not in TERMINAL_EXCLUDED_INVOICE_STATUSES
+            ]
+        )
+
+        if linked_gst:
+            _sync_sale_order_from_gst_invoices(db, invoice_id, eff_cid)
+        else:
+            existing_sales_txns = (
+                db.query(models.Transaction)
+                .filter(
+                    or_(models.Transaction.company_id == eff_cid, models.Transaction.company_id.is_(None)),
+                    or_(
+                        and_(
+                            models.Transaction.source_module == "SALES",
+                            models.Transaction.source_record_id == invoice_id,
+                        ),
+                        and_(
+                            models.Transaction.module == "Sales",
+                            models.Transaction.related_record_id == invoice_id,
+                        ),
+                    ),
+                )
+                .order_by(models.Transaction.id.asc())
+                .all()
+            )
+            ledger_paid = round(sum(float(t.amount or 0.0) for t in existing_sales_txns), 2)
+
+            req_paid = getattr(invoice, "paid_amount", None)
+            req_disc = getattr(invoice, "discount", None)
+            req_acc = getattr(invoice, "payment_account", None)
+            req_pay_date = getattr(invoice, "payment_date", None)
+
+            if req_disc is not None:
+                updated.discount = float(req_disc)
+            if req_acc is not None and str(req_acc).strip():
+                updated.payment_account = str(req_acc).strip()
+            if req_pay_date is not None and str(req_pay_date).strip():
+                updated.payment_date = str(req_pay_date).strip()
+
+            # Explicit payment update (e.g. standalone Sales Order recording inline payment)
+            # vs amount-only edit (req_paid is None or unchanged from stored paid_amount):
+            paid_changed = (
+                req_paid is not None
+                and abs(round(float(req_paid), 2) - prev_paid) > 0.01
+                and not (round(float(req_paid), 2) == 0.0 and ledger_paid > 0.01)
+            )
+            needs_initial_ledger = (
+                req_paid is not None
+                and round(float(req_paid), 2) > 0.01
+                and not existing_sales_txns
+            )
+
+            if paid_changed or needs_initial_ledger:
+                paid_amt = round(float(req_paid), 2)
+                updated.paid_amount = paid_amt
+                upsert_linked_ledger_transaction(
+                    db,
+                    eff_cid,
+                    source_module="SALES",
+                    source_record_id=invoice_id,
+                    module="Sales",
+                    related_record_id=invoice_id,
+                    source_section="NEW_SALE",
+                    source_txn_type="SALE_RECEIPT",
+                    txn_type="Credit",
+                    txn_date=updated.payment_date or updated.date,
+                    category="Sale Payment",
+                    amount=paid_amt,
+                    payment_account=updated.payment_account or "Cash",
+                    description=f"Sales Invoice #{invoice_id} Receipt",
+                )
+            else:
+                paid_amt = round(max(float(updated.paid_amount or 0.0), ledger_paid), 2)
+                updated.paid_amount = paid_amt
+
+            net_tot = max(0.0, float(updated.total_amount or 0.0) - float(updated.discount or 0.0))
+            if paid_amt > net_tot + 0.01 and net_tot > 0:
+                updated.payment_status = "Overpaid"
+            elif paid_amt >= net_tot - 0.01 and net_tot > 0:
                 updated.payment_status = "Paid"
-            elif paid_amt > 0:
+            elif paid_amt > 0.01:
                 updated.payment_status = "Partial"
             else:
                 updated.payment_status = "Unpaid"
-        upsert_linked_ledger_transaction(
-            db,
-            eff_cid,
-            source_module="SALES",
-            source_record_id=invoice_id,
-            module="Sales",
-            related_record_id=invoice_id,
-            source_section="NEW_SALE",
-            source_txn_type="SALE_RECEIPT",
-            txn_type="Credit",
-            txn_date=updated.payment_date or updated.date,
-            category="Sale Payment",
-            amount=paid_amt,
-            payment_account=updated.payment_account or "Cash",
-            description=f"Sales Invoice #{invoice_id} Receipt",
+
+        VerificationLockGuard.apply_post_mutation_transition("invoices", invoice_id)
+
+        GovernanceAuditHook.record_audit(
+            db=db,
+            actor=current_user,
+            action="UPDATE",
+            entity_type="invoices",
+            entity_id=invoice_id,
+            company_id=db_invoice.company_id,
+            organisation_id=getattr(current_user, "organization_id", None),
+            before_state=before_state,
+            after_state={
+                "client_id": invoice.client_id,
+                "total_amount": float(updated.total_amount) if updated.total_amount else 0.0,
+                "paid_amount": float(updated.paid_amount) if updated.paid_amount else 0.0,
+                "payment_status": updated.payment_status,
+            },
         )
-
-    VerificationLockGuard.apply_post_mutation_transition("invoices", invoice_id)
-
-    GovernanceAuditHook.record_audit(
-        db=db,
-        actor=current_user,
-        action="UPDATE",
-        entity_type="invoices",
-        entity_id=invoice_id,
-        company_id=db_invoice.company_id,
-        organisation_id=getattr(current_user, "organization_id", None),
-        before_state=before_state,
-        after_state={"client_id": invoice.client_id, "total_amount": float(invoice.total_amount) if invoice.total_amount else 0.0}
-    )
-    db.commit()
-    return updated
+        db.commit()
+        db.refresh(updated)
+        return updated
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        raise
 
 @router.delete("/invoices/{invoice_id}")
 def delete_invoice(

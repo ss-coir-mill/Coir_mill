@@ -853,4 +853,128 @@ class TransactionService {
       'expense_by_module': expenseByModule,
     };
   }
+
+  static String _normalizeLedgerDateKey(dynamic raw) {
+    final s = (raw ?? '').toString().trim();
+    if (s.isEmpty) return '';
+    if (s.length >= 10 && RegExp(r'^\d{4}-\d{2}-\d{2}').hasMatch(s)) {
+      return s.substring(0, 10);
+    }
+    final dmy = RegExp(r'^(\d{1,2})[/-](\d{1,2})[/-](\d{4})').firstMatch(s);
+    if (dmy != null) {
+      return '${dmy.group(3)}-${dmy.group(2)!.padLeft(2, '0')}-${dmy.group(1)!.padLeft(2, '0')}';
+    }
+    return s.split('T').first.split(' ').first;
+  }
+
+  /// Deterministic offline/local calculation of the account balance immediately before
+  /// the specified transaction date & id (never counts `excludeTxnId` twice).
+  Future<double> calculateBalanceBeforeTransaction({
+    int? accountId,
+    required String accountName,
+    required String txnDate,
+    int? excludeTxnId,
+    String? excludeCreatedAt,
+    List<Map<String, dynamic>>? cachedAccounts,
+    List<Map<String, dynamic>>? cachedTransactions,
+  }) async {
+    final cleanAcc = accountName.trim().toLowerCase();
+    double openingBal = 0.0;
+
+    if (cachedAccounts != null) {
+      final matched = cachedAccounts.cast<Map<String, dynamic>?>().firstWhere(
+            (a) =>
+                (accountId != null && (a?['id'] is num && (a!['id'] as num).toInt() == accountId)) ||
+                ((a?['name'] ?? '').toString().trim().toLowerCase() == cleanAcc),
+            orElse: () => null,
+          );
+      if (matched != null) {
+        openingBal = (matched['opening_balance'] as num?)?.toDouble() ??
+            (double.tryParse('${matched['opening_balance'] ?? 0}') ?? 0.0);
+      }
+    }
+
+    List<Map<String, dynamic>> txns;
+    if (cachedTransactions != null) {
+      txns = cachedTransactions
+          .where((t) => (t['payment_account'] ?? '').toString().trim().toLowerCase() == cleanAcc)
+          .map((t) => Map<String, dynamic>.from(t))
+          .toList();
+    } else {
+      final db = await _db.database;
+      final compId = db.companyId;
+      if (cachedAccounts == null) {
+        final accRows = await db.query(
+          'accounts',
+          where: compId != null ? '(company_id = ? OR company_id IS NULL)' : null,
+          whereArgs: compId != null ? [compId] : null,
+        );
+        final matched = accRows.cast<Map<String, dynamic>?>().firstWhere(
+              (a) =>
+                  (accountId != null && (a?['id'] is num && (a!['id'] as num).toInt() == accountId)) ||
+                  ((a?['name'] ?? '').toString().trim().toLowerCase() == cleanAcc),
+              orElse: () => null,
+            );
+        if (matched != null) {
+          openingBal = (matched['opening_balance'] as num?)?.toDouble() ??
+              (double.tryParse('${matched['opening_balance'] ?? 0}') ?? 0.0);
+        }
+      }
+      final rows = await db.query(
+        'transactions',
+        where: compId != null ? '(company_id = ? OR company_id IS NULL)' : null,
+        whereArgs: compId != null ? [compId] : null,
+      );
+      txns = rows
+          .where((t) => (t['payment_account'] ?? '').toString().trim().toLowerCase() == cleanAcc)
+          .map((t) => Map<String, dynamic>.from(t))
+          .toList();
+    }
+
+    txns.sort((a, b) {
+      final dA = _normalizeLedgerDateKey(a['txn_date'] ?? a['created_at']);
+      final dB = _normalizeLedgerDateKey(b['txn_date'] ?? b['created_at']);
+      final cmpD = dA.compareTo(dB);
+      if (cmpD != 0) return cmpD;
+      final tsA = (a['created_at'] ?? '').toString();
+      final tsB = (b['created_at'] ?? '').toString();
+      final cmpT = tsA.compareTo(tsB);
+      if (cmpT != 0) return cmpT;
+      final idA = (a['id'] as num?)?.toInt() ?? 0;
+      final idB = (b['id'] as num?)?.toInt() ?? 0;
+      return idA.compareTo(idB);
+    });
+
+    final targetDateKey = _normalizeLedgerDateKey(txnDate);
+    final targetTs = (excludeCreatedAt ?? '').toString();
+    double running = openingBal;
+
+    for (final tx in txns) {
+      final txId = (tx['id'] as num?)?.toInt();
+      if (excludeTxnId != null && txId == excludeTxnId) continue;
+
+      final ds = _normalizeLedgerDateKey(tx['txn_date'] ?? tx['created_at']);
+      final ts = (tx['created_at'] ?? '').toString();
+
+      if (excludeTxnId != null) {
+        final cmpD = ds.compareTo(targetDateKey);
+        if (cmpD > 0) break;
+        if (cmpD == 0) {
+          final cmpT = ts.compareTo(targetTs);
+          if (cmpT > 0 || (cmpT == 0 && (txId ?? 0) >= excludeTxnId)) {
+            continue;
+          }
+        }
+      } else {
+        if (ds.compareTo(targetDateKey) > 0) break;
+      }
+
+      final amt = (tx['amount'] as num?)?.toDouble() ??
+          (double.tryParse('${tx['amount'] ?? 0}') ?? 0.0);
+      final isCredit = (tx['txn_type'] ?? '').toString().trim().toLowerCase() == 'credit';
+      running += isCredit ? amt : -amt;
+    }
+
+    return double.parse(running.toStringAsFixed(2));
+  }
 }

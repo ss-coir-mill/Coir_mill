@@ -2314,7 +2314,13 @@ def get_daily_ledger_view(
             continue
         seen_dl_tx_ids.add(tid)
         all_company_txns.append(tx)
-    all_company_txns.sort(key=lambda t: (_norm_date_str(t.txn_date or t.created_at), int(t.id)))
+    all_company_txns.sort(
+        key=lambda t: (
+            _norm_date_str(t.txn_date or t.created_at),
+            str(getattr(t, "created_at", None) or ""),
+            int(t.id),
+        )
+    )
 
     # Pre-aggregate pre-eff_from deltas per payment account in one linear pass (avoids O(Accounts * Txns))
     window_start_for_pre = period.start_date if period is not None else "0000-01-01"
@@ -2394,7 +2400,8 @@ def get_daily_ledger_view(
         delta = amt if is_credit else -amt
         if acc_key not in acc_running_map:
             acc_running_map[acc_key] = Decimal("0.00")
-        acc_running_map[acc_key] += delta
+        before_val = acc_running_map[acc_key]
+        acc_running_map[acc_key] = before_val + delta
         running_val = acc_running_map[acc_key]
 
         if target_acc_low and acc_key != target_acc_low:
@@ -2431,6 +2438,7 @@ def get_daily_ledger_view(
             "source_transaction_type": tx.source_transaction_type,
             "created_at": tx.created_at,
             "updated_at": tx.updated_at,
+            "balance_before": to_float(before_val),
             "balance_after": to_float(running_val),
         })
 
@@ -2456,6 +2464,192 @@ def get_daily_ledger_view(
         },
         "opening_entries": opening_entries,
         "transactions": filtered_txns,
+    }
+
+
+def compute_balance_before_transaction(
+    db: Session,
+    *,
+    company_id: int,
+    account_id: Optional[int] = None,
+    account_name: Optional[str] = None,
+    txn_date: Optional[str] = None,
+    exclude_txn_id: Optional[int] = None,
+    period_id: Optional[int] = None,
+    reg_db: Optional[Session] = None,
+) -> Dict[str, Any]:
+    """
+    Computes the deterministic account balance immediately BEFORE a target transaction
+    (excluding `exclude_txn_id` so the edited transaction is never counted twice).
+    """
+    ensure_financial_period_tables(db)
+
+    acc_obj: Optional[models.Account] = None
+    if account_id is not None:
+        acc_obj = (
+            db.query(models.Account)
+            .filter(
+                models.Account.id == account_id,
+                or_(models.Account.company_id == company_id, models.Account.company_id.is_(None)),
+            )
+            .first()
+        )
+    if acc_obj is None and (account_name or "").strip():
+        clean_acc = account_name.strip().lower()
+        cands = (
+            db.query(models.Account)
+            .filter(or_(models.Account.company_id == company_id, models.Account.company_id.is_(None)))
+            .order_by(models.Account.id.asc())
+            .all()
+        )
+        for c in cands:
+            if (c.name or "").strip().lower() == clean_acc:
+                acc_obj = c
+                break
+
+    if acc_obj is None:
+        return {
+            "account_id": account_id,
+            "account_name": account_name or "",
+            "opening_balance": 0.0,
+            "balance_before": 0.0,
+            "current_balance": 0.0,
+            "txn_date": _norm_date_str(txn_date) or None,
+        }
+
+    excl_tx: Optional[models.Transaction] = None
+    if exclude_txn_id is not None:
+        excl_tx = (
+            db.query(models.Transaction)
+            .filter(
+                models.Transaction.id == exclude_txn_id,
+                or_(models.Transaction.company_id == company_id, models.Transaction.company_id.is_(None)),
+            )
+            .first()
+        )
+
+    eff_date = _norm_date_str(txn_date) or (
+        _norm_date_str(excl_tx.txn_date or excl_tx.created_at) if excl_tx is not None else datetime.utcnow().strftime("%Y-%m-%d")
+    )
+    target_ts = str(getattr(excl_tx, "created_at", None) or "") if excl_tx is not None else ""
+
+    period = None
+    if period_id is not None:
+        period = (
+            db.query(models.FinancialPeriod)
+            .filter(models.FinancialPeriod.id == period_id, models.FinancialPeriod.company_id == company_id)
+            .first()
+        )
+    if period is None:
+        period = get_active_period_for_company(db, company_id, as_of_date=eff_date)
+
+    if period is not None:
+        ob_row = (
+            db.query(models.PeriodOpeningBalance)
+            .filter(
+                models.PeriodOpeningBalance.company_id == company_id,
+                models.PeriodOpeningBalance.period_id == period.id,
+                models.PeriodOpeningBalance.entity_type == "payment_account",
+                models.PeriodOpeningBalance.entity_id == acc_obj.id,
+            )
+            .first()
+        )
+        if ob_row is not None:
+            open_signed = signed_from_amount_direction(
+                "payment_account", to_dec(ob_row.opening_balance), ob_row.balance_direction
+            )
+        elif period.is_initial:
+            open_signed = to_dec(acc_obj.opening_balance)
+        else:
+            open_signed = Decimal("0.00")
+        window_start = period.start_date
+    else:
+        open_signed = to_dec(acc_obj.opening_balance)
+        window_start = "0000-01-01"
+
+    # Gather account transactions (include Common Org sibling companies if applicable)
+    tx_rows: List[Tuple[int, models.Transaction]] = []
+    seen_tx_keys: Set[Tuple[int, int]] = set()
+    acc_name_low = (acc_obj.name or "").strip().lower()
+    ed = parse_extra_json(acc_obj.extra_data)
+    common_key = str(ed.get("common_account_key") or "").strip()
+
+    local_txns = (
+        db.query(models.Transaction)
+        .filter(
+            or_(models.Transaction.company_id == company_id, models.Transaction.company_id.is_(None)),
+            func.lower(func.trim(models.Transaction.payment_account)) == acc_name_low,
+        )
+        .all()
+    )
+    local_ident = id(db.bind) if getattr(db, "bind", None) is not None else id(db)
+    for tx in local_txns:
+        k = (local_ident, int(tx.id))
+        if k not in seen_tx_keys:
+            seen_tx_keys.add(k)
+            tx_rows.append((local_ident, tx))
+
+    if is_common_org_account(acc_obj) and common_key:
+        try:
+            from services.common_account_service import _open_org_company_sessions
+            with _open_org_company_sessions(db, company_id, reg_db=reg_db) as (_org_id, _src, cs_list):
+                for comp, c_db, _is_ext in cs_list:
+                    if comp.id == company_id:
+                        continue
+                    mirror = find_matching_common_account(c_db, comp.id, common_key=common_key)
+                    m_names = {acc_obj.name}
+                    if mirror and mirror.name:
+                        m_names.add(mirror.name)
+                    m_names_low = [n.strip().lower() for n in m_names if n and n.strip()]
+                    c_txns = (
+                        c_db.query(models.Transaction)
+                        .filter(
+                            or_(models.Transaction.company_id == comp.id, models.Transaction.company_id.is_(None)),
+                            func.lower(func.trim(models.Transaction.payment_account)).in_(m_names_low),
+                        )
+                        .all()
+                    )
+                    c_ident = id(c_db.bind) if getattr(c_db, "bind", None) is not None else id(c_db)
+                    for tx in c_txns:
+                        k = (c_ident, int(tx.id))
+                        if k not in seen_tx_keys:
+                            seen_tx_keys.add(k)
+                            tx_rows.append((c_ident, tx))
+        except Exception:
+            pass
+
+    def _tx_sort_key(item: Tuple[int, models.Transaction]) -> Tuple[str, str, int]:
+        tx = item[1]
+        return (_norm_date_str(tx.txn_date or tx.created_at), str(getattr(tx, "created_at", None) or ""), int(tx.id))
+
+    tx_rows.sort(key=_tx_sort_key)
+
+    running = open_signed
+    for _ident, tx in tx_rows:
+        if exclude_txn_id is not None and int(tx.id) == int(exclude_txn_id):
+            continue
+        ds = _norm_date_str(tx.txn_date or tx.created_at)
+        if ds < window_start:
+            continue
+        ts = str(getattr(tx, "created_at", None) or "")
+        if exclude_txn_id is not None:
+            if (ds, ts, int(tx.id)) >= (eff_date, target_ts, int(exclude_txn_id)):
+                continue
+        else:
+            if ds > eff_date:
+                continue
+
+        amt = to_dec(tx.amount)
+        is_credit = (tx.txn_type or "").strip().lower() == "credit"
+        running += amt if is_credit else -amt
+
+    return {
+        "account_id": int(acc_obj.id),
+        "account_name": acc_obj.name,
+        "opening_balance": to_float(open_signed),
+        "balance_before": to_float(running),
+        "current_balance": round(float(acc_obj.current_balance or 0.0), 2),
+        "txn_date": eff_date,
     }
 
 

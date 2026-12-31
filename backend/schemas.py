@@ -357,6 +357,7 @@ class InvoiceItem(InvoiceItemBase):
 class InvoiceBase(BaseModel):
     client_id: int
     total_amount: float
+    date: Optional[Any] = None
     additional_notes: Optional[str] = None
     paid_amount: Optional[float] = None
     discount: Optional[float] = None

@@ -468,16 +468,24 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
           txns = periodTxns;
         } else {
           final Map<dynamic, double> balAfterMap = {};
+          final Map<dynamic, double> balBeforeMap = {};
           for (final pt in periodTxns) {
             final balVal = _asDouble(pt['balance_after']);
-            if (pt['id'] != null && balVal != null) {
-              balAfterMap[pt['id']] = balVal;
+            final balBeforeVal = _asDouble(pt['balance_before']);
+            if (pt['id'] != null) {
+              if (balVal != null) balAfterMap[pt['id']] = balVal;
+              if (balBeforeVal != null) balBeforeMap[pt['id']] = balBeforeVal;
             }
           }
           txns = txns.map((raw) {
             final tx = Map<String, dynamic>.from(raw);
-            if (tx['id'] != null && balAfterMap.containsKey(tx['id'])) {
-              tx['balance_after'] = balAfterMap[tx['id']];
+            if (tx['id'] != null) {
+              if (balAfterMap.containsKey(tx['id'])) {
+                tx['balance_after'] = balAfterMap[tx['id']];
+              }
+              if (balBeforeMap.containsKey(tx['id'])) {
+                tx['balance_before'] = balBeforeMap[tx['id']];
+              }
             }
             return tx;
           }).toList();
@@ -1396,12 +1404,17 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
   }
 
   void _showEditTransactionDialog(Map<String, dynamic> txn) {
+    final api = Provider.of<ApiService>(context, listen: false);
     showDialog(
       context: context,
       builder: (context) => TransactionDialog(
         paymentAccounts: _paymentAccounts.map((e) => e['name'].toString()).toList(),
         accountsList: _accountsWithBalances,
         editTxn: txn,
+        allTransactions: _transactions,
+        periodId: _selectedPeriodId,
+        txnService: _txnService,
+        apiService: api,
       ),
     ).then((value) {
       if (value == true) {
@@ -3399,7 +3412,20 @@ class TransactionDialog extends StatefulWidget {
   final List<String> paymentAccounts;
   final List<Map<String, dynamic>>? accountsList;
   final Map<String, dynamic>? editTxn;
-  const TransactionDialog({super.key, required this.paymentAccounts, this.accountsList, this.editTxn});
+  final List<Map<String, dynamic>>? allTransactions;
+  final int? periodId;
+  final TransactionService? txnService;
+  final ApiService? apiService;
+  const TransactionDialog({
+    super.key,
+    required this.paymentAccounts,
+    this.accountsList,
+    this.editTxn,
+    this.allTransactions,
+    this.periodId,
+    this.txnService,
+    this.apiService,
+  });
 
   @override
   State<TransactionDialog> createState() => _TransactionDialogState();
@@ -3413,9 +3439,12 @@ class _TransactionDialogState extends State<TransactionDialog> {
   String _module = 'General';
   String? _account;
   int? _selectedAccountId;
-  double _selectedAccountBalance = 0.0;
+  double _balanceBeforeTransaction = 0.0;
   String _selectedAccountType = 'Cash';
   double _projectedBalance = 0.0;
+  bool _paidEditedManually = false;
+  bool _isProgrammaticPaidSync = false;
+  int _balanceLookupGen = 0;
   String? _category;
   String _selectedPaymentMode = 'Cash';
   List<String> _paymentModes = [
@@ -3469,8 +3498,8 @@ class _TransactionDialogState extends State<TransactionDialog> {
   int? _multiSplitSourceRecordId;
   final List<PaymentSplitEntry> _multiSplitEntries = [];
 
-  final _apiService = ApiService();
-  final _txnService = TransactionService();
+  late final ApiService _apiService = widget.apiService ?? ApiService();
+  late final TransactionService _txnService = widget.txnService ?? TransactionService();
 
   bool get _isWorkerFood => _category == 'Worker Food / Tea / Snacks';
 
@@ -3480,15 +3509,28 @@ class _TransactionDialogState extends State<TransactionDialog> {
       final rate = double.tryParse(_foodRateCtrl.text.trim()) ?? 0.0;
       final total = headcount > 0 && rate >= 0 ? (headcount * rate) : 0.0;
       if (total > 0 || headcount > 0) {
+        _isProgrammaticPaidSync = true;
         _amountCtrl.text = total.toStringAsFixed(2);
         _paidAmountCtrl.text = total.toStringAsFixed(2);
+        _isProgrammaticPaidSync = false;
       }
     }
   }
 
   void _onAmountChanged() {
-    if (!_isWorkerFood && _paidAmountCtrl.text.isEmpty) {
+    if (!_isWorkerFood && !_paidEditedManually) {
+      _isProgrammaticPaidSync = true;
       _paidAmountCtrl.text = _amountCtrl.text;
+      _isProgrammaticPaidSync = false;
+    }
+    _updateProjectedBalance();
+  }
+
+  void _onPaidAmountChanged() {
+    if (!_isProgrammaticPaidSync) {
+      final amtTxt = _amountCtrl.text.trim();
+      final paidTxt = _paidAmountCtrl.text.trim();
+      _paidEditedManually = paidTxt.isNotEmpty && paidTxt != amtTxt;
     }
     _updateProjectedBalance();
   }
@@ -3497,12 +3539,9 @@ class _TransactionDialogState extends State<TransactionDialog> {
   void initState() {
     super.initState();
     _amountCtrl.addListener(_onAmountChanged);
-    _paidAmountCtrl.addListener(_updateProjectedBalance);
+    _paidAmountCtrl.addListener(_onPaidAmountChanged);
     _foodHeadcountCtrl.addListener(_updateFoodTotal);
     _foodRateCtrl.addListener(_updateFoodTotal);
-    _loadRelations();
-    _initAccounts();
-    _loadPaymentModes();
 
     if (widget.editTxn != null) {
       final txn = widget.editTxn!;
@@ -3515,8 +3554,11 @@ class _TransactionDialogState extends State<TransactionDialog> {
       if (_type != 'Debit' && _type != 'Credit') _type = 'Debit';
       _module = txn['module']?.toString().trim().isNotEmpty == true ? txn['module'].toString().trim() : 'General';
       _category = txn['category']?.toString().trim().isNotEmpty == true ? txn['category'].toString().trim() : (_moduleCategories[_module]?.first ?? 'Other');
+      _isProgrammaticPaidSync = true;
       _amountCtrl.text = txn['amount']?.toString() ?? '';
       _paidAmountCtrl.text = txn['paid_amount']?.toString() ?? txn['amount']?.toString() ?? '';
+      _isProgrammaticPaidSync = false;
+      _paidEditedManually = _paidAmountCtrl.text.trim() != _amountCtrl.text.trim();
       _descCtrl.text = txn['description'] ?? '';
       _remarksCtrl.text = txn['remarks']?.toString() ?? '';
 
@@ -3565,6 +3607,10 @@ class _TransactionDialogState extends State<TransactionDialog> {
         }
       }
     }
+
+    _loadRelations();
+    _initAccounts();
+    _loadPaymentModes();
   }
 
   Future<void> _loadMultiSplitGroup(int sourceRecordId) async {
@@ -3697,7 +3743,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
   void dispose() {
     _coordinator.dispose();
     _amountCtrl.removeListener(_onAmountChanged);
-    _paidAmountCtrl.removeListener(_updateProjectedBalance);
+    _paidAmountCtrl.removeListener(_onPaidAmountChanged);
     _foodHeadcountCtrl.removeListener(_updateFoodTotal);
     _foodRateCtrl.removeListener(_updateFoodTotal);
     _amountCtrl.dispose();
@@ -3739,6 +3785,77 @@ class _TransactionDialogState extends State<TransactionDialog> {
     }
   }
 
+  double _seedInitialBalanceBefore(Map<String, dynamic>? acc) {
+    final currentBal = (acc?['current_balance'] as num?)?.toDouble() ?? 0.0;
+    if (widget.editTxn == null) return currentBal;
+    final txn = widget.editTxn!;
+    final oldBalBefore = (txn['balance_before'] as num?)?.toDouble() ??
+        double.tryParse('${txn['balance_before'] ?? ''}');
+    final oldAccId = txn['account_id'] is num
+        ? (txn['account_id'] as num).toInt()
+        : int.tryParse('${txn['account_id'] ?? ''}');
+    final oldAccName = txn['payment_account']?.toString().trim().toLowerCase();
+    final isOriginalAccount =
+        (oldAccId != null && oldAccId == _selectedAccountId) ||
+        (oldAccName != null && oldAccName == (_account ?? '').trim().toLowerCase());
+    if (oldBalBefore != null && isOriginalAccount) {
+      return oldBalBefore;
+    }
+    final oldBalAfter = (txn['balance_after'] as num?)?.toDouble() ??
+        double.tryParse('${txn['balance_after'] ?? ''}');
+    final oldAmount = (txn['amount'] as num?)?.toDouble() ??
+        (double.tryParse('${txn['amount'] ?? 0}') ?? 0.0);
+    final oldType = (txn['txn_type'] ?? 'Debit').toString().trim().toLowerCase();
+    final oldSigned = oldType == 'credit' ? oldAmount : -oldAmount;
+    if (oldBalAfter != null && isOriginalAccount) {
+      return double.parse((oldBalAfter - oldSigned).toStringAsFixed(2));
+    }
+    final openingBal = (acc?['opening_balance'] as num?)?.toDouble() ??
+        (double.tryParse('${acc?['opening_balance'] ?? ''}') ?? 0.0);
+    return openingBal;
+  }
+
+  Future<void> _refreshBalanceBeforeTransaction() async {
+    final accName = (_account ?? '').trim();
+    if (accName.isEmpty) return;
+    final gen = ++_balanceLookupGen;
+    final dateStr = DateFormat('yyyy-MM-dd').format(_date);
+    final editId = widget.editTxn?['id'] is num
+        ? (widget.editTxn!['id'] as num).toInt()
+        : int.tryParse('${widget.editTxn?['id'] ?? ''}');
+
+    double? resolvedBefore;
+    final apiResp = await _apiService.getLedgerBalanceBefore(
+      accountId: _selectedAccountId,
+      accountName: accName,
+      txnDate: dateStr,
+      excludeTxnId: editId,
+      periodId: widget.periodId,
+    );
+    if (apiResp != null && apiResp['balance_before'] != null) {
+      resolvedBefore = (apiResp['balance_before'] as num?)?.toDouble() ??
+          double.tryParse('${apiResp['balance_before']}');
+    }
+
+    if (resolvedBefore == null) {
+      try {
+        resolvedBefore = await _txnService.calculateBalanceBeforeTransaction(
+          accountId: _selectedAccountId,
+          accountName: accName,
+          txnDate: dateStr,
+          excludeTxnId: editId,
+          excludeCreatedAt: widget.editTxn?['created_at']?.toString(),
+          cachedAccounts: _accounts,
+          cachedTransactions: widget.allTransactions,
+        );
+      } catch (_) {}
+    }
+
+    if (!mounted || gen != _balanceLookupGen || resolvedBefore == null) return;
+    _balanceBeforeTransaction = resolvedBefore;
+    _updateProjectedBalance();
+  }
+
   Future<void> _initAccounts() async {
     List<Map<String, dynamic>> rawList = [];
     if (widget.accountsList != null && widget.accountsList!.isNotEmpty) {
@@ -3761,75 +3878,49 @@ class _TransactionDialogState extends State<TransactionDialog> {
       _accounts = list;
     });
 
+    Map<String, dynamic>? selected;
     if (widget.editTxn != null) {
       final txn = widget.editTxn!;
       final editAccId = txn['account_id'] as int?;
       final editAccName = txn['payment_account']?.toString();
-      Map<String, dynamic>? matched;
       if (editAccId != null) {
         for (var a in _accounts) {
           if (a['id'] == editAccId) {
-            matched = a;
+            selected = a;
             break;
           }
         }
       }
-      if (matched == null && editAccName != null) {
+      if (selected == null && editAccName != null) {
         for (var a in _accounts) {
-          if (a['name']?.toString() == editAccName) {
-            matched = a;
+          if ((a['name']?.toString() ?? '').trim().toLowerCase() == editAccName.trim().toLowerCase()) {
+            selected = a;
             break;
           }
         }
-      }
-      if (matched != null) {
-        _selectedAccountId = matched['id'] as int;
-        _account = matched['name']?.toString();
-        _selectedAccountBalance = (matched['current_balance'] as num?)?.toDouble() ?? 0.0;
-        _selectedAccountType = matched['type']?.toString() ?? 'Cash';
-      } else if (_accounts.isNotEmpty) {
-        _selectedAccountId = _accounts.first['id'] as int;
-        _account = _accounts.first['name']?.toString();
-        _selectedAccountBalance = (_accounts.first['current_balance'] as num?)?.toDouble() ?? 0.0;
-        _selectedAccountType = _accounts.first['type']?.toString() ?? 'Cash';
-      }
-    } else {
-      if (_accounts.isNotEmpty) {
-        _selectedAccountId = _accounts.first['id'] as int;
-        _account = _accounts.first['name']?.toString();
-        _selectedAccountBalance = (_accounts.first['current_balance'] as num?)?.toDouble() ?? 0.0;
-        _selectedAccountType = _accounts.first['type']?.toString() ?? 'Cash';
       }
     }
+    selected ??= _accounts.isNotEmpty ? _accounts.first : null;
+    if (selected != null) {
+      _selectedAccountId = selected['id'] as int;
+      _account = selected['name']?.toString();
+      _selectedAccountType = selected['type']?.toString() ?? 'Cash';
+      _balanceBeforeTransaction = _seedInitialBalanceBefore(selected);
+    }
     _updateProjectedBalance();
+    await _refreshBalanceBeforeTransaction();
   }
 
   void _updateProjectedBalance() {
     final enteredTotal = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
     final enteredPaid = double.tryParse(_paidAmountCtrl.text.trim()) ?? enteredTotal;
-    double baseBal = _selectedAccountBalance;
-
-    // In edit mode: if this is the original account, back out the original transaction first
-    if (widget.editTxn != null) {
-      final oldAccId = widget.editTxn!['account_id'] as int?;
-      final oldAccName = widget.editTxn!['payment_account']?.toString();
-      final isOriginalAccount = (oldAccId != null && oldAccId == _selectedAccountId) ||
-                                (oldAccName != null && oldAccName == _account);
-      if (isOriginalAccount) {
-        final oldAmount = (widget.editTxn!['amount'] as num?)?.toDouble() ?? 0.0;
-        final oldType = widget.editTxn!['txn_type']?.toString() ?? 'Debit';
-        if (oldType == 'Debit') {
-          baseBal += oldAmount;
-        } else {
-          baseBal -= oldAmount;
-        }
-      }
-    }
-
+    // `_balanceBeforeTransaction` already represents the account balance immediately
+    // BEFORE the selected transaction (excluding any old effect of `widget.editTxn`),
+    // so Projected Balance = Balance Before Transaction + Edited Transaction Effect.
     if (_type == 'Debit') {
-      _projectedBalance = baseBal - enteredPaid;
+      _projectedBalance = double.parse((_balanceBeforeTransaction - enteredPaid).toStringAsFixed(2));
     } else {
-      _projectedBalance = baseBal + enteredPaid;
+      _projectedBalance = double.parse((_balanceBeforeTransaction + enteredPaid).toStringAsFixed(2));
     }
 
     if (mounted) setState(() {});
@@ -4302,7 +4393,10 @@ class _TransactionDialogState extends State<TransactionDialog> {
                 trailing: const Icon(Icons.calendar_today),
                 onTap: () async {
                   final d = await showDatePicker(context: context, initialDate: _date, firstDate: DateTime(2000), lastDate: DateTime(2100));
-                  if (d != null) setState(() => _date = d);
+                  if (d != null) {
+                    setState(() => _date = d);
+                    await _refreshBalanceBeforeTransaction();
+                  }
                 },
               ),
               const SizedBox(height: 12),
@@ -4690,10 +4784,11 @@ class _TransactionDialogState extends State<TransactionDialog> {
                       setState(() {
                         _selectedAccountId = id;
                         _account = selected!['name']?.toString();
-                        _selectedAccountBalance = (selected['current_balance'] as num?)?.toDouble() ?? 0.0;
                         _selectedAccountType = selected['type']?.toString() ?? 'Cash';
+                        _balanceBeforeTransaction = _seedInitialBalanceBefore(selected);
                         _updateProjectedBalance();
                       });
+                      _refreshBalanceBeforeTransaction();
                     }
                   }
                 },
@@ -4777,6 +4872,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
                 ),
               ],
               TextFormField(
+                key: const Key('dl_amount_field'),
                 controller: _amountCtrl,
                 readOnly: _isWorkerFood,
                 decoration: appInputDecoration(
@@ -4792,6 +4888,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
               ),
               const SizedBox(height: 8),
               TextFormField(
+                key: const Key('dl_paid_amount_field'),
                 controller: _paidAmountCtrl,
                 decoration: appInputDecoration(
                   label: 'Paid Amount (${FormatService.currencySymbol})',
@@ -4811,7 +4908,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
               ),
               const SizedBox(height: 8),
 
-              // Projected Balance Card displaying Current Balance, Transaction Amount, and Projected Balance
+              // Projected Balance Card displaying Balance Before Transaction, Transaction Amount, and Projected Balance
               Container(
                 margin: const EdgeInsets.symmetric(vertical: 4),
                 padding: const EdgeInsets.all(12),
@@ -4825,13 +4922,18 @@ class _TransactionDialogState extends State<TransactionDialog> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text('Current Balance:', style: TextStyle(fontSize: 13, color: Colors.black54)),
+                        const Text(
+                          'Balance Before Transaction:',
+                          key: Key('dl_balance_before_label'),
+                          style: TextStyle(fontSize: 13, color: Colors.black54),
+                        ),
                         Text(
-                          '${FormatService.currencySymbol}${_selectedAccountBalance.toStringAsFixed(2)}',
+                          '${FormatService.currencySymbol}${_balanceBeforeTransaction.toStringAsFixed(2)}',
+                          key: const Key('dl_balance_before_value'),
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
-                            color: _selectedAccountBalance >= 0 ? Colors.black87 : Colors.red.shade700,
+                            color: _balanceBeforeTransaction >= 0 ? Colors.black87 : Colors.red.shade700,
                           ),
                         ),
                       ],
@@ -4848,7 +4950,8 @@ class _TransactionDialogState extends State<TransactionDialog> {
                           ),
                         ),
                         Text(
-                          '${_type == 'Debit' ? '-' : '+'} ${FormatService.currencySymbol}${(double.tryParse(_amountCtrl.text.trim()) ?? 0.0).toStringAsFixed(2)}',
+                          '${_type == 'Debit' ? '-' : '+'} ${FormatService.currencySymbol}${(double.tryParse(_paidAmountCtrl.text.trim()) ?? (double.tryParse(_amountCtrl.text.trim()) ?? 0.0)).toStringAsFixed(2)}',
+                          key: const Key('dl_effect_amount_value'),
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
@@ -4864,6 +4967,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
                         const Text('Projected Balance:', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
                         Text(
                           '${FormatService.currencySymbol}${_projectedBalance.toStringAsFixed(2)}',
+                          key: const Key('dl_projected_balance_value'),
                           style: TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.bold,

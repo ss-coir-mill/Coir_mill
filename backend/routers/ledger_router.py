@@ -325,6 +325,36 @@ def get_accounts(
     ).all()
     return accounts
 
+
+@router.get("/balance-before")
+def get_balance_before_transaction(
+    account_id: Optional[int] = None,
+    account_name: Optional[str] = None,
+    txn_date: Optional[str] = None,
+    exclude_txn_id: Optional[int] = None,
+    period_id: Optional[int] = None,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("ledger", "read")),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db),
+):
+    """
+    Read-only calculation of an account's balance immediately before a selected
+    (or candidate) transaction date/id without modifying stored balances.
+    """
+    from services.financial_period_service import compute_balance_before_transaction
+
+    return compute_balance_before_transaction(
+        db,
+        company_id=company_id,
+        account_id=account_id,
+        account_name=account_name,
+        txn_date=txn_date,
+        exclude_txn_id=exclude_txn_id,
+        period_id=period_id,
+        reg_db=reg_db,
+    )
+
 @router.get("/transactions", response_model=list[schemas.Transaction])
 def get_transactions(
     company_id: int = Depends(auth.get_current_company_id),

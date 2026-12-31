@@ -11003,19 +11003,117 @@ class ApiService {
 
 
   Future<bool> updateInvoice(int id, Map<String, dynamic> data) async {
+    final compId = await _getCompanyId();
+    // Primary path: atomic backend REST PUT /sales/invoices/{id}
+    // Never sends non-atomic /sync/* inserts/updates or resets existing payments.
+    bool isApiRejected = false;
+    try {
+      await initBaseUrl();
+      final jwt = await _getToken();
+      if (jwt != null && jwt.isNotEmpty && !jwt.startsWith('offline_token_')) {
+        var headers = await _getAuthHeadersWithCompany(companyId: compId);
+        final uri = Uri.parse('$_baseUrl/sales/invoices/$id');
+        final apiPayload = <String, dynamic>{
+          'client_id': _safeInt(data['client_id']) ?? data['client_id'],
+          'total_amount': (data['total_amount'] as num?)?.toDouble() ??
+              (double.tryParse('${data['total_amount'] ?? 0}') ?? 0.0),
+          'additional_notes': data['additional_notes'] ?? data['remarks'],
+          if (data['date'] != null) 'date': data['date'].toString(),
+          'items': ((data['items'] as List?) ?? []).map((item) {
+            final m = Map<String, dynamic>.from(item as Map);
+            return <String, dynamic>{
+              'product_id': _safeInt(m['product_id']) ?? m['product_id'],
+              if (m['sub_type_id'] != null)
+                'sub_type_id': _safeInt(m['sub_type_id']) ?? m['sub_type_id'],
+              if (m['sub_type_name'] != null) 'sub_type_name': m['sub_type_name'],
+              'quantity': (m['quantity'] as num?)?.toDouble() ??
+                  (double.tryParse('${m['quantity'] ?? 0}') ?? 0.0),
+              'unit_type': m['unit_type'] ?? 'Primary',
+              'price_per_unit': (m['price_per_unit'] as num?)?.toDouble() ??
+                  (double.tryParse('${m['price_per_unit'] ?? 0}') ?? 0.0),
+              'amount': (m['amount'] as num?)?.toDouble() ??
+                  (double.tryParse('${m['amount'] ?? 0}') ?? 0.0),
+              if (m['secondary_unit'] != null) 'secondary_unit': m['secondary_unit'],
+              if (m['secondary_quantity'] != null)
+                'secondary_quantity': (m['secondary_quantity'] as num?)?.toDouble() ??
+                    double.tryParse('${m['secondary_quantity']}'),
+              if (m['secondary_price_per_unit'] != null)
+                'secondary_price_per_unit':
+                    (m['secondary_price_per_unit'] as num?)?.toDouble() ??
+                        double.tryParse('${m['secondary_price_per_unit']}'),
+            };
+          }).toList(),
+        };
+        final body = jsonEncode(apiPayload);
+        var res = await http
+            .put(uri, headers: headers, body: body)
+            .timeout(const Duration(seconds: 25));
+        if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+          headers = await _getAuthHeadersWithCompany(companyId: compId);
+          res = await http
+              .put(uri, headers: headers, body: body)
+              .timeout(const Duration(seconds: 25));
+        }
+        if (res.statusCode == 200) {
+          SyncService.notifyDataChanged();
+          InvoiceService.gstInvoiceUpdateNotifier.value++;
+          return true;
+        }
+        if (res.statusCode >= 400 &&
+            res.statusCode < 500 &&
+            res.statusCode != 404 &&
+            res.statusCode != 405) {
+          isApiRejected = true;
+          throw Exception(_extractApiError(res, 'Failed to update sales order', uri: uri));
+        }
+      }
+    } catch (e) {
+      if (isApiRejected) rethrow;
+      debugPrint('[ApiService] updateInvoice REST fallback: $e');
+    }
 
+    // Offline / SQLite fallback: preserve existing payment history & avoid duplicate ledger entries
     final db = await _db.database;
-
+    bool hasLinkedGst = false;
+    double existingPaidBefore = 0.0;
     await db.transaction((txn) async {
+      final existingRows = await txn.query('invoices', where: 'id = ?', whereArgs: [id]);
+      final Map<String, dynamic>? existingInv =
+          existingRows.isNotEmpty ? existingRows.first : null;
+      existingPaidBefore = (existingInv?['paid_amount'] as num?)?.toDouble() ?? 0.0;
+      final double existingDiscount =
+          (existingInv?['discount'] as num?)?.toDouble() ?? 0.0;
+
+      double gstPaid = 0.0;
+      double gstDisc = 0.0;
+      Map<String, dynamic>? singleLinkedGst;
+      try {
+        final gstRows = await txn.query('gst_invoices', where: 'sale_id = ?', whereArgs: [id]);
+        final activeGst = gstRows.where((g) {
+          final st = (g['status'] ?? '').toString().trim().toLowerCase();
+          return st != 'cancelled' && st != 'void' && st != 'deleted' && st != 'rejected';
+        }).toList();
+        if (activeGst.length > 1) {
+          throw Exception(
+            'This Sales Order is linked to multiple Sales Invoices. Edit the individual Sales Invoices directly.',
+          );
+        }
+        if (activeGst.length == 1) {
+          hasLinkedGst = true;
+          singleLinkedGst = activeGst.first;
+          final p = (singleLinkedGst['paid_amount'] as num?)?.toDouble() ?? 0.0;
+          final d = (singleLinkedGst['discount'] as num?)?.toDouble() ?? 0.0;
+          if (p > 0) gstPaid = p;
+          if (d > 0) gstDisc = d;
+        }
+      } catch (e) {
+        if (e.toString().contains('multiple Sales Invoices')) rethrow;
+      }
 
       // 1. Revert previous stock deductions from old items
-
       final oldItems = await txn.query('invoice_items', where: 'invoice_id = ?', whereArgs: [id]);
-
       for (var item in oldItems) {
-
         final prods = await txn.query('products', where: 'id = ?', whereArgs: [item['product_id']]);
-
         if (prods.isNotEmpty) {
           final prod = prods.first;
           final double qtyToRestore = _calcInvoiceItemPrimaryQty(item, prod);
@@ -11024,140 +11122,88 @@ class ApiService {
             await _applyProductStockDelta(pid, qtyToRestore, sourceModule: 'Sales');
           }
 
-          
-
           await _safeInsertInventoryLedger(txn, {
-
             'date': DateTime.now().toIso8601String().split('T')[0],
-
             'item_id': prod['id'],
-
             'item_type': 'Product',
-
             'transaction_type': 'StockIn',
-
             'quantity': qtyToRestore,
-
             'source_module': 'Sales (Reversal)',
-
             'source_record_id': id,
-
             'notes': 'Sales Order Update Reversal',
-
             'created_at': DateTime.now().toIso8601String()
-
           });
-
         }
-
       }
-
-
 
       // 2. Delete old invoice items
-
       await txn.delete('invoice_items', where: 'invoice_id = ?', whereArgs: [id]);
 
-
-
-      // 3. Update the invoice row in-place
+      // 3. Update the invoice row in-place while preserving existing payment figures
+      final double newTotal = (data['total_amount'] as num?)?.toDouble() ??
+          (double.tryParse('${data['total_amount'] ?? 0}') ?? 0.0);
+      final double resolvedPaid = hasLinkedGst
+          ? gstPaid
+          : (data['paid_amount'] != null
+              ? (double.tryParse('${data['paid_amount']}') ?? existingPaidBefore)
+              : existingPaidBefore);
+      final double resolvedDisc = hasLinkedGst
+          ? gstDisc
+          : (data['discount'] != null
+              ? (double.tryParse('${data['discount']}') ?? existingDiscount)
+              : existingDiscount);
+      final double netTot = (newTotal - resolvedDisc) > 0 ? (newTotal - resolvedDisc) : 0.0;
+      String computedStatus = 'Unpaid';
+      if (netTot > 0 && resolvedPaid > netTot + 0.01) {
+        computedStatus = 'Overpaid';
+      } else if (netTot > 0 && resolvedPaid >= netTot - 0.01) {
+        computedStatus = 'Paid';
+      } else if (resolvedPaid > 0.01) {
+        computedStatus = 'Partial';
+      }
 
       final Map<String, dynamic> updateData = {
-
         'client_id': data['client_id'],
-
         'total_amount': data['total_amount'],
-
         'additional_notes': data['additional_notes'],
-
         'remarks': data['remarks'],
-
         'vehicle_no': data['vehicle_no'],
-
         'lr_no': data['lr_no'],
-
         'transporter': data['transporter'],
-
         'freight_charges': data['freight_charges'],
-
         'freight_gst': data['freight_gst'],
-
         'bank_details': data['bank_details'],
-
-        'date': data['date']
-
+        'date': data['date'],
+        'paid_amount': resolvedPaid,
+        'discount': resolvedDisc,
+        'payment_status': computedStatus,
       };
-
-      if (data.containsKey('paid_amount') && data['paid_amount'] != null) {
-
-        updateData['paid_amount'] = data['paid_amount'];
-
-      }
-
-      if (data.containsKey('discount') && data['discount'] != null) {
-
-        updateData['discount'] = data['discount'];
-
-      }
-
-      if (data.containsKey('payment_status') && data['payment_status'] != null) {
-
-        updateData['payment_status'] = data['payment_status'];
-
-      }
-
-      if (data.containsKey('payment_date') && data['payment_date'] != null) {
-
+      if (data['payment_date'] != null) {
         updateData['payment_date'] = data['payment_date'];
-
       }
-
-      if (data.containsKey('payment_account') && data['payment_account'] != null) {
-
+      if (data['payment_account'] != null) {
         updateData['payment_account'] = data['payment_account'];
-
       }
-
-
 
       await txn.update('invoices', updateData, where: 'id = ?', whereArgs: [id]);
 
-
-
       // 4. Insert new items and deduct stock
-
       final items = (data['items'] as List?) ?? [];
-
       for (var item in items) {
-
         await txn.insert('invoice_items', {
-
           'invoice_id': id,
-
           'product_id': item['product_id'],
-
           'quantity': item['quantity'],
-
           'unit_type': item['unit_type'],
-
           'price_per_unit': item['price_per_unit'],
-
           'amount': item['amount'],
-
           'secondary_unit': item['secondary_unit'],
-
           'secondary_quantity': item['secondary_quantity'],
-
           'secondary_price_per_unit': item['secondary_price_per_unit'],
-
           'gst_rate': item['gst_rate'],
-
         });
 
-
-
         final prods = await txn.query('products', where: 'id = ?', whereArgs: [item['product_id']]);
-
         if (prods.isNotEmpty) {
           final prod = prods.first;
           final double qtyPrimary = _calcInvoiceItemPrimaryQty(item, prod);
@@ -11166,83 +11212,220 @@ class ApiService {
             await _applyProductStockDelta(pid, -qtyPrimary, sourceModule: 'Sales');
           }
 
-          
-
           await _safeInsertInventoryLedger(txn, {
-
             'date': data['date']?.toString() ?? DateTime.now().toIso8601String().split('T')[0],
-
             'item_id': prod['id'],
-
             'item_type': 'Product',
-
             'transaction_type': 'StockOut',
-
             'quantity': qtyPrimary,
-
             'source_module': 'Sales',
-
             'source_record_id': id,
-
             'notes': 'Sales Order Update',
-
             'created_at': DateTime.now().toIso8601String()
-
           });
-
         }
-
       }
 
+      // 5. Offline parity: synchronise single active linked gst_invoice atomically
+      if (singleLinkedGst != null && singleLinkedGst['id'] != null) {
+        final int giId = _safeInt(singleLinkedGst['id'])!;
+        final oldGiItems = await txn.query(
+          'gst_invoice_items',
+          where: 'invoice_id = ?',
+          whereArgs: [giId],
+          orderBy: 's_no ASC',
+        );
+        final bool isInter = ((singleLinkedGst['is_inter_state'] as num?)?.toInt() ?? 0) == 1;
+        final double headerGstRate = (singleLinkedGst['gst_rate'] as num?)?.toDouble() ?? 0.0;
+        double itemSubtotal = 0.0;
+        double totalCgst = 0.0;
+        double totalSgst = 0.0;
+        double totalIgst = 0.0;
+        double sumSoAmt = 0.0;
+
+        if (items.isNotEmpty) {
+          await txn.delete('gst_invoice_items', where: 'invoice_id = ?', whereArgs: [giId]);
+          for (int idx = 0; idx < items.length; idx++) {
+            final m = Map<String, dynamic>.from(items[idx] as Map);
+            final prodRows = await txn.query('products', where: 'id = ?', whereArgs: [m['product_id']]);
+            final prod = prodRows.isNotEmpty ? prodRows.first : <String, dynamic>{};
+            final desc = (prod['name'] ?? 'Item #${idx + 1}').toString().trim();
+            final matchedOld = (oldGiItems.length == 1 && items.length == 1)
+                ? oldGiItems.first
+                : oldGiItems.cast<Map<String, dynamic>?>().firstWhere(
+                      (o) => (o?['description'] ?? '').toString().trim().toLowerCase() == desc.toLowerCase(),
+                      orElse: () => null,
+                    );
+            final double lineAmt = ((m['amount'] as num?)?.toDouble() ?? 0.0);
+            sumSoAmt += lineAmt;
+            final double itemDisc = (matchedOld?['discount'] as num?)?.toDouble() ?? 0.0;
+            final double taxable = (lineAmt - itemDisc) > 0 ? (lineAmt - itemDisc) : 0.0;
+            final double gRate = matchedOld != null
+                ? (((matchedOld['cgst_rate'] as num?)?.toDouble() ?? 0.0) +
+                    ((matchedOld['sgst_rate'] as num?)?.toDouble() ?? 0.0) +
+                    ((matchedOld['igst_rate'] as num?)?.toDouble() ?? 0.0))
+                : (((prod['gst_rate'] as num?)?.toDouble() ?? 0.0) > 0
+                    ? (prod['gst_rate'] as num).toDouble()
+                    : headerGstRate);
+            final taxMap = CalculationService.calculateGST(
+              taxableAmount: taxable,
+              gstRatePercentage: gRate,
+              isInterState: isInter,
+            );
+            itemSubtotal += taxable;
+            totalCgst += taxMap['cgst']!;
+            totalSgst += taxMap['sgst']!;
+            totalIgst += taxMap['igst']!;
+            await txn.insert('gst_invoice_items', {
+              'company_id': compId,
+              'invoice_id': giId,
+              's_no': idx + 1,
+              'description': desc,
+              'hsn': (matchedOld?['hsn'] ?? prod['hsn_code'] ?? '').toString(),
+              'qty': m['quantity'],
+              'rate': m['price_per_unit'],
+              'amount': lineAmt,
+              'unit': m['unit_type'] ?? prod['primary_unit'] ?? 'KG',
+              'discount': itemDisc,
+              'taxable_amount': taxable,
+              'cgst_rate': isInter ? 0.0 : gRate / 2.0,
+              'cgst_amount': taxMap['cgst'],
+              'sgst_rate': isInter ? 0.0 : gRate / 2.0,
+              'sgst_amount': taxMap['sgst'],
+              'igst_rate': isInter ? gRate : 0.0,
+              'igst_amount': taxMap['igst'],
+              'item_total': taxable + taxMap['total_tax']!,
+              'unit_type': m['unit_type'] ?? prod['primary_unit'] ?? 'KG',
+              'secondary_quantity': '${m['secondary_quantity'] ?? ''}',
+              'secondary_unit': m['secondary_unit'] ?? '',
+              if (m['sub_type_id'] != null) 'sub_type_id': m['sub_type_id'],
+              if (m['sub_type_name'] != null) 'sub_type_name': m['sub_type_name'],
+            });
+          }
+        } else {
+          itemSubtotal = newTotal;
+          final taxMap = CalculationService.calculateGST(
+            taxableAmount: itemSubtotal,
+            gstRatePercentage: headerGstRate,
+            isInterState: isInter,
+          );
+          totalCgst = taxMap['cgst']!;
+          totalSgst = taxMap['sgst']!;
+          totalIgst = taxMap['igst']!;
+        }
+
+        final String fb = (singleLinkedGst['freight_paid_by'] ?? 'Buyer').toString();
+        final double load = (singleLinkedGst['loading_charges'] as num?)?.toDouble() ?? 0.0;
+        final double frt = (singleLinkedGst['freight_charges'] as num?)?.toDouble() ?? 0.0;
+        final summary = CalculationService.calculateSalesInvoiceSummary(
+          subtotal: itemSubtotal,
+          loadingCharges: load,
+          freightCharges: frt,
+          freightPaidBy: fb,
+          itemCgst: totalCgst,
+          itemSgst: totalSgst,
+          itemIgst: totalIgst,
+          gstRate: headerGstRate,
+          isInterState: isInter,
+        );
+        double syncedGrand = summary['grand_total'] ?? newTotal;
+        double syncedRo = summary['round_off'] ?? 0.0;
+        if (items.isNotEmpty &&
+            (sumSoAmt - newTotal).abs() > 0.01 &&
+            (summary['gst_amount'] ?? 0.0) < 0.01 &&
+            load < 0.01 &&
+            frt < 0.01) {
+          syncedGrand = newTotal;
+          syncedRo = CalculationService.roundStockQuantity(syncedGrand - sumSoAmt, decimals: 2);
+        }
+        final double giBal = (syncedGrand - gstPaid - gstDisc).clamp(0.0, double.infinity);
+        final String oldGiStatus = (singleLinkedGst['status'] ?? '').toString().trim();
+        String newGiStatus = oldGiStatus.toLowerCase() == 'draft'
+            ? oldGiStatus
+            : (syncedGrand > 0 && gstPaid > syncedGrand + 0.01
+                ? 'Overpaid'
+                : (giBal <= 0.01 && syncedGrand > 0
+                    ? 'Paid'
+                    : (gstPaid > 0.01 ? 'Partial' : 'Unpaid')));
+        await txn.update(
+          'gst_invoices',
+          {
+            'subtotal': CalculationService.roundStockQuantity(itemSubtotal, decimals: 2),
+            'taxable_amount': summary['taxable_amount'],
+            'cgst_amount': summary['cgst'],
+            'sgst_amount': summary['sgst'],
+            'igst_amount': summary['igst'],
+            'round_off': syncedRo,
+            'grand_total': syncedGrand,
+            'balance_amount': giBal,
+            'status': newGiStatus,
+          },
+          where: 'id = ?',
+          whereArgs: [giId],
+        );
+        // Keep parent Sales Order status aligned with synced grand total
+        final String saleStat = syncedGrand > 0 && gstPaid > syncedGrand + 0.01
+            ? 'Overpaid'
+            : (giBal <= 0.01 && syncedGrand > 0
+                ? 'Paid'
+                : (gstPaid > 0.01 ? 'Partial' : 'Unpaid'));
+        await txn.update(
+          'invoices',
+          {'payment_status': saleStat},
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+      }
     });
 
-
-
-    // Central Transaction Engine Integration
-
+    // Central Transaction Engine Integration (offline fallback only):
+    // Skip if linked GST invoices handle ledger entries or if payment amount did not change.
     try {
-
-      if (data.containsKey('paid_amount') || data.containsKey('payment_account') || data.containsKey('payment_date')) {
+      final bool explicitPaymentChange = !hasLinkedGst &&
+          data.containsKey('paid_amount') &&
+          data['paid_amount'] != null &&
+          ((double.tryParse('${data['paid_amount']}') ?? existingPaidBefore) -
+                  existingPaidBefore)
+              .abs() >
+              0.01;
+      if (explicitPaymentChange) {
         final existingTxn =
+            await _txnService.getTransactionBySource('SALES', id, 'SALES_ORDER_PAYMENT') ??
             await _txnService.getTransactionBySource('SALES', id, 'SALE_RECEIPT') ??
             await _txnService.getTransactionBySource('SALES', id) ??
             await _txnService.getTransactionByRelatedRecord('Sales', id);
-        final double paid = data['paid_amount'] != null
-            ? (double.tryParse(data['paid_amount'].toString()) ?? 0.0)
-            : ((existingTxn?['amount'] as num?)?.toDouble() ?? 0.0);
+        final double paid = double.tryParse('${data['paid_amount']}') ?? 0.0;
         if (paid > 0) {
           await _txnService.saveTransaction(
             id: existingTxn?['id'],
-            txnDate: (data['payment_date'] ?? data['date'])?.toString().split('T')[0] ?? DateTime.now().toIso8601String().split('T')[0],
+            txnDate: (data['payment_date'] ?? data['date'])?.toString().split('T')[0] ??
+                DateTime.now().toIso8601String().split('T')[0],
             txnType: 'Credit',
             module: 'Sales',
             category: 'Sale Payment',
             amount: paid,
-            paymentAccount: data['payment_account'] ?? data['payment_method'] ?? existingTxn?['payment_account'] ?? 'Cash',
+            paymentAccount: data['payment_account'] ??
+                data['payment_method'] ??
+                existingTxn?['payment_account'] ??
+                'Cash',
             relatedRecordId: id,
             description: 'Sales Invoice #$id Receipt',
             sourceModule: 'SALES',
             sourceSection: 'NEW_SALE',
             sourceRecordId: id,
-            sourceTransactionType: 'SALE_RECEIPT',
+            sourceTransactionType:
+                existingTxn?['source_transaction_type']?.toString() ?? 'SALES_ORDER_PAYMENT',
           );
         } else if (existingTxn != null && existingTxn['id'] != null) {
           await _txnService.deleteTransaction(existingTxn['id'] as int);
         }
       }
-
     } catch (e) {
-
       debugPrint('Error syncing updated Sales Invoice to Daily Ledger: $e');
-
     }
-
     SyncService.notifyDataChanged();
-
     InvoiceService.gstInvoiceUpdateNotifier.value++;
-
     return true;
-
   }
 
 
@@ -20664,6 +20847,42 @@ class ApiService {
       };
       final uri = Uri.parse('$_baseUrl/financial-periods/entity-balances')
           .replace(queryParameters: qp);
+      var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+      if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+        headers = await _getAuthHeadersWithCompany(companyId: companyId);
+        res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+      }
+      if (res.statusCode == 200) {
+        return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<Map<String, dynamic>?> getLedgerBalanceBefore({
+    int? accountId,
+    String? accountName,
+    String? txnDate,
+    int? excludeTxnId,
+    int? periodId,
+    int? companyId,
+  }) async {
+    try {
+      await initBaseUrl();
+      final jwt = await _getToken();
+      if (jwt == null || jwt.isEmpty || jwt.startsWith('offline_token_')) {
+        return null;
+      }
+      var headers = await _getAuthHeadersWithCompany(companyId: companyId);
+      final qp = <String, String>{
+        if (accountId != null) 'account_id': '$accountId',
+        if (accountName != null && accountName.trim().isNotEmpty) 'account_name': accountName.trim(),
+        if (txnDate != null && txnDate.trim().isNotEmpty) 'txn_date': txnDate.trim(),
+        if (excludeTxnId != null) 'exclude_txn_id': '$excludeTxnId',
+        if (periodId != null) 'period_id': '$periodId',
+      };
+      final uri = Uri.parse('$_baseUrl/ledger/balance-before')
+          .replace(queryParameters: qp.isNotEmpty ? qp : null);
       var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
       if (res.statusCode == 401 && await _trySilentReauthHttp()) {
         headers = await _getAuthHeadersWithCompany(companyId: companyId);

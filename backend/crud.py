@@ -416,7 +416,14 @@ def create_invoice(db: Session, invoice: schemas.InvoiceCreate, company_id: int 
     db.refresh(db_invoice)
     return db_invoice
 
-def update_invoice(db: Session, invoice_id: int, invoice_update: schemas.InvoiceCreate):
+def update_invoice(
+    db: Session,
+    invoice_id: int,
+    invoice_update: schemas.InvoiceCreate,
+    *,
+    preserve_payments: bool = False,
+    commit: bool = True,
+):
     db_invoice = db.query(models.Invoice).filter(models.Invoice.id == invoice_id).first()
     if not db_invoice:
         return None
@@ -445,16 +452,31 @@ def update_invoice(db: Session, invoice_id: int, invoice_update: schemas.Invoice
     db_invoice.client_id = invoice_update.client_id
     db_invoice.total_amount = invoice_update.total_amount
     db_invoice.additional_notes = invoice_update.additional_notes
-    if getattr(invoice_update, "paid_amount", None) is not None:
-        db_invoice.paid_amount = invoice_update.paid_amount
-    if getattr(invoice_update, "discount", None) is not None:
-        db_invoice.discount = invoice_update.discount
-    if getattr(invoice_update, "payment_status", None) is not None:
-        db_invoice.payment_status = invoice_update.payment_status
-    if getattr(invoice_update, "payment_date", None) is not None:
-        db_invoice.payment_date = invoice_update.payment_date
-    if getattr(invoice_update, "payment_account", None) is not None:
-        db_invoice.payment_account = invoice_update.payment_account
+    raw_date = getattr(invoice_update, "date", None)
+    if raw_date is not None:
+        if isinstance(raw_date, datetime):
+            db_invoice.date = raw_date
+        else:
+            date_txt = str(raw_date).strip()
+            if date_txt:
+                try:
+                    db_invoice.date = datetime.fromisoformat(date_txt.replace("Z", "+00:00")).replace(tzinfo=None)
+                except ValueError:
+                    try:
+                        db_invoice.date = datetime.strptime(date_txt[:10], "%Y-%m-%d")
+                    except ValueError:
+                        pass
+    if not preserve_payments:
+        if getattr(invoice_update, "paid_amount", None) is not None:
+            db_invoice.paid_amount = invoice_update.paid_amount
+        if getattr(invoice_update, "discount", None) is not None:
+            db_invoice.discount = invoice_update.discount
+        if getattr(invoice_update, "payment_status", None) is not None:
+            db_invoice.payment_status = invoice_update.payment_status
+        if getattr(invoice_update, "payment_date", None) is not None:
+            db_invoice.payment_date = invoice_update.payment_date
+        if getattr(invoice_update, "payment_account", None) is not None:
+            db_invoice.payment_account = invoice_update.payment_account
     
     # 4. Add new items and apply stock deductions
     computed_total = 0.0
@@ -507,7 +529,10 @@ def update_invoice(db: Session, invoice_id: int, invoice_update: schemas.Invoice
     if float(db_invoice.total_amount or 0.0) <= 0.0 and computed_total > 0.0:
         db_invoice.total_amount = round(computed_total, 2)
             
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     db.refresh(db_invoice)
     return db_invoice
 

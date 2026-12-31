@@ -497,6 +497,17 @@ class InvoiceService {
       if (g > maxGrandTotal) maxGrandTotal = g;
     }
 
+    if (matching.isEmpty && saleOrder != null) {
+      final rawStatus =
+          (saleOrder['payment_status'] ?? '').toString().trim().toLowerCase();
+      if (rawStatus != 'unpaid') {
+        final orderPaid = (saleOrder['paid_amount'] as num?)?.toDouble() ?? 0.0;
+        final orderDisc = (saleOrder['discount'] as num?)?.toDouble() ?? 0.0;
+        if (orderPaid > 0) cumulativePaid = orderPaid;
+        if (orderDisc > 0) fixedDiscount = orderDisc;
+      }
+    }
+
     final double fallbackOrderTotal =
         (saleOrder?['total_amount'] as num?)?.toDouble() ?? 0.0;
     final double originalGrandTotal = maxGrandTotal > 0
@@ -509,13 +520,18 @@ class InvoiceService {
     // Company freight is already reduced directly from Grand Total; avoid double-deducting in balance.
     const double companyFreight = 0.0;
 
-    final double remainingBalance = (originalGrandTotal -
-            cumulativePaid -
-            fixedDiscount)
+    final double settledTotal = cumulativePaid + fixedDiscount;
+    final double remainingBalance = (originalGrandTotal - settledTotal)
         .clamp(0.0, double.infinity);
+    final double overpaidAmount =
+        (originalGrandTotal > 0 && cumulativePaid > originalGrandTotal + 0.01)
+            ? (cumulativePaid - originalGrandTotal)
+            : 0.0;
 
     String status = 'Unpaid';
-    if (remainingBalance <= 0.01 && originalGrandTotal > 0) {
+    if (overpaidAmount > 0.01) {
+      status = 'Overpaid';
+    } else if (remainingBalance <= 0.01 && originalGrandTotal > 0) {
       status = 'Paid';
     } else if (cumulativePaid > 0.01) {
       status = 'Partial';
@@ -529,6 +545,7 @@ class InvoiceService {
       'companyFreight': companyFreight,
       'originalGrandTotal': originalGrandTotal,
       'remainingBalance': remainingBalance,
+      'overpaidAmount': overpaidAmount,
       'status': status,
     };
   }
