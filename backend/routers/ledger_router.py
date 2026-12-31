@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Body, Depends, File, HTTPException, Header, Query, Response, UploadFile
 from pydantic import BaseModel
-from sqlalchemy import or_
+from sqlalchemy import or_, text
 from sqlalchemy.orm import Session
 from datetime import datetime
 from typing import Optional
@@ -365,6 +365,324 @@ def get_transactions(
         models.Transaction.company_id == company_id
     ).order_by(models.Transaction.id.desc()).all()
     return txns
+
+
+@router.get("/transactions/{txn_id}/source-detail")
+def get_transaction_source_detail(
+    txn_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("ledger", "read")),
+    db: Session = Depends(get_tenant_db),
+):
+    """
+    Resolves the originating source record and exact party name (Client, Vendor,
+    Employee, Asset, etc.) for a Daily Ledger transaction so the frontend can
+    display both the true party name and a rich source detail popup without
+    navigating away from the Daily Ledger.
+    """
+    txn = db.query(models.Transaction).filter(
+        models.Transaction.id == txn_id,
+        models.Transaction.company_id == company_id,
+    ).first()
+    if not txn:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+
+    src_mod = (txn.source_module or "").strip().upper()
+    src_sec = (txn.source_section or "").strip().upper()
+    src_type = (txn.source_transaction_type or "").strip().upper()
+    mod_lower = (txn.module or "").strip().lower()
+    rec_id = txn.source_record_id or txn.related_record_id
+
+    party_label = "Party Name"
+    party_name = (txn.party_name or "").strip()
+    source_title = f"{txn.module or 'Ledger'} Transaction #{txn.id}"
+    fields: list[dict] = []
+    items: list[dict] = []
+
+    def _fmt_money(v) -> str:
+        try:
+            return f"₹{float(v or 0.0):,.2f}"
+        except Exception:
+            return "₹0.00"
+
+    def _extract_snapshot_name(snap) -> str:
+        if not snap:
+            return ""
+        s = str(snap).strip()
+        if s.startswith("{"):
+            try:
+                parsed = json.loads(s)
+                if isinstance(parsed, dict):
+                    return str(parsed.get("name") or parsed.get("company_name") or "").strip()
+            except Exception:
+                pass
+        return s
+
+    try:
+        # 1. GST Invoice (Sales)
+        if src_mod == "GST_INVOICE" or src_sec == "GST_INVOICE":
+            party_label = "Client Name"
+            gst_inv = None
+            if rec_id:
+                gst_inv = db.query(models.GstInvoice).filter(
+                    models.GstInvoice.id == rec_id,
+                    models.GstInvoice.company_id == company_id,
+                ).first()
+            if gst_inv:
+                if gst_inv.customer_id:
+                    cli = db.query(models.Client).filter(models.Client.id == gst_inv.customer_id).first()
+                    if cli:
+                        party_name = (getattr(cli, "company_name", None) or getattr(cli, "name", None) or "").strip()
+                if not party_name:
+                    party_name = _extract_snapshot_name(gst_inv.customer_snapshot)
+                inv_no = gst_inv.invoice_no or f"#{gst_inv.id}"
+                source_title = f"GST Invoice {inv_no}"
+                tax_total = float(gst_inv.cgst_amount or 0) + float(gst_inv.sgst_amount or 0) + float(gst_inv.igst_amount or 0)
+                fields = [
+                    {"label": "Invoice No", "value": inv_no},
+                    {"label": "Client Name", "value": party_name or "—"},
+                    {"label": "Invoice Date", "value": str(gst_inv.date or "—")},
+                    {"label": "Subtotal", "value": _fmt_money(gst_inv.subtotal)},
+                    {"label": "GST / Tax", "value": _fmt_money(tax_total)},
+                    {"label": "Grand Total", "value": _fmt_money(gst_inv.grand_total)},
+                    {"label": "Paid Amount", "value": _fmt_money(gst_inv.paid_amount)},
+                    {"label": "Balance Due", "value": _fmt_money(gst_inv.balance_amount)},
+                    {"label": "Status", "value": str(gst_inv.status or "—")},
+                ]
+                if gst_inv.remarks:
+                    fields.append({"label": "Remarks", "value": str(gst_inv.remarks).strip()})
+                inv_items = db.query(models.GstInvoiceItem).filter(
+                    models.GstInvoiceItem.invoice_id == gst_inv.id
+                ).all()
+                for it in inv_items:
+                    nm = getattr(it, "description", None) or getattr(it, "product_name", None) or getattr(it, "item_name", None) or "Item"
+                    qty = getattr(it, "quantity", None) or getattr(it, "qty", None) or ""
+                    amt = getattr(it, "total_amount", None) or getattr(it, "amount", None) or 0.0
+                    items.append({"name": str(nm), "qty": str(qty), "amount": _fmt_money(amt)})
+
+        # 2. Sales Order
+        elif src_mod == "SALES" or mod_lower == "sales":
+            party_label = "Client Name"
+            sale = None
+            if rec_id and hasattr(models, "Invoice"):
+                sale = db.query(models.Invoice).filter(
+                    models.Invoice.id == rec_id,
+                    models.Invoice.company_id == company_id,
+                ).first()
+            if sale:
+                cid = getattr(sale, "client_id", None)
+                if cid:
+                    cli = db.query(models.Client).filter(models.Client.id == cid).first()
+                    if cli:
+                        party_name = (getattr(cli, "company_name", None) or getattr(cli, "name", None) or "").strip()
+                inv_no = getattr(sale, "invoice_number", None) or f"#{sale.id}"
+                source_title = f"Sales Order {inv_no}"
+                fields = [
+                    {"label": "Order / Invoice", "value": str(inv_no)},
+                    {"label": "Client Name", "value": party_name or "—"},
+                    {"label": "Date", "value": str(getattr(sale, "date", None) or txn.txn_date or "—")},
+                    {"label": "Total Amount", "value": _fmt_money(getattr(sale, "total_amount", 0))},
+                    {"label": "Paid Amount", "value": _fmt_money(getattr(sale, "paid_amount", 0))},
+                    {"label": "Status", "value": str(getattr(sale, "status", None) or "—")},
+                ]
+
+        # 3. Purchase Invoice / Raw Material Purchase
+        elif src_mod in ("PURCHASE", "PURCHASE_INVOICE") or mod_lower == "purchase":
+            party_label = "Vendor Name"
+            p_inv = None
+            if rec_id:
+                p_inv = db.query(models.PurchaseInvoice).filter(
+                    models.PurchaseInvoice.id == rec_id,
+                    models.PurchaseInvoice.company_id == company_id,
+                ).first()
+            if p_inv:
+                if p_inv.vendor_id:
+                    vnd = db.query(models.Vendor).filter(models.Vendor.id == p_inv.vendor_id).first()
+                    if vnd and vnd.name:
+                        party_name = vnd.name.strip()
+                if not party_name:
+                    party_name = _extract_snapshot_name(p_inv.vendor_snapshot)
+                inv_no = p_inv.invoice_no or f"#{p_inv.id}"
+                source_title = f"Purchase Invoice {inv_no}"
+                fields = [
+                    {"label": "Invoice No", "value": inv_no},
+                    {"label": "Vendor Name", "value": party_name or "—"},
+                    {"label": "Invoice Date", "value": str(p_inv.invoice_date or "—")},
+                    {"label": "Grand Total", "value": _fmt_money(p_inv.grand_total)},
+                    {"label": "Paid Amount", "value": _fmt_money(p_inv.paid_amount)},
+                    {"label": "Balance Due", "value": _fmt_money(p_inv.balance_amount)},
+                    {"label": "Status", "value": str(p_inv.status or "—")},
+                ]
+            elif rec_id:
+                rmp = db.query(models.RawMaterialPurchase).filter(
+                    models.RawMaterialPurchase.id == rec_id,
+                    models.RawMaterialPurchase.company_id == company_id,
+                ).first()
+                if rmp:
+                    if getattr(rmp, "vendor_id", None):
+                        vnd = db.query(models.Vendor).filter(models.Vendor.id == rmp.vendor_id).first()
+                        if vnd and vnd.name:
+                            party_name = vnd.name.strip()
+                    if not party_name:
+                        party_name = str(getattr(rmp, "supplier_name", None) or "").strip()
+                    source_title = f"Purchase #{rmp.id}"
+                    fields = [
+                        {"label": "Purchase ID", "value": f"#{rmp.id}"},
+                        {"label": "Vendor Name", "value": party_name or "—"},
+                        {"label": "Date", "value": str(getattr(rmp, "date", None) or txn.txn_date or "—")},
+                        {"label": "Total Amount", "value": _fmt_money(getattr(rmp, "total_amount", 0))},
+                        {"label": "Paid Amount", "value": _fmt_money(getattr(rmp, "paid_amount", 0))},
+                    ]
+
+        # 4. HR Payroll / Employee Advance
+        elif src_mod in ("HR", "HR_PAYROLL") or mod_lower == "hr":
+            party_label = "Employee Name"
+            if src_sec == "PAYROLL" or src_type == "PAYROLL_PAYMENT":
+                pr = None
+                if rec_id:
+                    pr = db.query(models.Payroll).filter(
+                        models.Payroll.id == rec_id,
+                        models.Payroll.company_id == company_id,
+                    ).first()
+                if pr:
+                    emp = db.query(models.Employee).filter(models.Employee.id == pr.employee_id).first()
+                    if emp and emp.name:
+                        party_name = emp.name.strip()
+                    source_title = f"Payroll #{pr.id}"
+                    fields = [
+                        {"label": "Employee Name", "value": party_name or "—"},
+                        {"label": "Period", "value": f"{pr.from_date or ''} to {pr.to_date or ''}"},
+                        {"label": "Gross Salary", "value": _fmt_money(pr.gross_salary)},
+                        {"label": "Advance Deduction", "value": _fmt_money(pr.advance_deduction)},
+                        {"label": "Net Salary", "value": _fmt_money(pr.net_salary)},
+                        {"label": "Paid Amount", "value": _fmt_money(pr.paid_amount)},
+                        {"label": "Balance", "value": _fmt_money(pr.balance)},
+                        {"label": "Status", "value": str(pr.status or "—")},
+                    ]
+            else:
+                wr = None
+                if rec_id:
+                    wr = db.query(models.WageRecord).filter(
+                        models.WageRecord.id == rec_id,
+                        models.WageRecord.company_id == company_id,
+                    ).first()
+                if wr:
+                    emp = db.query(models.Employee).filter(models.Employee.id == wr.employee_id).first()
+                    if emp and emp.name:
+                        party_name = emp.name.strip()
+                    source_title = f"Employee Advance #{wr.id}"
+                    fields = [
+                        {"label": "Employee Name", "value": party_name or "—"},
+                        {"label": "Date", "value": str(wr.date or txn.txn_date or "—")},
+                        {"label": "Type", "value": str(wr.description or "Advance")},
+                        {"label": "Amount", "value": _fmt_money(wr.amount)},
+                    ]
+                    if wr.remarks:
+                        fields.append({"label": "Remarks", "value": str(wr.remarks).strip()})
+
+        # 5. Asset Maintenance
+        elif src_mod == "ASSET_MAINTENANCE" or mod_lower == "asset":
+            party_label = "Asset Name"
+            maint_id = txn.related_record_id or txn.source_record_id
+            if maint_id:
+                row = db.execute(
+                    text(
+                        "SELECT m.id, m.maintenance_type, m.priority, m.status, m.total_cost, "
+                        "m.total_paid, m.total_outstanding, m.description, m.scheduled_date, "
+                        "a.name AS asset_name, a.asset_code "
+                        "FROM asset_maintenances m "
+                        "LEFT JOIN assets a ON a.id = m.asset_id "
+                        "WHERE m.id = :mid AND m.company_id = :cid"
+                    ),
+                    {"mid": maint_id, "cid": company_id},
+                ).mappings().first()
+                if not row and txn.source_record_id:
+                    row = db.execute(
+                        text(
+                            "SELECT m.id, m.maintenance_type, m.priority, m.status, m.total_cost, "
+                            "m.total_paid, m.total_outstanding, m.description, m.scheduled_date, "
+                            "a.name AS asset_name, a.asset_code "
+                            "FROM asset_maintenance_vouchers v "
+                            "JOIN asset_maintenances m ON m.id = v.maintenance_id "
+                            "LEFT JOIN assets a ON a.id = m.asset_id "
+                            "WHERE v.id = :vid AND m.company_id = :cid"
+                        ),
+                        {"vid": txn.source_record_id, "cid": company_id},
+                    ).mappings().first()
+                if row:
+                    a_name = (row.get("asset_name") or "").strip()
+                    a_code = (row.get("asset_code") or "").strip()
+                    party_name = f"{a_name} ({a_code})" if a_name and a_code else (a_name or a_code)
+                    source_title = f"Asset Maintenance #{row['id']}"
+                    fields = [
+                        {"label": "Asset Name", "value": party_name or "—"},
+                        {"label": "Maintenance Type", "value": str(row.get("maintenance_type") or "—")},
+                        {"label": "Status", "value": str(row.get("status") or "—")},
+                        {"label": "Total Cost", "value": _fmt_money(row.get("total_cost"))},
+                        {"label": "Total Paid", "value": _fmt_money(row.get("total_paid"))},
+                        {"label": "Outstanding", "value": _fmt_money(row.get("total_outstanding"))},
+                    ]
+                    if row.get("description"):
+                        fields.append({"label": "Description", "value": str(row.get("description")).strip()})
+                    parts = db.execute(
+                        text(
+                            "SELECT item_description, amount FROM asset_maintenance_particulars "
+                            "WHERE maintenance_id = :mid"
+                        ),
+                        {"mid": row["id"]},
+                    ).mappings().all()
+                    for p_row in parts:
+                        items.append({
+                            "name": str(p_row.get("item_description") or "Item"),
+                            "qty": "",
+                            "amount": _fmt_money(p_row.get("amount")),
+                        })
+
+        # Fallback: resolve party_type + party_id if still missing
+        if not party_name and txn.party_id:
+            pt = (txn.party_type or "").strip().lower()
+            if pt in ("client", "clients"):
+                party_label = "Client Name"
+                c = db.query(models.Client).filter(models.Client.id == txn.party_id).first()
+                if c:
+                    party_name = (getattr(c, "company_name", None) or getattr(c, "name", None) or "").strip()
+            elif pt in ("vendor", "vendors", "supplier"):
+                party_label = "Vendor Name"
+                v = db.query(models.Vendor).filter(models.Vendor.id == txn.party_id).first()
+                if v:
+                    party_name = (v.name or "").strip()
+            elif pt in ("employee", "employees", "employee_advance"):
+                party_label = "Employee Name"
+                e = db.query(models.Employee).filter(models.Employee.id == txn.party_id).first()
+                if e:
+                    party_name = (e.name or "").strip()
+    except Exception as exc:
+        print(f"[ledger_router] source-detail lookup warning for txn {txn_id}: {exc}")
+
+    if not fields:
+        fields = [
+            {"label": "Transaction ID", "value": f"#{txn.id}"},
+            {"label": "Date", "value": str(txn.txn_date or "—")},
+            {"label": "Module", "value": str(txn.module or "—")},
+            {"label": "Category", "value": str(txn.category or "—")},
+            {"label": "Payment Account", "value": str(txn.payment_account or "—")},
+            {"label": "Amount", "value": _fmt_money(txn.amount)},
+        ]
+        if txn.description:
+            fields.append({"label": "Description", "value": str(txn.description).strip()})
+        if txn.remarks:
+            fields.append({"label": "Remarks", "value": str(txn.remarks).strip()})
+
+    return {
+        "transaction_id": txn.id,
+        "party_label": party_label,
+        "party_name": party_name,
+        "source_title": source_title,
+        "source_module": src_mod or txn.module,
+        "source_record_id": rec_id,
+        "fields": fields,
+        "items": items,
+    }
 
 
 @router.put("/transactions/{txn_id}", response_model=schemas.Transaction)

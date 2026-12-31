@@ -87,6 +87,11 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
   List<Map<String, dynamic>> _paymentAccounts = [];
   List<Map<String, dynamic>> _accountsWithBalances = [];
   Map<String, String> _employeeNames = {};
+  Map<String, String> _clientNames = {};
+  Map<String, String> _vendorNames = {};
+  Map<String, String> _otherPartyNames = {};
+  Map<String, String> _vehicleNames = {};
+  Map<String, String> _factoryAssetNames = {};
   bool _isLoading = true;
 
   Future<void> _verifySingleTransaction(dynamic txnId) async {
@@ -345,8 +350,13 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
       final initResults = await Future.wait<dynamic>([
         api.getAppConfigurations(category: 'Payment Account'),
         _txnService.getAccountsWithBalances(),
-        api.getEmployees(),
+        api.getEmployees().catchError((_) => <dynamic>[]),
         api.getFinancialPeriods().catchError((_) => <Map<String, dynamic>>[]),
+        api.getClients().catchError((_) => <dynamic>[]),
+        api.getVendors().catchError((_) => <dynamic>[]),
+        api.getOtherParties(includeInactive: true).catchError((_) => <Map<String, dynamic>>[]),
+        api.getVehicles().catchError((_) => <Map<String, dynamic>>[]),
+        api.getFactoryAssets().catchError((_) => <Map<String, dynamic>>[]),
       ]);
       _paymentAccounts = List<Map<String, dynamic>>.from(initResults[0] as List);
       _accountsWithBalances = List<Map<String, dynamic>>.from(initResults[1] as List);
@@ -354,7 +364,47 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
       final emps = initResults[2] as List<dynamic>;
       final newEmpNames = <String, String>{};
       for (var emp in emps) {
-        newEmpNames[emp['id'].toString()] = emp['name'].toString();
+        if (emp is Map && emp['id'] != null && emp['name'] != null) {
+          newEmpNames[emp['id'].toString()] = emp['name'].toString().trim();
+        }
+      }
+
+      final newClientNames = <String, String>{};
+      for (var c in (initResults[4] as List<dynamic>)) {
+        if (c is Map && c['id'] != null) {
+          final cname = (c['company_name'] ?? c['name'] ?? '').toString().trim();
+          if (cname.isNotEmpty) newClientNames[c['id'].toString()] = cname;
+        }
+      }
+
+      final newVendorNames = <String, String>{};
+      for (var v in (initResults[5] as List<dynamic>)) {
+        if (v is Map && v['id'] != null && v['name'] != null) {
+          newVendorNames[v['id'].toString()] = v['name'].toString().trim();
+        }
+      }
+
+      final newOtherPartyNames = <String, String>{};
+      for (var p in (initResults[6] as List<dynamic>)) {
+        if (p is Map && p['id'] != null && p['name'] != null) {
+          newOtherPartyNames[p['id'].toString()] = p['name'].toString().trim();
+        }
+      }
+
+      final newVehicleNames = <String, String>{};
+      for (var vh in (initResults[7] as List<dynamic>)) {
+        if (vh is Map && vh['id'] != null) {
+          final label = (vh['name'] ?? vh['vehicle_number'] ?? vh['registration_number'] ?? '').toString().trim();
+          if (label.isNotEmpty) newVehicleNames[vh['id'].toString()] = label;
+        }
+      }
+
+      final newFactoryAssetNames = <String, String>{};
+      for (var fa in (initResults[8] as List<dynamic>)) {
+        if (fa is Map && fa['id'] != null) {
+          final label = (fa['name'] ?? fa['asset_name'] ?? fa['machine_name'] ?? '').toString().trim();
+          if (label.isNotEmpty) newFactoryAssetNames[fa['id'].toString()] = label;
+        }
       }
 
       final rawPeriods = initResults[3] as List<dynamic>;
@@ -545,6 +595,11 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
           _transactions = sortedTxns;
           _reportData = rData;
           _employeeNames = newEmpNames;
+          _clientNames = newClientNames;
+          _vendorNames = newVendorNames;
+          _otherPartyNames = newOtherPartyNames;
+          _vehicleNames = newVehicleNames;
+          _factoryAssetNames = newFactoryAssetNames;
           _isVerificationEnabled = verifReq;
           _canCurrentUserVerify = canVerify;
           if (!_userPickedBalanceView) {
@@ -2646,48 +2701,227 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
   }
 
 
-  String _resolveTransactionCounterparty(Map<String, dynamic> txn, Map<String, dynamic>? detailMap) {
-    String purpose = (txn['description'] ?? '').toString().trim();
-    final explicitPartyName = (txn['party_name'] ?? detailMap?['party_name'] ?? '').toString().trim();
-    final detailEmpName = detailMap?['employee_name']?.toString().trim() ?? '';
-    if (explicitPartyName.isNotEmpty) return explicitPartyName;
-    if (detailEmpName.isNotEmpty) return detailEmpName;
-    if (purpose.startsWith('Salary Payment - ')) {
-      return purpose.replaceFirst('Salary Payment - ', '').split(' (').first.trim();
+  ({String label, String name}) _resolvePartyInfo(
+    Map<String, dynamic> txn,
+    Map<String, dynamic>? detailMap,
+    String sourceModuleKey,
+  ) {
+    final String modKey = sourceModuleKey.toUpperCase();
+    final String mod = (txn['module'] ?? '').toString().trim().toLowerCase();
+    final String cat = (txn['category'] ?? '').toString().trim().toLowerCase();
+    final String partyType = (txn['party_type'] ?? detailMap?['party_type'] ?? '').toString().trim().toLowerCase();
+    final String partyIdStr = (txn['party_id'] ?? detailMap?['party_id'] ?? '').toString().trim();
+    final String relIdStr = (txn['related_record_id'] ?? '').toString().trim();
+    final String purpose = (txn['description'] ?? '').toString().trim();
+
+    final bool isSales = modKey == 'SALES' || mod == 'sales' || partyType == 'client' || partyType == 'clients';
+    final bool isPurchase = modKey == 'PURCHASE' || mod == 'purchase' || partyType == 'vendor' || partyType == 'vendors' || partyType == 'supplier';
+    final bool isHr = modKey == 'HR' || modKey == 'HR_PAYROLL' || mod == 'hr' || partyType == 'employee' || partyType == 'employees' || partyType == 'employee_advance';
+    final bool isAsset = modKey == 'ASSET_MAINTENANCE' || modKey == 'ASSET' || mod == 'asset' || mod == 'assets' || mod == 'vehicles' || mod == 'factory' || cat.contains('maintenance');
+
+    final String label = isSales
+        ? 'Client Name'
+        : (isPurchase
+            ? 'Vendor Name'
+            : (isHr
+                ? 'Employee Name'
+                : (isAsset ? 'Asset Name' : 'Party Name')));
+
+    String pickFirst(List<String?> candidates) {
+      for (final c in candidates) {
+        final v = (c ?? '').trim();
+        if (v.isNotEmpty) return v;
+      }
+      return '';
     }
-    if (purpose.startsWith('Payment & Advance - ')) {
-      return purpose.replaceFirst('Payment & Advance - ', '').split(' (').first.trim();
-    }
-    if (purpose.contains('Supplier:')) {
-      return purpose.split('Supplier:').last.trim();
-    }
-    if (purpose.contains('Client ID:')) {
-      return 'Client ${purpose.split('Client ID:').last.trim()}';
-    }
-    if (purpose.contains('Vehicle Maintenance -')) {
-      return 'Vehicle ${purpose.split('Vehicle Maintenance -').last.trim()}';
-    }
-    if (purpose.contains('Asset Maintenance -')) {
-      return 'Asset ${purpose.split('Asset Maintenance -').last.trim()}';
-    }
-    if (purpose.contains('Factory Machine Maintenance -')) {
-      return 'Factory Machine ${purpose.split('Factory Machine Maintenance -').last.trim()}';
-    }
-    if (purpose.contains('Asset Expense -')) {
-      return 'Asset ${purpose.split('Asset Expense -').last.trim()}';
-    }
-    final empMatch = RegExp(r'Emp ID:\s*(\d+)').firstMatch(purpose);
-    if (empMatch != null) {
-      final empId = empMatch.group(1);
-      if (_employeeNames.containsKey(empId)) {
-        return _employeeNames[empId]!;
+
+    // 1. Direct explicit party / entity fields
+    String name = pickFirst([
+      txn['party_name']?.toString(),
+      detailMap?['party_name']?.toString(),
+      if (isSales) detailMap?['client_name']?.toString(),
+      if (isPurchase) detailMap?['vendor_name']?.toString(),
+      if (isPurchase) detailMap?['supplier_name']?.toString(),
+      if (isHr) detailMap?['employee_name']?.toString(),
+      if (isAsset) detailMap?['asset_name']?.toString(),
+      if (isAsset) detailMap?['vehicle_name']?.toString(),
+      if (isAsset) detailMap?['machine_name']?.toString(),
+    ]);
+
+    // 2. Lookup by party_id / related_record_id in loaded entity maps
+    if (name.isEmpty) {
+      final lookupId = partyIdStr.isNotEmpty ? partyIdStr : relIdStr;
+      if (lookupId.isNotEmpty) {
+        if (isSales && _clientNames.containsKey(lookupId)) {
+          name = _clientNames[lookupId]!;
+        } else if (isPurchase && _vendorNames.containsKey(lookupId)) {
+          name = _vendorNames[lookupId]!;
+        } else if (isHr && _employeeNames.containsKey(lookupId)) {
+          name = _employeeNames[lookupId]!;
+        } else if (isAsset) {
+          name = _factoryAssetNames[lookupId] ?? _vehicleNames[lookupId] ?? '';
+        } else if (partyType == 'other_party' && _otherPartyNames.containsKey(lookupId)) {
+          name = _otherPartyNames[lookupId]!;
+        }
       }
     }
-    final mod = (txn['module'] ?? '').toString().trim();
-    final cat = (txn['category'] ?? '').toString().trim();
-    if (cat.isNotEmpty) return cat;
-    if (mod.isNotEmpty) return '$mod Account';
-    return 'Other Entity';
+
+    // 3. Parse from description patterns
+    if (name.isEmpty && purpose.isNotEmpty) {
+      final clientIdMatch = RegExp(r'Client ID:\s*(\d+)', caseSensitive: false).firstMatch(purpose);
+      if (clientIdMatch != null) {
+        final cid = clientIdMatch.group(1)!;
+        name = _clientNames[cid] ?? 'Client #$cid';
+      } else {
+        final vendorIdMatch = RegExp(r'(?:Vendor|Supplier) ID:\s*(\d+)', caseSensitive: false).firstMatch(purpose);
+        if (vendorIdMatch != null) {
+          final vid = vendorIdMatch.group(1)!;
+          name = _vendorNames[vid] ?? 'Vendor #$vid';
+        }
+      }
+    }
+
+    if (name.isEmpty && purpose.isNotEmpty) {
+      final empMatch = RegExp(r'Emp ID:\s*(\d+)', caseSensitive: false).firstMatch(purpose);
+      if (empMatch != null) {
+        final eid = empMatch.group(1)!;
+        name = _employeeNames[eid] ?? 'Employee #$eid';
+      } else if (purpose.startsWith('Salary Payment - ')) {
+        name = purpose.replaceFirst('Salary Payment - ', '').split(' (').first.trim();
+      } else if (purpose.startsWith('Payment & Advance - ')) {
+        name = purpose.replaceFirst('Payment & Advance - ', '').split(' (').first.trim();
+      } else if (purpose.contains('Supplier:')) {
+        name = purpose.split('Supplier:').last.split('(').first.trim();
+      } else if (purpose.contains('Vendor:')) {
+        name = purpose.split('Vendor:').last.split('(').first.trim();
+      } else if (purpose.contains('Client:')) {
+        name = purpose.split('Client:').last.split('(').first.trim();
+      } else if (purpose.contains('Vehicle Maintenance -')) {
+        name = purpose.split('Vehicle Maintenance -').last.split('(').first.trim();
+      } else if (purpose.contains('Asset Maintenance -')) {
+        name = purpose.split('Asset Maintenance -').last.split('(').first.trim();
+      } else if (purpose.contains('Factory Machine Maintenance -')) {
+        name = purpose.split('Factory Machine Maintenance -').last.split('(').first.trim();
+      } else if (purpose.contains('Asset Expense -')) {
+        name = purpose.split('Asset Expense -').last.split('(').first.trim();
+      }
+    }
+
+    if (name.isEmpty) {
+      final fallbackCat = (txn['category'] ?? '').toString().trim();
+      final fallbackMod = (txn['module'] ?? '').toString().trim();
+      name = fallbackCat.isNotEmpty ? fallbackCat : (fallbackMod.isNotEmpty ? '$fallbackMod Account' : 'Other Entity');
+    }
+
+    return (label: label, name: name);
+  }
+
+  void _showSourceDetailPopup(
+    BuildContext parentCtx,
+    Map<String, dynamic>? sourceDetail,
+    Map<String, dynamic> txn,
+    IconData icon,
+    MaterialColor color,
+  ) {
+    final title = (sourceDetail?['source_title']?.toString().trim().isNotEmpty ?? false)
+        ? sourceDetail!['source_title'].toString()
+        : 'Source Details (#${txn['source_record_id'] ?? txn['id'] ?? '-'})';
+    final List<Map<String, dynamic>> fields = ((sourceDetail?['fields'] as List?) ?? [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final List<Map<String, dynamic>> items = ((sourceDetail?['items'] as List?) ?? [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+
+    showDialog(
+      context: parentCtx,
+      builder: (dlgCtx) => AlertDialog(
+        titlePadding: const EdgeInsets.fromLTRB(20, 16, 12, 8),
+        contentPadding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+        title: Row(
+          children: [
+            Icon(icon, color: color.shade700, size: 22),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                title,
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ),
+            ),
+            IconButton(
+              icon: const Icon(Icons.close, size: 20),
+              onPressed: () => Navigator.pop(dlgCtx),
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 440,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Divider(height: 12),
+                if (fields.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 12),
+                    child: Text('No additional source details available.', style: TextStyle(color: Colors.grey)),
+                  )
+                else
+                  ...fields.map((f) => _buildDetailRow(
+                        (f['label'] ?? '').toString(),
+                        (f['value'] ?? '—').toString(),
+                      )),
+                if (items.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  const Divider(height: 12),
+                  Text(
+                    'Items (${items.length})',
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                  ),
+                  const SizedBox(height: 6),
+                  ...items.map((it) {
+                    final nm = (it['name'] ?? 'Item').toString();
+                    final qty = (it['qty'] ?? '').toString().trim();
+                    final amt = (it['amount'] ?? '').toString();
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 3),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.fiber_manual_record, size: 7, color: Colors.teal),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              qty.isNotEmpty ? '$nm (Qty: $qty)' : nm,
+                              style: const TextStyle(fontSize: 12.5),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            amt,
+                            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+                ],
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dlgCtx),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
   }
 
   void _showTransactionDetailsModal(Map<String, dynamic> txn) {
@@ -2700,7 +2934,13 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
     final balanceAfter = (txn['balance_after'] as num?)?.toDouble();
     final isReversed = (txn['description']?.toString().contains('[REVERSED]') ?? false) || txn['source_section'] == 'REVERSAL';
     final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+    final api = Provider.of<ApiService>(context, listen: false);
     final sym = FormatService.currencySymbol;
+
+    final int? txnIdInt = txn['id'] is int ? txn['id'] as int : int.tryParse(txn['id']?.toString() ?? '');
+    final Future<Map<String, dynamic>?> sourceDetailFuture = txnIdInt != null
+        ? api.getTransactionSourceDetail(txnIdInt)
+        : Future<Map<String, dynamic>?>.value(null);
 
     Map<String, dynamic>? detailMap;
     final rawDetailStr = (txn['detail'] ?? '').toString().trim();
@@ -2711,9 +2951,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
       } catch (_) {}
     }
 
-    final counterparty = _resolveTransactionCounterparty(txn, detailMap);
-    final paymentFrom = isDebit ? account : counterparty;
-    final paymentTo = isDebit ? counterparty : account;
+    final fallbackPartyInfo = _resolvePartyInfo(txn, detailMap, sourceDef.moduleKey);
     final cleanDetails = _formatLedgerDetailsText(txn);
     final rawDescription = (txn['description'] ?? '').toString().trim();
     final paymentMode = (txn['payment_mode'] ?? detailMap?['payment_mode'] ?? txn['reference'] ?? '').toString().trim();
@@ -2730,117 +2968,127 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
           maxChildSize: 0.95,
           expand: false,
           builder: (context, scrollCtrl) {
-            return SingleChildScrollView(
-              controller: scrollCtrl,
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 40,
-                      height: 4,
-                      decoration: BoxDecoration(color: Colors.grey.shade300, borderRadius: BorderRadius.circular(2)),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  // Header with Status & Credit/Debit Amount Badge
-                  SizedBox(
-                    width: double.infinity,
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(sourceDef.icon, color: sourceDef.color.shade800, size: 22),
-                            const SizedBox(width: 8),
-                            const Text(
-                              'Transaction Details',
-                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
-                            ),
-                          ],
-                        ),
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: isReversed ? Colors.red.shade100 : Colors.green.shade50,
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                isReversed ? 'REVERSED' : 'POSTED',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  color: isReversed ? Colors.red.shade900 : Colors.green.shade800,
-                                  fontSize: 11,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: isDebit ? Colors.red.shade50 : Colors.green.shade50,
-                                borderRadius: BorderRadius.circular(6),
-                                border: Border.all(color: isDebit ? Colors.red.shade200 : Colors.green.shade200),
-                              ),
-                              child: Text(
-                                isDebit
-                                    ? 'DEBIT (-$sym${amount.toStringAsFixed(2)})'
-                                    : 'CREDIT (+$sym${amount.toStringAsFixed(2)})',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  color: isDebit ? Colors.red.shade700 : Colors.green.shade700,
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  const Divider(),
+            return FutureBuilder<Map<String, dynamic>?>(
+              future: sourceDetailFuture,
+              builder: (fbCtx, snap) {
+                final sourceDetail = snap.data;
+                final apiPartyName = (sourceDetail?['party_name'] ?? '').toString().trim();
+                final apiPartyLabel = (sourceDetail?['party_label'] ?? '').toString().trim();
+                final resolvedPartyLabel = apiPartyLabel.isNotEmpty ? apiPartyLabel : fallbackPartyInfo.label;
+                final resolvedPartyName = apiPartyName.isNotEmpty ? apiPartyName : fallbackPartyInfo.name;
+                final paymentFrom = isDebit ? account : resolvedPartyName;
+                final paymentTo = isDebit ? resolvedPartyName : account;
 
-                  // Core Transaction Fields
-                  _buildDetailRow('Transaction ID', '#${txn['id'] ?? '-'}'),
-                  _buildDetailRow('Date', FormatService.formatDate(txn['txn_date'] ?? '-')),
-                  _buildDetailRow('Details', cleanDetails),
-                  _buildDetailRow('Description', rawDescription.isNotEmpty ? rawDescription : '—'),
-                  _buildDetailRow('Payment From', paymentFrom),
-                  _buildDetailRow('Payment To', paymentTo),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        SizedBox(
-                          width: 130,
-                          child: Text(
-                            isDebit ? 'Debit Amount:' : 'Credit Amount:',
-                            style: TextStyle(color: Colors.grey.shade600, fontWeight: FontWeight.w500, fontSize: 13),
-                          ),
+                return SingleChildScrollView(
+                  controller: scrollCtrl,
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 40,
+                          height: 4,
+                          decoration: BoxDecoration(color: Colors.grey.shade300, borderRadius: BorderRadius.circular(2)),
                         ),
-                        Expanded(
-                          child: Text(
-                            '${isDebit ? 'Debit (-' : 'Credit (+'}$sym${amount.toStringAsFixed(2)})',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 13.5,
-                              color: isDebit ? Colors.red.shade700 : Colors.green.shade700,
+                      ),
+                      const SizedBox(height: 16),
+                      // Header with Status & +/- Amount Badge
+                      SizedBox(
+                        width: double.infinity,
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(sourceDef.icon, color: sourceDef.color.shade800, size: 22),
+                                const SizedBox(width: 8),
+                                const Text(
+                                  'Transaction Details',
+                                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
+                                ),
+                              ],
                             ),
-                          ),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: isReversed ? Colors.red.shade100 : Colors.green.shade50,
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    isReversed ? 'REVERSED' : 'POSTED',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: isReversed ? Colors.red.shade900 : Colors.green.shade800,
+                                      fontSize: 11,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: isDebit ? Colors.red.shade50 : Colors.green.shade50,
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(color: isDebit ? Colors.red.shade200 : Colors.green.shade200),
+                                  ),
+                                  child: Text(
+                                    '${isDebit ? '-' : '+'}$sym${amount.toStringAsFixed(2)}',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: isDebit ? Colors.red.shade700 : Colors.green.shade700,
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
-                  ),
+                      ),
+                      const SizedBox(height: 12),
+                      const Divider(),
+
+                      // Core Transaction Fields
+                      _buildDetailRow('Transaction ID', '#${txn['id'] ?? '-'}'),
+                      _buildDetailRow('Date', FormatService.formatDate(txn['txn_date'] ?? '-')),
+                      _buildDetailRow(resolvedPartyLabel, resolvedPartyName),
+                      _buildDetailRow('Details', cleanDetails),
+                      _buildDetailRow('Description', rawDescription.isNotEmpty ? rawDescription : '—'),
+                      _buildDetailRow('Payment From', paymentFrom),
+                      _buildDetailRow('Payment To', paymentTo),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            SizedBox(
+                              width: 130,
+                              child: Text(
+                                'Amount:',
+                                style: TextStyle(color: Colors.grey.shade600, fontWeight: FontWeight.w500, fontSize: 13),
+                              ),
+                            ),
+                            Expanded(
+                              child: Text(
+                                '${isDebit ? '-' : '+'}$sym${amount.toStringAsFixed(2)}',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13.5,
+                                  color: isDebit ? Colors.red.shade700 : Colors.green.shade700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                   _buildDetailRow(
                     'Balance',
                     balanceAfter != null ? '$sym${balanceAfter.toStringAsFixed(2)}' : '—',
@@ -2919,14 +3167,13 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                               ),
                               icon: const Icon(Icons.open_in_new, size: 14),
                               label: const Text('Open Source', style: TextStyle(fontSize: 11)),
-                              onPressed: () {
-                                Navigator.pop(ctx);
-                                TransactionSourceRegistry.navigateToSourceRecord(
-                                  context,
-                                  txn,
-                                  onRefresh: _loadData,
-                                );
-                              },
+                              onPressed: () => _showSourceDetailPopup(
+                                ctx,
+                                sourceDetail,
+                                txn,
+                                sourceDef.icon,
+                                sourceDef.color,
+                              ),
                             ),
                           ],
                         ),
@@ -3183,6 +3430,8 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                   ),
                 ],
               ),
+            );
+              },
             );
           },
         );

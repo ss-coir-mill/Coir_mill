@@ -21023,6 +21023,24 @@ class ApiService {
     } catch (_) {}
     return null;
   }
+
+  Future<Map<String, dynamic>?> getTransactionSourceDetail(int txnId) async {
+    try {
+      await initBaseUrl();
+      var headers = await _getAuthHeadersWithCompany();
+      final uri = Uri.parse('$_baseUrl/ledger/transactions/$txnId/source-detail');
+      var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+        headers = await _getAuthHeadersWithCompany();
+        res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      }
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map) return Map<String, dynamic>.from(decoded);
+      }
+    } catch (_) {}
+    return null;
+  }
 }
 
 
