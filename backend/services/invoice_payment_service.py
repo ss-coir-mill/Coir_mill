@@ -365,6 +365,8 @@ def compute_gst_invoice_financials(inv: models.GstInvoice) -> Dict[str, Any]:
     raw_status = str(inv.status or "").strip().lower()
     if raw_status in EXCLUDED_STATUSES:
         status = inv.status
+    elif grand_p > 0 and paid_p > grand_p + 1:
+        status = "Overpaid"
     elif outstanding_p <= 1 and grand_p > 0:
         status = "Paid"
     elif paid_p > 1:
@@ -560,7 +562,9 @@ def _sync_sale_order_from_gst_invoices(db: Session, sale_id: Optional[int], comp
 
     orig_total_p = max_grand_p if max_grand_p > 0 else to_paise(sale.total_amount)
     rem_p = max(0, orig_total_p - cum_paid_p - sum_disc_p)
-    if rem_p <= 1 and orig_total_p > 0:
+    if orig_total_p > 0 and cum_paid_p > orig_total_p + 1:
+        status = "Overpaid"
+    elif rem_p <= 1 and orig_total_p > 0:
         status = "Paid"
     elif cum_paid_p > 1:
         status = "Partial"
@@ -572,6 +576,349 @@ def _sync_sale_order_from_gst_invoices(db: Session, sale_id: Optional[int], comp
     sale.payment_status = status
     if last_gi and last_gi.payment_account:
         sale.payment_account = last_gi.payment_account
+
+
+TERMINAL_EXCLUDED_INVOICE_STATUSES = {
+    "cancelled",
+    "void",
+    "reversed",
+    "deleted",
+    "rejected",
+}
+
+
+def sync_gst_invoice_from_sales_order(
+    db: Session,
+    sale_order: models.Invoice,
+    *,
+    company_id: int,
+    current_user: Optional[models.User] = None,
+    reg_db: Optional[Session] = None,
+) -> Optional[models.GstInvoice]:
+    """
+    Synchronizes an existing linked `GstInvoice` (+ `GstInvoiceItem`s) when its parent
+    Sales Order (`models.Invoice`) is edited, inside the caller's database transaction.
+    Preserves invoice identity/number, recorded payment history, payment references,
+    GST rates, HSN codes, and freight/loading settings while updating line items and totals.
+    """
+    ensure_payment_management_schema(db)
+
+    linked_all = (
+        db.query(models.GstInvoice)
+        .filter(
+            models.GstInvoice.sale_id == sale_order.id,
+            (models.GstInvoice.company_id == company_id) | (models.GstInvoice.company_id.is_(None)),
+        )
+        .order_by(models.GstInvoice.id.asc())
+        .all()
+    )
+    active = [
+        gi
+        for gi in linked_all
+        if str(gi.status or "").strip().lower() not in TERMINAL_EXCLUDED_INVOICE_STATUSES
+    ]
+    if not active:
+        return None
+
+    if len(active) > 1:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "This Sales Order is linked to multiple Sales Invoices. "
+                "Edit the individual Sales Invoices directly so split billing and payment allocations stay accurate."
+            ),
+        )
+
+    gi = active[0]
+    VerificationLockGuard.check_mutation_allowed(
+        db=db, current_user=current_user, entity_type="gst_invoices", entity_id=gi.id
+    ) if current_user is not None else None
+
+    old_items = (
+        db.query(models.GstInvoiceItem)
+        .filter(models.GstInvoiceItem.invoice_id == gi.id)
+        .order_by(models.GstInvoiceItem.s_no.asc())
+        .all()
+    )
+    before_state = {
+        "invoice_no": gi.invoice_no,
+        "subtotal": float(gi.subtotal or 0.0),
+        "taxable_amount": float(gi.taxable_amount or 0.0),
+        "cgst_amount": float(gi.cgst_amount or 0.0),
+        "sgst_amount": float(gi.sgst_amount or 0.0),
+        "igst_amount": float(gi.igst_amount or 0.0),
+        "round_off": float(gi.round_off or 0.0),
+        "grand_total": float(gi.grand_total or 0.0),
+        "paid_amount": float(gi.paid_amount or 0.0),
+        "balance_amount": float(gi.balance_amount or 0.0),
+        "status": gi.status,
+    }
+
+    if getattr(sale_order, "date", None) is not None:
+        dt_val = sale_order.date
+        gi.sale_order_date = (
+            dt_val.strftime("%d/%m/%Y") if hasattr(dt_val, "strftime") else format_display_date(str(dt_val))
+        )
+
+    sale_items = list(getattr(sale_order, "items", None) or [])
+    is_inter = bool(int(gi.is_inter_state or 0)) or any(
+        float(it.igst_rate or 0.0) > 0 for it in old_items
+    )
+
+    total_item_subtotal = 0.0
+    total_cgst = 0.0
+    total_sgst = 0.0
+    total_igst = 0.0
+    sum_so_item_amounts = 0.0
+
+    if sale_items:
+        used_old_indices: set[int] = set()
+        new_gst_items: List[models.GstInvoiceItem] = []
+
+        for idx, so_it in enumerate(sale_items, start=1):
+            prod = (
+                db.query(models.Product)
+                .filter(models.Product.id == so_it.product_id)
+                .first()
+                if getattr(so_it, "product_id", None)
+                else None
+            )
+            desc = (prod.name if prod and prod.name else f"Item #{idx}").strip()
+            sub_id = getattr(so_it, "sub_type_id", None)
+            sub_name = getattr(so_it, "sub_type_name", None)
+            if sub_id and not sub_name:
+                sub_obj = db.query(models.ProductSubType).filter(models.ProductSubType.id == sub_id).first()
+                if sub_obj:
+                    sub_name = sub_obj.name
+
+            # Match existing GST item metadata (HSN, GST rate, line discount)
+            matched_old: Optional[models.GstInvoiceItem] = None
+            for o_idx, old_it in enumerate(old_items):
+                if o_idx in used_old_indices:
+                    continue
+                if sub_id is not None and getattr(old_it, "sub_type_id", None) == sub_id and (old_it.description or "").strip().lower() == desc.lower():
+                    matched_old = old_it
+                    used_old_indices.add(o_idx)
+                    break
+            if matched_old is None:
+                for o_idx, old_it in enumerate(old_items):
+                    if o_idx in used_old_indices:
+                        continue
+                    if (old_it.description or "").strip().lower() == desc.lower():
+                        matched_old = old_it
+                        used_old_indices.add(o_idx)
+                        break
+            if matched_old is None and len(sale_items) == 1 and len(old_items) == 1 and 0 not in used_old_indices:
+                matched_old = old_items[0]
+                used_old_indices.add(0)
+
+            hsn_val = (
+                (matched_old.hsn if matched_old and matched_old.hsn else "")
+                or (getattr(prod, "hsn_code", None) if prod else "")
+                or ""
+            )
+            item_disc = round(float(matched_old.discount or 0.0), 2) if matched_old else 0.0
+            if matched_old is not None:
+                item_gst_rate = round(
+                    float(matched_old.cgst_rate or 0.0)
+                    + float(matched_old.sgst_rate or 0.0)
+                    + float(matched_old.igst_rate or 0.0),
+                    4,
+                )
+            else:
+                prod_gst = float(getattr(prod, "gst_rate", 0.0) or 0.0) if prod else 0.0
+                item_gst_rate = prod_gst if prod_gst > 0 else float(gi.gst_rate or 0.0)
+
+            line_amount = round(float(so_it.amount or 0.0), 2)
+            sum_so_item_amounts += line_amount
+            item_taxable = round(max(0.0, line_amount - item_disc), 2)
+            tax_amt = item_taxable * (item_gst_rate / 100.0)
+            if is_inter:
+                cgst_r, sgst_r, igst_r = 0.0, 0.0, item_gst_rate
+                cgst_a, sgst_a, igst_a = 0.0, 0.0, tax_amt
+            else:
+                cgst_r, sgst_r, igst_r = item_gst_rate / 2.0, item_gst_rate / 2.0, 0.0
+                cgst_a, sgst_a, igst_a = tax_amt / 2.0, tax_amt / 2.0, 0.0
+
+            item_total = round(item_taxable + cgst_a + sgst_a + igst_a, 2)
+            total_item_subtotal += item_taxable
+            total_cgst += cgst_a
+            total_sgst += sgst_a
+            total_igst += igst_a
+
+            sec_qty_val = getattr(so_it, "secondary_quantity", None)
+            new_gst_items.append(
+                models.GstInvoiceItem(
+                    company_id=gi.company_id or company_id,
+                    invoice_id=gi.id,
+                    s_no=idx,
+                    description=desc,
+                    hsn=hsn_val,
+                    qty=float(so_it.quantity or 0.0),
+                    rate=float(so_it.price_per_unit or 0.0),
+                    amount=line_amount,
+                    unit=so_it.unit_type or (prod.primary_unit if prod and prod.primary_unit else "") or "KG",
+                    discount=item_disc,
+                    taxable_amount=item_taxable,
+                    cgst_rate=round(cgst_r, 4),
+                    cgst_amount=round(cgst_a, 4),
+                    sgst_rate=round(sgst_r, 4),
+                    sgst_amount=round(sgst_a, 4),
+                    igst_rate=round(igst_r, 4),
+                    igst_amount=round(igst_a, 4),
+                    item_total=item_total,
+                    unit_type=so_it.unit_type or (prod.primary_unit if prod and prod.primary_unit else "") or "KG",
+                    secondary_quantity=(
+                        f"{sec_qty_val:g}" if isinstance(sec_qty_val, (int, float)) else (str(sec_qty_val) if sec_qty_val is not None else "")
+                    ),
+                    secondary_unit=getattr(so_it, "secondary_unit", None) or "",
+                    sub_type_id=sub_id,
+                    sub_type_name=sub_name,
+                )
+            )
+
+        db.query(models.GstInvoiceItem).filter(models.GstInvoiceItem.invoice_id == gi.id).delete()
+        for new_it in new_gst_items:
+            db.add(new_it)
+    elif len(old_items) == 1:
+        # Order edited with total_amount only (no InvoiceItem rows): sync the single GST item proportionally
+        only_it = old_items[0]
+        new_sub = round(float(sale_order.total_amount or 0.0), 2)
+        qty_v = float(only_it.qty or 0.0)
+        only_it.amount = new_sub
+        if qty_v > 0:
+            only_it.rate = round(new_sub / qty_v, 4)
+        item_disc = round(float(only_it.discount or 0.0), 2)
+        item_taxable = round(max(0.0, new_sub - item_disc), 2)
+        item_gst_rate = float(only_it.cgst_rate or 0.0) + float(only_it.sgst_rate or 0.0) + float(only_it.igst_rate or 0.0)
+        tax_amt = item_taxable * (item_gst_rate / 100.0)
+        if is_inter:
+            cgst_a, sgst_a, igst_a = 0.0, 0.0, tax_amt
+        else:
+            cgst_a, sgst_a, igst_a = tax_amt / 2.0, tax_amt / 2.0, 0.0
+        only_it.taxable_amount = item_taxable
+        only_it.cgst_amount = round(cgst_a, 4)
+        only_it.sgst_amount = round(sgst_a, 4)
+        only_it.igst_amount = round(igst_a, 4)
+        only_it.item_total = round(item_taxable + cgst_a + sgst_a + igst_a, 2)
+        total_item_subtotal = item_taxable
+        total_cgst = cgst_a
+        total_sgst = sgst_a
+        total_igst = igst_a
+    else:
+        total_item_subtotal = round(float(sale_order.total_amount or 0.0), 2)
+        g_rate = float(gi.gst_rate or 0.0)
+        tax_amt = total_item_subtotal * (g_rate / 100.0)
+        if is_inter:
+            total_igst = tax_amt
+        else:
+            total_cgst = tax_amt / 2.0
+            total_sgst = tax_amt / 2.0
+
+    fb_low = str(gi.freight_paid_by or "Buyer").strip().lower()
+    charges_enabled = fb_low != "none"
+    eff_load = round(float(gi.loading_charges or 0.0), 2) if charges_enabled else 0.0
+    eff_freight = round(float(gi.freight_charges or 0.0), 2) if charges_enabled else 0.0
+    transport = eff_load + eff_freight
+    add_charges = fb_low == "seller"
+    deduct_charges = fb_low == "buyer"
+
+    taxable_amount = round(total_item_subtotal + (transport if add_charges else 0.0), 2)
+    freight_gst_rate = float(gi.gst_rate or 0.0)
+    if add_charges and transport > 0 and freight_gst_rate > 0:
+        f_tax = transport * (freight_gst_rate / 100.0)
+        if is_inter:
+            total_igst += f_tax
+        else:
+            total_cgst += f_tax / 2.0
+            total_sgst += f_tax / 2.0
+
+    gst_sum = total_cgst + total_sgst + total_igst
+    if add_charges:
+        raw_total = total_item_subtotal + transport + gst_sum
+    elif deduct_charges:
+        raw_total = max(0.0, total_item_subtotal + gst_sum - transport)
+    else:
+        raw_total = total_item_subtotal + gst_sum
+
+    from services.rounding_service import resolve_invoice_total_with_rule
+
+    # Preserve manual Sales Order total override when there is no extra tax/freight adjustment
+    so_total_val = round(float(sale_order.total_amount or 0.0), 2)
+    auto_gt, auto_ro = resolve_invoice_total_with_rule(
+        reg_db,
+        gi.company_id or company_id,
+        is_purchase=False,
+        payload={"raw_total": raw_total, "apply_round_off": True},
+        fallback_raw_total=raw_total,
+    )
+    if (
+        sale_items
+        and abs(sum_so_item_amounts - so_total_val) > 0.01
+        and abs(raw_total - sum_so_item_amounts) < 0.01
+        and gst_sum < 0.01
+        and transport < 0.01
+    ):
+        resolved_gt = so_total_val
+        resolved_ro = round(resolved_gt - raw_total, 2)
+    else:
+        resolved_gt, resolved_ro = auto_gt, auto_ro
+
+    # Enforce existing payment-history guard BEFORE modifying balances
+    rec_paid_p, _rec_disc_p, pay_cnt = validate_invoice_edit_against_payment_history(
+        db,
+        is_purchase=False,
+        invoice_id=gi.id,
+        new_grand_total=resolved_gt,
+        new_paid_amount=float(gi.paid_amount or 0.0),
+        new_discount=float(gi.discount or 0.0),
+        company_id=gi.company_id or company_id,
+    )
+
+    gi.subtotal = round(total_item_subtotal, 2)
+    gi.taxable_amount = round(taxable_amount, 2)
+    gi.cgst_amount = round(total_cgst, 2)
+    gi.sgst_amount = round(total_sgst, 2)
+    gi.igst_amount = round(total_igst, 2)
+    gi.round_off = round(resolved_ro, 2)
+    gi.grand_total = round(resolved_gt, 2)
+
+    fin = compute_gst_invoice_financials(gi)
+    gi.balance_amount = fin["outstanding_balance"]
+    if str(gi.status or "").strip().lower() != "draft":
+        gi.status = fin["status"]
+
+    db.flush()
+
+    if current_user is not None:
+        VerificationLockGuard.apply_post_mutation_transition("gst_invoices", gi.id)
+        GovernanceAuditHook.record_audit(
+            db=db,
+            actor=current_user,
+            action="UPDATE",
+            entity_type="gst_invoices",
+            entity_id=gi.id,
+            company_id=gi.company_id or company_id,
+            organisation_id=getattr(current_user, "organization_id", None),
+            before_state=before_state,
+            after_state={
+                "invoice_no": gi.invoice_no,
+                "synced_from_sale_order_id": sale_order.id,
+                "subtotal": gi.subtotal,
+                "taxable_amount": gi.taxable_amount,
+                "cgst_amount": gi.cgst_amount,
+                "sgst_amount": gi.sgst_amount,
+                "igst_amount": gi.igst_amount,
+                "round_off": gi.round_off,
+                "grand_total": gi.grand_total,
+                "paid_amount": gi.paid_amount,
+                "balance_amount": gi.balance_amount,
+                "status": gi.status,
+                "recorded_payment_total": from_paise(rec_paid_p),
+                "payment_history_count": pay_cnt,
+            },
+        )
+    return gi
 
 
 def resolve_eligible_purchase_invoices(

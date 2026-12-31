@@ -561,6 +561,8 @@ class _SalesListTabState extends State<SalesListTab> {
     switch (status) {
       case 'Paid':
         return Colors.green;
+      case 'Overpaid':
+        return Colors.blue.shade700;
       case 'Partial':
         return Colors.orange;
       default:
@@ -2954,15 +2956,6 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
       'date': _selectedDate.toIso8601String(),
     };
 
-    if (_isEdit) {
-      final inv = widget.invoice!;
-      if (inv['paid_amount'] != null) payload['paid_amount'] = inv['paid_amount'];
-      if (inv['discount'] != null) payload['discount'] = inv['discount'];
-      if (inv['payment_status'] != null) payload['payment_status'] = inv['payment_status'];
-      if (inv['payment_date'] != null) payload['payment_date'] = inv['payment_date'];
-      if (inv['payment_account'] != null) payload['payment_account'] = inv['payment_account'];
-    }
-
     setState(() {
       _isSaving = true;
       _errorMessage = null;
@@ -3524,6 +3517,67 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
                   color: Colors.green,
                 ),
               ),
+              if (_isEdit) ...[
+                Builder(
+                  builder: (_) {
+                    final double existingPaid =
+                        (widget.invoice?['paid_amount'] as num?)?.toDouble() ?? 0.0;
+                    final double existingDiscount =
+                        (widget.invoice?['discount'] as num?)?.toDouble() ?? 0.0;
+                    final double rawOutstanding =
+                        total - existingPaid - existingDiscount;
+                    final double outstanding =
+                        rawOutstanding > 0.01 ? rawOutstanding : 0.0;
+                    final double overpaid =
+                        (total > 0 && existingPaid > total + 0.01)
+                            ? (existingPaid - total)
+                            : 0.0;
+                    if (existingPaid <= 0.0 && existingDiscount <= 0.0) {
+                      return const SizedBox.shrink();
+                    }
+                    return Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            "Already Paid: ${FormatService.currencySymbol}${existingPaid.toStringAsFixed(2)}",
+                            key: const Key('so_already_paid_text'),
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.blueGrey.shade700,
+                            ),
+                          ),
+                          if (existingDiscount > 0.01)
+                            Text(
+                              "Discount: ${FormatService.currencySymbol}${existingDiscount.toStringAsFixed(2)}",
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: Colors.blueGrey.shade600,
+                              ),
+                            ),
+                          Text(
+                            overpaid > 0.01
+                                ? "Overpaid by: ${FormatService.currencySymbol}${overpaid.toStringAsFixed(2)} (Payments preserved)"
+                                : "Updated Outstanding: ${FormatService.currencySymbol}${outstanding.toStringAsFixed(2)}",
+                            key: const Key('so_outstanding_text'),
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: overpaid > 0.01
+                                  ? Colors.blue.shade700
+                                  : (outstanding <= 0.01
+                                      ? Colors.green.shade700
+                                      : Colors.deepOrange.shade700),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ],
               if (FormatService.isSalesTotalEditable) ...[
                 const SizedBox(height: 8),
                 TextFormField(

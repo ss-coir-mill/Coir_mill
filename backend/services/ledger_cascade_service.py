@@ -326,7 +326,27 @@ def upsert_linked_ledger_transaction(
 ) -> Optional[models.Transaction]:
     """Creates, updates, or removes the Daily Ledger transaction linked to an originating module record."""
     rel_id = related_record_id if related_record_id is not None else source_record_id
-    if source_txn_type:
+    if source_module == "SALES" and source_txn_type in ("SALE_RECEIPT", "SALES_ORDER_PAYMENT"):
+        sales_txn_types = ("SALE_RECEIPT", "SALES_ORDER_PAYMENT")
+        match_clauses = [
+            and_(
+                models.Transaction.source_module == "SALES",
+                models.Transaction.source_record_id == source_record_id,
+                or_(
+                    models.Transaction.source_transaction_type.in_(sales_txn_types),
+                    models.Transaction.source_transaction_type.is_(None),
+                ),
+            ),
+            and_(
+                models.Transaction.module == module,
+                models.Transaction.related_record_id == rel_id,
+                or_(
+                    models.Transaction.source_transaction_type.is_(None),
+                    models.Transaction.source_transaction_type.in_(sales_txn_types),
+                ),
+            ),
+        ]
+    elif source_txn_type:
         match_clauses = [
             and_(
                 models.Transaction.source_module == source_module,
@@ -727,22 +747,36 @@ def cascade_delete_from_transaction(
     if (src_mod == "SALES" or mod == "SALES") and target_id:
         sale_inv = db.query(models.Invoice).filter(models.Invoice.id == target_id).first()
         if sale_inv:
-            remaining = db.query(models.Transaction).filter(
-                models.Transaction.id != txn.id,
-                or_(
-                    and_(models.Transaction.source_module == "SALES", models.Transaction.source_record_id == sale_inv.id),
-                    and_(models.Transaction.module == "Sales", models.Transaction.related_record_id == sale_inv.id),
-                ),
-            ).all()
-            rem_paid = round(sum(float(t.amount or 0.0) for t in remaining), 2)
-            sale_inv.paid_amount = rem_paid
-            net_total = max(0.0, float(sale_inv.total_amount or 0.0) - float(sale_inv.discount or 0.0))
-            if rem_paid >= net_total - 0.01 and net_total > 0:
-                sale_inv.payment_status = "Paid"
-            elif rem_paid > 0:
-                sale_inv.payment_status = "Partial"
+            from services.invoice_payment_service import EXCLUDED_STATUSES, _sync_sale_order_from_gst_invoices
+
+            linked_gst = [
+                gi
+                for gi in db.query(models.GstInvoice)
+                .filter(models.GstInvoice.sale_id == sale_inv.id)
+                .all()
+                if str(gi.status or "").strip().lower() not in EXCLUDED_STATUSES
+            ]
+            if linked_gst:
+                _sync_sale_order_from_gst_invoices(db, sale_inv.id, sale_inv.company_id or txn.company_id)
             else:
-                sale_inv.payment_status = "Unpaid"
+                remaining = db.query(models.Transaction).filter(
+                    models.Transaction.id != txn.id,
+                    or_(
+                        and_(models.Transaction.source_module == "SALES", models.Transaction.source_record_id == sale_inv.id),
+                        and_(models.Transaction.module == "Sales", models.Transaction.related_record_id == sale_inv.id),
+                    ),
+                ).all()
+                rem_paid = round(sum(float(t.amount or 0.0) for t in remaining), 2)
+                sale_inv.paid_amount = rem_paid
+                net_total = max(0.0, float(sale_inv.total_amount or 0.0) - float(sale_inv.discount or 0.0))
+                if rem_paid > net_total + 0.01 and net_total > 0:
+                    sale_inv.payment_status = "Overpaid"
+                elif rem_paid >= net_total - 0.01 and net_total > 0:
+                    sale_inv.payment_status = "Paid"
+                elif rem_paid > 0:
+                    sale_inv.payment_status = "Partial"
+                else:
+                    sale_inv.payment_status = "Unpaid"
             result["cascaded_module"] = "SALES"
         return result
 
@@ -992,24 +1026,38 @@ def cascade_update_from_transaction(
     if (src_mod == "SALES" or mod == "SALES") and target_id:
         sale_inv = db.query(models.Invoice).filter(models.Invoice.id == target_id).first()
         if sale_inv:
-            linked_txns = db.query(models.Transaction).filter(
-                or_(
-                    and_(models.Transaction.source_module == "SALES", models.Transaction.source_record_id == sale_inv.id),
-                    and_(models.Transaction.module == "Sales", models.Transaction.related_record_id == sale_inv.id),
-                ),
-            ).all()
-            rem_paid = round(sum(float(t.amount or 0.0) for t in linked_txns), 2)
-            sale_inv.paid_amount = rem_paid
-            if new_acc_name:
-                sale_inv.payment_account = new_acc_name
-            sale_inv.payment_date = date_str
-            net_total = max(0.0, float(sale_inv.total_amount or 0.0) - float(sale_inv.discount or 0.0))
-            if rem_paid >= net_total - 0.01 and net_total > 0:
-                sale_inv.payment_status = "Paid"
-            elif rem_paid > 0:
-                sale_inv.payment_status = "Partial"
+            from services.invoice_payment_service import EXCLUDED_STATUSES, _sync_sale_order_from_gst_invoices
+
+            linked_gst = [
+                gi
+                for gi in db.query(models.GstInvoice)
+                .filter(models.GstInvoice.sale_id == sale_inv.id)
+                .all()
+                if str(gi.status or "").strip().lower() not in EXCLUDED_STATUSES
+            ]
+            if linked_gst:
+                _sync_sale_order_from_gst_invoices(db, sale_inv.id, sale_inv.company_id or txn.company_id)
             else:
-                sale_inv.payment_status = "Unpaid"
+                linked_txns = db.query(models.Transaction).filter(
+                    or_(
+                        and_(models.Transaction.source_module == "SALES", models.Transaction.source_record_id == sale_inv.id),
+                        and_(models.Transaction.module == "Sales", models.Transaction.related_record_id == sale_inv.id),
+                    ),
+                ).all()
+                rem_paid = round(sum(float(t.amount or 0.0) for t in linked_txns), 2)
+                sale_inv.paid_amount = rem_paid
+                if new_acc_name:
+                    sale_inv.payment_account = new_acc_name
+                sale_inv.payment_date = date_str
+                net_total = max(0.0, float(sale_inv.total_amount or 0.0) - float(sale_inv.discount or 0.0))
+                if rem_paid > net_total + 0.01 and net_total > 0:
+                    sale_inv.payment_status = "Overpaid"
+                elif rem_paid >= net_total - 0.01 and net_total > 0:
+                    sale_inv.payment_status = "Paid"
+                elif rem_paid > 0:
+                    sale_inv.payment_status = "Partial"
+                else:
+                    sale_inv.payment_status = "Unpaid"
             result["cascaded_module"] = "SALES"
         return result
 
