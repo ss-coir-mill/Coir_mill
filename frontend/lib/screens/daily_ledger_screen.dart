@@ -927,7 +927,11 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                           hasScrollBody: false,
                           child: Center(child: CircularProgressIndicator()),
                         )
-                      else
+                      else ...[
+                        if (visibleTransactions.isNotEmpty || visibleOpeningEntries.isNotEmpty)
+                          SliverToBoxAdapter(
+                            child: _buildLedgerTableHeader(),
+                          ),
                         SliverList(
                           delegate: SliverChildBuilderDelegate(
                             (context, index) {
@@ -941,6 +945,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                             childCount: visibleTransactions.length + visibleOpeningEntries.length,
                           ),
                         ),
+                      ],
                       if (!_isLoading)
                         SliverToBoxAdapter(
                           child: Container(
@@ -1623,6 +1628,37 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
     );
   }
 
+  Widget _buildLedgerTableHeader() {
+    const headerStyle = TextStyle(
+      fontSize: 11.5,
+      fontWeight: FontWeight.bold,
+      color: Color(0xFF334155),
+      letterSpacing: 0.2,
+    );
+    return Container(
+      key: const Key('daily_ledger_table_header'),
+      margin: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.blueGrey.shade50,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
+        border: Border.all(color: Colors.grey.shade300),
+      ),
+      child: const Row(
+        children: [
+          SizedBox(width: 28),
+          SizedBox(width: 82, child: Text('Date', style: headerStyle)),
+          SizedBox(width: 8),
+          Expanded(flex: 5, child: Text('Details', style: headerStyle)),
+          SizedBox(width: 8),
+          Expanded(flex: 3, child: Align(alignment: Alignment.centerRight, child: Text('Amount', style: headerStyle))),
+          SizedBox(width: 8),
+          Expanded(flex: 3, child: Align(alignment: Alignment.centerRight, child: Text('Balance', style: headerStyle))),
+        ],
+      ),
+    );
+  }
+
   Widget _buildOpeningBalanceRow(Map<String, dynamic> entry) {
     final accName = (entry['payment_account'] ?? 'Account').toString();
     final periodLabel = _activePeriod?['name']?.toString() ?? '';
@@ -1631,117 +1667,77 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
     final balAfter = (entry['balance_after'] as num?)?.toDouble() ?? signedAmt;
     final isDebit = (entry['txn_type'] ?? 'Credit').toString().toLowerCase() == 'debit';
     final txnDate = (entry['txn_date'] ?? '').toString();
-    final dirLabel = (entry['direction_label'] ?? (isDebit ? 'Cr (Overdraft)' : 'Dr (Balance)')).toString();
-    final srcType = (entry['opening_source_type'] ?? '').toString();
+    final sym = FormatService.currencySymbol;
+    final title = periodLabel.isNotEmpty
+        ? 'Opening Balance • $accName ($periodLabel)'
+        : 'Opening Balance • $accName';
 
-    return Card(
+    return Container(
       key: Key('daily_ledger_opening_card_${accName.toLowerCase().replaceAll(' ', '_')}'),
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-      elevation: 1.5,
-      color: Colors.indigo.shade50,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
-        side: BorderSide(color: Colors.indigo.shade200),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Wrap(
-              spacing: 6,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: Colors.indigo.shade700,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.flag_outlined, size: 13, color: Colors.white),
-                      SizedBox(width: 4),
-                      Text(
-                        'Opening Balance',
-                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white),
-                      ),
-                    ],
-                  ),
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: isDebit ? Colors.red.shade50 : Colors.green.shade50,
-                    borderRadius: BorderRadius.circular(4),
-                    border: Border.all(color: isDebit ? Colors.red.shade200 : Colors.green.shade200),
-                  ),
-                  child: Text(
-                    dirLabel,
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.bold,
-                      color: isDebit ? Colors.red.shade800 : Colors.green.shade800,
-                    ),
-                  ),
-                ),
-                if (srcType == 'carry_forward')
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: Colors.teal.shade50,
-                      borderRadius: BorderRadius.circular(4),
-                      border: Border.all(color: Colors.teal.shade200),
-                    ),
-                    child: Text(
-                      'Carried Forward',
-                      style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: Colors.teal.shade800),
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Text(
-              periodLabel.isNotEmpty
-                  ? 'Opening Balance • $accName ($periodLabel)'
-                  : 'Opening Balance • $accName',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.indigo.shade900),
-            ),
-            const SizedBox(height: 4),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    txnDate.isNotEmpty
-                        ? 'As of ${FormatService.formatDate(txnDate, fallback: txnDate)} | Opening A/C: $accName'
-                        : 'Opening A/C: $accName',
-                    style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
-                  ),
-                ),
-                Wrap(
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(
-                      'Bal: ${FormatService.currencySymbol}${balAfter.toStringAsFixed(2)}',
-                      style: TextStyle(fontSize: 11, color: Colors.grey.shade700, fontStyle: FontStyle.italic),
-                    ),
-                    const Text(' | ', style: TextStyle(color: Colors.grey)),
-                    Text(
-                      '${isDebit ? "- " : ""}${FormatService.currencySymbol}${amt.toStringAsFixed(2)}',
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 14,
-                        color: isDebit ? Colors.red.shade700 : Colors.indigo.shade900,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ],
+      margin: const EdgeInsets.symmetric(horizontal: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.indigo.shade50,
+        border: Border(
+          left: BorderSide(color: Colors.grey.shade300),
+          right: BorderSide(color: Colors.grey.shade300),
+          bottom: BorderSide(color: Colors.indigo.shade200),
         ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          const SizedBox(width: 28),
+          SizedBox(
+            width: 82,
+            child: Text(
+              txnDate.isNotEmpty ? FormatService.formatDate(txnDate, fallback: txnDate) : '—',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.indigo.shade900),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            flex: 5,
+            child: Text(
+              title,
+              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: Colors.indigo.shade900),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            flex: 3,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: Text(
+                '${isDebit ? '-' : '+'}$sym${amt.toStringAsFixed(2)}',
+                textAlign: TextAlign.right,
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.bold,
+                  color: isDebit ? Colors.red.shade700 : Colors.green.shade700,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            flex: 3,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: Text(
+                '$sym${balAfter.toStringAsFixed(2)}',
+                textAlign: TextAlign.right,
+                maxLines: 1,
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: Colors.indigo.shade900),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -2260,545 +2256,374 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
     );
   }
 
-  Widget _buildTransactionRow(Map<String, dynamic> txn, int index) {
-    final date = txn['txn_date'] ?? '';
-    String purpose = txn['description'] ?? '${txn['module']} - ${txn['category']}';
-    
-    Map<String, dynamic>? detailMap;
-    final rawDetail = txn['detail']?.toString().trim() ?? '';
-    if (rawDetail.startsWith('{')) {
-      try {
-        final decoded = jsonDecode(rawDetail);
-        if (decoded is Map) {
-          detailMap = Map<String, dynamic>.from(decoded);
-        }
-      } catch (_) {}
+  Future<void> _openTransactionAttachment(Map<String, dynamic> txn) async {
+    final rawAttPath = (txn['attachment_path'] ?? '').toString().trim();
+    if (rawAttPath.isEmpty) return;
+    final attName = rawAttPath.split(RegExp(r'[/\\]')).last.isNotEmpty
+        ? rawAttPath.split(RegExp(r'[/\\]')).last
+        : 'attachment';
+    try {
+      final bytes = await ApiService().downloadMediaBytes(rawAttPath);
+      if (mounted) {
+        await DocumentCaptureHelper.viewDocumentBytes(
+          context,
+          bytes: bytes,
+          fileName: attName,
+          mimeType: DocumentCaptureHelper.inferMimeType(attName),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Unable to view attachment: $e'), backgroundColor: Colors.red),
+        );
+      }
     }
+  }
 
-    // Attempt to extract cleaner counterparty from party_name / description / detail
-    String counterparty = txn['module'] != null ? '${txn['module']} Account' : 'Other Entity';
-    final explicitPartyName = (txn['party_name'] ?? detailMap?['party_name'] ?? '').toString().trim();
-    final detailEmpName = detailMap?['employee_name']?.toString().trim() ?? '';
-    if (explicitPartyName.isNotEmpty) {
-      counterparty = explicitPartyName;
-    } else if (detailEmpName.isNotEmpty) {
-      counterparty = detailEmpName;
-    } else if (purpose.startsWith('Salary Payment - ')) {
-      counterparty = purpose.replaceFirst('Salary Payment - ', '').split(' (').first.trim();
-    } else if (purpose.startsWith('Payment & Advance - ')) {
-      counterparty = purpose.replaceFirst('Payment & Advance - ', '').split(' (').first.trim();
-    } else if (purpose.contains('Supplier:')) {
-      counterparty = purpose.split('Supplier:').last.trim();
-    } else if (purpose.contains('Client ID:')) {
-      counterparty = 'Client ${purpose.split('Client ID:').last.trim()}';
-    } else if (purpose.contains('Vehicle Maintenance -')) {
-      counterparty = 'Vehicle ${purpose.split('Vehicle Maintenance -').last.trim()}';
-    } else if (purpose.contains('Asset Maintenance -')) {
-      counterparty = 'Asset ${purpose.split('Asset Maintenance -').last.trim()}';
-    } else if (purpose.contains('Factory Machine Maintenance -')) {
-      counterparty = 'Factory Machine ${purpose.split('Factory Machine Maintenance -').last.trim()}';
-    } else if (purpose.contains('Asset Expense -')) {
-      counterparty = 'Asset ${purpose.split('Asset Expense -').last.trim()}';
-    } else {
-      final empMatch = RegExp(r'Emp ID:\s*(\d+)').firstMatch(purpose);
-      if (empMatch != null) {
-        final empId = empMatch.group(1);
-        if (_employeeNames.containsKey(empId)) {
-          counterparty = _employeeNames[empId]!;
-          purpose = purpose.replaceAll('Emp ID: $empId', counterparty);
-        }
+  Future<void> _exportSingleTransaction(Map<String, dynamic> txn) async {
+    final api = Provider.of<ApiService>(context, listen: false);
+    final rawDate = (txn['txn_date'] ?? '').toString().trim().split('T').first;
+    final dateStr = rawDate.isNotEmpty ? rawDate : DateFormat('yyyy-MM-dd').format(DateTime.now());
+    final txnId = txn['id']?.toString() ?? 'entry';
+    final range = DailyLedgerExportPeriodRange(
+      period: LedgerExportPeriod.specificDay,
+      fromDate: dateStr,
+      toDate: dateStr,
+      displayLabel: FormatService.formatDate(dateStr, fallback: dateStr),
+      periodTitle: 'Transaction #$txnId (${FormatService.formatDate(dateStr, fallback: dateStr)})',
+      fileSlug: 'txn_${txnId}_${dateStr.replaceAll('-', '')}',
+    );
+    try {
+      Map<String, dynamic> company = {};
+      try {
+        company = await api.getCompanyProfile() ?? {};
+      } catch (_) {}
+      final result = await DailyLedgerExportService().exportDailyLedger(
+        transactions: [txn],
+        range: range,
+        format: LedgerExportFormat.pdf,
+        company: company,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              kIsWeb
+                  ? 'Downloaded ${result.filename}'
+                  : 'Saved ${result.filename}',
+            ),
+            backgroundColor: Colors.teal.shade700,
+            action: (!kIsWeb && result.path.isNotEmpty)
+                ? SnackBarAction(
+                    label: 'Open',
+                    textColor: Colors.white,
+                    onPressed: () => PdfInvoiceService.openFile(result.path),
+                  )
+                : null,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Export failed: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  String _formatLedgerDetailsText(Map<String, dynamic> txn) {
+    String desc = (txn['description'] ?? '').toString().trim();
+    final category = (txn['category'] ?? '').toString().trim();
+    final module = (txn['module'] ?? '').toString().trim();
+    final remarks = (txn['remarks'] ?? '').toString().trim();
+
+    final empMatch = RegExp(r'Emp ID:\s*(\d+)').firstMatch(desc);
+    if (empMatch != null) {
+      final empId = empMatch.group(1);
+      if (_employeeNames.containsKey(empId)) {
+        desc = desc.replaceAll('Emp ID: $empId', _employeeNames[empId]!);
       }
     }
 
-    final advDedAmt = _asDouble(detailMap?['advance_deduction']) ?? 0.0;
-    final payBreakAmt = _asDouble(detailMap?['payment_amount']);
-    final hasAdvanceBreakdown = advDedAmt > 0;
-    
+    String stripLeadingLabel(String text, String label) {
+      if (label.isEmpty) return text;
+      final escaped = RegExp.escape(label);
+      final match = RegExp('^$escaped\\s*[-:|•]\\s*', caseSensitive: false).firstMatch(text);
+      if (match != null) {
+        final rest = text.substring(match.end).trim();
+        if (rest.isNotEmpty) return rest;
+      }
+      return text;
+    }
+
+    desc = stripLeadingLabel(desc, category);
+    desc = stripLeadingLabel(desc, module);
+
+    const boilerplatePrefixes = [
+      'General Expenses',
+      'General Expense',
+      'General Income',
+      'Employee Salary',
+      'Salary Payment',
+      'Payment & Advance',
+      'Employee Advance',
+      'Asset Maintenance',
+      'Vehicle Maintenance',
+      'Factory Machine Maintenance',
+      'Asset Expense',
+      'Sales Invoice',
+      'Purchase Invoice',
+      'GST Invoice',
+      'Raw Material Purchase',
+    ];
+    for (final prefix in boilerplatePrefixes) {
+      desc = stripLeadingLabel(desc, prefix);
+    }
+
+    final lowerDesc = desc.toLowerCase();
+    final isJustCategory = lowerDesc.isEmpty ||
+        (category.isNotEmpty && lowerDesc == category.toLowerCase()) ||
+        (module.isNotEmpty && lowerDesc == module.toLowerCase()) ||
+        boilerplatePrefixes.any((p) => lowerDesc == p.toLowerCase());
+
+    if (isJustCategory && remarks.isNotEmpty) {
+      return remarks;
+    }
+    if (desc.isNotEmpty) return desc;
+    if (remarks.isNotEmpty) return remarks;
+    return '—';
+  }
+
+  Widget _buildTransactionRow(Map<String, dynamic> txn, int index) {
+    final date = (txn['txn_date'] ?? '').toString();
+    final detailsText = _formatLedgerDetailsText(txn);
+
     final amount = _asDouble(txn['amount']) ?? 0.0;
     final isDebit = txn['txn_type'] == 'Debit';
-    final account = txn['payment_account']?.toString() ?? 'Cash';
     final balanceAfter = _asDouble(txn['balance_after']);
-
-    final sourceDef = TransactionSourceRegistry.resolveFromTransaction(txn);
-    final isReversed = (txn['description']?.toString().contains('[REVERSED]') ?? false) || txn['source_section'] == 'REVERSAL';
-    final status = isReversed ? 'REVERSED' : 'POSTED';
+    final hasAttachment = (txn['attachment_path'] ?? '').toString().trim().isNotEmpty;
+    final isReversed = (txn['description']?.toString().contains('[REVERSED]') ?? false) ||
+        txn['source_section'] == 'REVERSAL';
     final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+    final sym = FormatService.currencySymbol;
 
-    return Card(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-      elevation: 2,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
-        side: isReversed ? BorderSide(color: Colors.red.shade300, width: 1.5) : BorderSide.none,
-      ),
+    final bool isLocked = _isTrue(txn['is_verified']) || _isTrue(txn['is_locked']);
+    final bool isRejected = _isTrue(txn['is_rejected']);
+    final bool canEdit = companyProvider.hasPermission('ledger.vouchers', 'edit') ||
+        companyProvider.hasPermission('ledger.daily_ledger', 'edit') ||
+        companyProvider.hasPermission('ledger', 'edit') ||
+        companyProvider.hasPermission('ledger', 'update') ||
+        companyProvider.hasPermission('ledger', 'manage');
+    final bool canDelete = companyProvider.hasPermission('ledger.vouchers', 'reverse') ||
+        companyProvider.hasPermission('ledger.daily_ledger', 'delete') ||
+        companyProvider.hasPermission('ledger', 'delete') ||
+        companyProvider.hasPermission('ledger', 'manage');
+    final bool canVerifyRow = _isVerificationEnabled && _canCurrentUserVerify && !isLocked && !isRejected;
+
+    final Color rowBg = isReversed
+        ? Colors.red.shade50
+        : (index.isEven ? Colors.white : Colors.grey.shade50);
+
+    return Material(
+      color: Colors.transparent,
       child: InkWell(
-        borderRadius: BorderRadius.circular(10),
         onTap: () => _showTransactionDetailsModal(txn),
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+        child: Container(
+          margin: const EdgeInsets.symmetric(horizontal: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          decoration: BoxDecoration(
+            color: rowBg,
+            border: Border(
+              left: BorderSide(color: Colors.grey.shade300),
+              right: BorderSide(color: Colors.grey.shade300),
+              bottom: BorderSide(color: Colors.grey.shade200),
+            ),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              // Header Row: Module Tag, Status Badge, Governance Badge, Type & Actions
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Expanded(
-                    child: Wrap(
-                      spacing: 6,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        // Module Chip
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: sourceDef.color.shade50,
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: sourceDef.color.shade200),
-                          ),
+              // 1. Actions (3 dots at front: Edit, Export, Delete)
+              SizedBox(
+                width: 28,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: PopupMenuButton<String>(
+                    icon: Icon(Icons.more_vert, size: 18, color: Colors.blueGrey.shade700),
+                    tooltip: 'Actions',
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(),
+                    onSelected: (val) {
+                      final recId = int.tryParse(txn['id']?.toString() ?? '') ?? 0;
+                      if (val == 'edit') {
+                        _showEditTransactionDialog(txn);
+                      } else if (val == 'request_edit') {
+                        showRequestEditDeleteDialog(
+                          context: context,
+                          targetTable: 'transactions',
+                          targetRecordId: recId,
+                          requestType: 'EDIT',
+                          onSubmitted: _loadData,
+                        );
+                      } else if (val == 'export') {
+                        _exportSingleTransaction(txn);
+                      } else if (val == 'delete') {
+                        _deleteTransaction(txn['id'], txn);
+                      } else if (val == 'request_delete') {
+                        showRequestEditDeleteDialog(
+                          context: context,
+                          targetTable: 'transactions',
+                          targetRecordId: recId,
+                          requestType: 'DELETE',
+                          onSubmitted: _loadData,
+                        );
+                      } else if (val == 'verify') {
+                        _verifySingleTransaction(txn['id']);
+                      } else if (val == 'reject') {
+                        _rejectSingleTransaction(txn['id']);
+                      }
+                    },
+                    itemBuilder: (ctx) => [
+                      if (canEdit)
+                        PopupMenuItem<String>(
+                          value: isLocked ? 'request_edit' : 'edit',
                           child: Row(
-                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(sourceDef.icon, size: 14, color: sourceDef.color.shade800),
-                              const SizedBox(width: 4),
-                              Flexible(
-                                child: Text(
-                                  sourceDef.displayName,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.bold,
-                                    color: sourceDef.color.shade900,
-                                  ),
-                                ),
-                              ),
+                              Icon(isLocked ? Icons.edit_note : Icons.edit_outlined, size: 18, color: Colors.blueGrey),
+                              const SizedBox(width: 8),
+                              Text(isLocked ? 'Request Edit' : 'Edit'),
                             ],
                           ),
                         ),
-                        // Status Badge
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: isReversed ? Colors.red.shade100 : Colors.green.shade50,
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text(
-                            status,
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
-                              color: isReversed ? Colors.red.shade900 : Colors.green.shade800,
-                            ),
-                          ),
-                        ),
-                        if (_isVerificationEnabled)
-                          GovernanceStatusBadge(
-                            state: _isTrue(txn['is_unlocked'])
-                                ? RecordLockState.unlocked
-                                : (_isTrue(txn['is_rejected'])
-                                    ? RecordLockState.rejected
-                                    : (_isTrue(txn['is_verified']) || _isTrue(txn['is_locked'])
-                                        ? RecordLockState.verified
-                                        : RecordLockState.unverified)),
-                          ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      // Debit/Credit Indicator
-                      Text(
-                        isDebit ? "DEBIT" : "CREDIT",
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 12,
-                          color: isDebit ? Colors.red : Colors.green,
+                      const PopupMenuItem<String>(
+                        value: 'export',
+                        child: Row(
+                          children: [
+                            Icon(Icons.download_outlined, size: 18, color: Colors.teal),
+                            SizedBox(width: 8),
+                            Text('Export'),
+                          ],
                         ),
                       ),
-                      if ((txn['attachment_path'] ?? '').toString().trim().isNotEmpty)
-                        IconButton(
-                          icon: Icon(Icons.attach_file, size: 17, color: Colors.teal.shade700),
-                          tooltip: 'Supporting Document Attached',
-                          padding: const EdgeInsets.only(left: 4),
-                          constraints: const BoxConstraints(),
-                          onPressed: () => _showTransactionDetailsModal(txn),
+                      if (canDelete)
+                        PopupMenuItem<String>(
+                          value: isLocked ? 'request_delete' : 'delete',
+                          child: Row(
+                            children: [
+                              const Icon(Icons.delete_outline, size: 18, color: Colors.red),
+                              const SizedBox(width: 8),
+                              Text(isLocked ? 'Request Delete' : 'Delete'),
+                            ],
+                          ),
                         ),
-                      // Open Source Icon Button
-                      IconButton(
-                        icon: Icon(Icons.open_in_new, size: 18, color: sourceDef.color.shade700),
-                        tooltip: 'View in ${sourceDef.displayName}',
-                        padding: const EdgeInsets.only(left: 6),
-                        constraints: const BoxConstraints(),
-                        onPressed: () => TransactionSourceRegistry.navigateToSourceRecord(context, txn, onRefresh: _loadData),
-                      ),
-                      // One-by-one Verify & Reject Actions for Verifiers
-                      if (_isVerificationEnabled &&
-                          _canCurrentUserVerify &&
-                          !_isTrue(txn['is_verified']) &&
-                          !_isTrue(txn['is_locked']) &&
-                          !_isTrue(txn['is_rejected'])) ...[
-                        const SizedBox(width: 4),
-                        IconButton(
-                          icon: const Icon(Icons.check_circle_outline, size: 18, color: Colors.indigo),
-                          tooltip: 'Verify & Seal Transaction #${txn['id']}',
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(),
-                          onPressed: () => _verifySingleTransaction(txn['id']),
+                      if (canVerifyRow) ...[
+                        const PopupMenuDivider(),
+                        const PopupMenuItem<String>(
+                          value: 'verify',
+                          child: Row(
+                            children: [
+                              Icon(Icons.check_circle_outline, size: 18, color: Colors.indigo),
+                              SizedBox(width: 8),
+                              Text('Verify'),
+                            ],
+                          ),
                         ),
-                        const SizedBox(width: 4),
-                        IconButton(
-                          icon: const Icon(Icons.cancel_outlined, size: 18, color: Colors.red),
-                          tooltip: 'Reject Transaction #${txn['id']}',
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(),
-                          onPressed: () => _rejectSingleTransaction(txn['id']),
+                        const PopupMenuItem<String>(
+                          value: 'reject',
+                          child: Row(
+                            children: [
+                              Icon(Icons.cancel_outlined, size: 18, color: Colors.red),
+                              SizedBox(width: 8),
+                              Text('Reject'),
+                            ],
+                          ),
                         ),
-                      ],
-                      // Status-based Edit & Delete Action Handling (Rule A & Rule B)
-                      if (_isTrue(txn['is_verified']) || _isTrue(txn['is_locked'])) ...[
-                        if (companyProvider.hasPermission('ledger.vouchers', 'edit') ||
-                            companyProvider.hasPermission('ledger.daily_ledger', 'edit') ||
-                            companyProvider.hasPermission('ledger', 'edit') ||
-                            companyProvider.hasPermission('ledger', 'update') ||
-                            companyProvider.hasPermission('ledger', 'manage') ||
-                            companyProvider.hasPermission('ledger.vouchers', 'reverse') ||
-                            companyProvider.hasPermission('ledger.daily_ledger', 'delete') ||
-                            companyProvider.hasPermission('ledger', 'delete')) ...[
-                          const SizedBox(width: 4),
-                          PopupMenuButton<String>(
-                            icon: const Icon(Icons.more_vert, size: 18, color: Colors.blueGrey),
-                            tooltip: 'Request Actions',
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(),
-                            onSelected: (val) {
-                              final recId = int.tryParse(txn['id']?.toString() ?? '') ?? 0;
-                              if (val == 'request_edit') {
-                                showRequestEditDeleteDialog(
-                                  context: context,
-                                  targetTable: 'transactions',
-                                  targetRecordId: recId,
-                                  requestType: 'EDIT',
-                                  onSubmitted: _loadData,
-                                );
-                              } else if (val == 'request_delete') {
-                                showRequestEditDeleteDialog(
-                                  context: context,
-                                  targetTable: 'transactions',
-                                  targetRecordId: recId,
-                                  requestType: 'DELETE',
-                                  onSubmitted: _loadData,
-                                );
-                              }
-                            },
-                            itemBuilder: (ctx) {
-                              final canEdit = companyProvider.hasPermission('ledger.vouchers', 'edit') ||
-                                  companyProvider.hasPermission('ledger.daily_ledger', 'edit') ||
-                                  companyProvider.hasPermission('ledger', 'edit') ||
-                                  companyProvider.hasPermission('ledger', 'update') ||
-                                  companyProvider.hasPermission('ledger', 'manage');
-                              final canDelete = companyProvider.hasPermission('ledger.vouchers', 'reverse') ||
-                                  companyProvider.hasPermission('ledger.daily_ledger', 'delete') ||
-                                  companyProvider.hasPermission('ledger', 'delete') ||
-                                  companyProvider.hasPermission('ledger', 'manage');
-                              return [
-                                if (canEdit)
-                                  const PopupMenuItem(
-                                    value: 'request_edit',
-                                    child: Row(
-                                      children: [
-                                        Icon(Icons.edit_note, color: Colors.orange, size: 18),
-                                        SizedBox(width: 8),
-                                        Text('Request Edit'),
-                                      ],
-                                    ),
-                                  ),
-                                if (canDelete)
-                                  const PopupMenuItem(
-                                    value: 'request_delete',
-                                    child: Row(
-                                      children: [
-                                        Icon(Icons.delete_outline, color: Colors.red, size: 18),
-                                        SizedBox(width: 8),
-                                        Text('Request Delete'),
-                                      ],
-                                    ),
-                                  ),
-                              ];
-                            },
-                          ),
-                        ],
-                      ] else if (_isTrue(txn['is_rejected'])) ...[
-                        // Rule B: Direct Edit and Direct Delete on rejected records without unlock request
-                        if (companyProvider.hasPermission('ledger.vouchers', 'edit') ||
-                            companyProvider.hasPermission('ledger.daily_ledger', 'edit') ||
-                            companyProvider.hasPermission('ledger', 'edit') ||
-                            companyProvider.hasPermission('ledger', 'update') ||
-                            companyProvider.hasPermission('ledger', 'manage')) ...[
-                          const SizedBox(width: 4),
-                          IconButton(
-                            icon: const Icon(Icons.edit, size: 18, color: Colors.orange),
-                            tooltip: 'Edit Rejected Transaction #${txn['id']}',
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(),
-                            onPressed: () => _showEditTransactionDialog(txn),
-                          ),
-                        ],
-                        if (companyProvider.hasPermission('ledger.vouchers', 'reverse') ||
-                            companyProvider.hasPermission('ledger.daily_ledger', 'delete') ||
-                            companyProvider.hasPermission('ledger', 'delete') ||
-                            companyProvider.hasPermission('ledger', 'manage')) ...[
-                          const SizedBox(width: 4),
-                          IconButton(
-                            icon: const Icon(Icons.delete_outline, size: 18, color: Colors.red),
-                            tooltip: 'Delete Rejected Transaction #${txn['id']}',
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(),
-                            onPressed: () => _deleteTransaction(txn['id']),
-                          ),
-                        ],
-                      ] else ...[
-                        // Draft / Pending Unverified: Direct Edit & Delete
-                        if (companyProvider.hasPermission('ledger.vouchers', 'edit') ||
-                            companyProvider.hasPermission('ledger.daily_ledger', 'edit') ||
-                            companyProvider.hasPermission('ledger', 'edit') ||
-                            companyProvider.hasPermission('ledger', 'update') ||
-                            companyProvider.hasPermission('ledger', 'manage')) ...[
-                          const SizedBox(width: 4),
-                          IconButton(
-                            icon: const Icon(Icons.edit, size: 18, color: Colors.grey),
-                            tooltip: sourceDef.moduleKey != 'GENERAL'
-                                ? 'Edit in ${sourceDef.displayName}'
-                                : 'Edit General Transaction',
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(),
-                            onPressed: () => _showEditTransactionDialog(txn),
-                          ),
-                        ],
-                        if (companyProvider.hasPermission('ledger.vouchers', 'reverse') ||
-                            companyProvider.hasPermission('ledger.daily_ledger', 'delete') ||
-                            companyProvider.hasPermission('ledger', 'delete') ||
-                            companyProvider.hasPermission('ledger', 'manage')) ...[
-                          const SizedBox(width: 4),
-                          IconButton(
-                            icon: const Icon(Icons.delete_outline, size: 18, color: Colors.grey),
-                            tooltip: 'Delete Transaction',
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(),
-                            onPressed: () => _deleteTransaction(txn['id'], txn),
-                          ),
-                        ],
                       ],
                     ],
                   ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Text(
-                hasAdvanceBreakdown
-                    ? 'Date: ${FormatService.formatDate(date)} | Purpose: Payment & Advance'
-                    : 'Date: ${FormatService.formatDate(date)} | $purpose',
-                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              const Divider(height: 16),
-              // Sub Row: Account flow and Amount
-              if (hasAdvanceBreakdown) ...[
-                Builder(
-                  builder: (context) {
-                    final paidAmt = payBreakAmt ?? amount;
-                    final totalAmt = paidAmt + advDedAmt;
-                    final finalAmt = (totalAmt - advDedAmt).clamp(0.0, double.infinity);
-                    final sym = FormatService.currencySymbol;
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              flex: 2,
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    account.toString(),
-                                    style: const TextStyle(
-                                      color: Colors.black87,
-                                      fontWeight: FontWeight.w600,
-                                      fontSize: 13,
-                                    ),
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  Text(
-                                    'Payment Account',
-                                    style: TextStyle(fontSize: 10, color: Colors.grey.shade600),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 6),
-                              child: Text('|', style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold)),
-                            ),
-                            Expanded(
-                              flex: 2,
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    counterparty,
-                                    style: const TextStyle(
-                                      color: Colors.black87,
-                                      fontWeight: FontWeight.w500,
-                                      fontSize: 13,
-                                    ),
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  Text(
-                                    'Employee Name',
-                                    style: TextStyle(fontSize: 10, color: Colors.grey.shade600),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 6),
-                              child: Text('|', style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold)),
-                            ),
-                            Expanded(
-                              flex: 4,
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.end,
-                                children: [
-                                  Text.rich(
-                                    TextSpan(
-                                      children: [
-                                        TextSpan(
-                                          text: '$sym${totalAmt.toStringAsFixed(2)}',
-                                          style: const TextStyle(
-                                            color: Colors.black87,
-                                            fontWeight: FontWeight.w600,
-                                            fontSize: 13,
-                                          ),
-                                        ),
-                                        const TextSpan(
-                                          text: ' - ',
-                                          style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold, fontSize: 13),
-                                        ),
-                                        TextSpan(
-                                          text: '$sym${advDedAmt.toStringAsFixed(2)}',
-                                          style: TextStyle(
-                                            color: Colors.orange.shade800,
-                                            fontWeight: FontWeight.w600,
-                                            fontSize: 13,
-                                          ),
-                                        ),
-                                        const TextSpan(
-                                          text: ' = ',
-                                          style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold, fontSize: 13),
-                                        ),
-                                        TextSpan(
-                                          text: '$sym${finalAmt.toStringAsFixed(2)}',
-                                          style: TextStyle(
-                                            color: Colors.red.shade700,
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 14,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    textAlign: TextAlign.right,
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Wrap(
-                                    alignment: WrapAlignment.end,
-                                    crossAxisAlignment: WrapCrossAlignment.center,
-                                    spacing: 6,
-                                    children: [
-                                      Text(
-                                        'Total Amount - Advance = Amount',
-                                        style: TextStyle(fontSize: 10, color: Colors.grey.shade600),
-                                      ),
-                                      if (balanceAfter != null)
-                                        Text(
-                                          'Bal: $sym${balanceAfter.toStringAsFixed(2)}',
-                                          style: TextStyle(
-                                            fontSize: 10.5,
-                                            color: Colors.grey.shade700,
-                                            fontStyle: FontStyle.italic,
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    );
-                  },
                 ),
-              ] else
-                Row(
+              ),
+              // 2. Date
+              SizedBox(
+                width: 82,
+                child: Text(
+                  FormatService.formatDate(date, fallback: date),
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: Colors.black87),
+                ),
+              ),
+              const SizedBox(width: 8),
+              // 3. Details (description + inline attachment symbol if attached)
+              Expanded(
+                flex: 5,
+                child: Row(
                   children: [
                     Expanded(
                       child: Text(
-                        isDebit 
-                          ? 'From $account to $counterparty'
-                          : 'From $counterparty to $account',
-                        style: const TextStyle(color: Colors.black87, fontWeight: FontWeight.w500, fontSize: 13),
+                        detailsText,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                          color: isReversed ? Colors.red.shade800 : Colors.black87,
+                        ),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Wrap(
-                        alignment: WrapAlignment.end,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          if (balanceAfter != null) ...[
-                            Text(
-                              'Bal: ${FormatService.currencySymbol}${balanceAfter.toStringAsFixed(2)}',
-                              style: TextStyle(fontSize: 11, color: Colors.grey.shade600, fontStyle: FontStyle.italic),
-                            ),
-                            const Text(' | ', style: TextStyle(color: Colors.grey)),
-                          ],
-                          Text(
-                            isDebit ? '- ${FormatService.currencySymbol}${amount.toStringAsFixed(2)}' : '+ ${FormatService.currencySymbol}${amount.toStringAsFixed(2)}', 
-                            style: TextStyle(
-                              color: isDebit ? Colors.red.shade700 : Colors.green.shade700,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 14,
-                            ),
+                    if (hasAttachment) ...[
+                      const SizedBox(width: 4),
+                      Tooltip(
+                        message: 'View Attachment',
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () => _openTransactionAttachment(txn),
+                          child: Padding(
+                            padding: const EdgeInsets.all(2),
+                            child: Icon(Icons.attach_file, size: 17, color: Colors.teal.shade700),
                           ),
-                        ],
+                        ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
-              RemarkDisplayWidget(remarks: txn['remarks'], dense: true),
-              Builder(
-                builder: (_) {
-                  final splitSummary = PaymentSplitsHelper.formatSplitSummaryFromDetail(txn['detail']) ?? '';
-                  if (splitSummary.isEmpty) return const SizedBox.shrink();
-                  return Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Text(
-                      'Splits: $splitSummary',
-                      style: TextStyle(fontSize: 11, color: Colors.indigo.shade700, fontWeight: FontWeight.w500),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(width: 8),
+              // 4. Amount (green = Credit, red = Debit)
+              Expanded(
+                flex: 3,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: Text(
+                    '${isDebit ? '-' : '+'}$sym${amount.toStringAsFixed(2)}',
+                    textAlign: TextAlign.right,
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.bold,
+                      color: isDebit ? Colors.red.shade700 : Colors.green.shade700,
                     ),
-                  );
-                },
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              // 5. Balance
+              Expanded(
+                flex: 3,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: Text(
+                    balanceAfter != null ? '$sym${balanceAfter.toStringAsFixed(2)}' : '—',
+                    textAlign: TextAlign.right,
+                    maxLines: 1,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.black87,
+                    ),
+                  ),
+                ),
               ),
             ],
           ),
@@ -2807,6 +2632,50 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
     );
   }
 
+
+  String _resolveTransactionCounterparty(Map<String, dynamic> txn, Map<String, dynamic>? detailMap) {
+    String purpose = (txn['description'] ?? '').toString().trim();
+    final explicitPartyName = (txn['party_name'] ?? detailMap?['party_name'] ?? '').toString().trim();
+    final detailEmpName = detailMap?['employee_name']?.toString().trim() ?? '';
+    if (explicitPartyName.isNotEmpty) return explicitPartyName;
+    if (detailEmpName.isNotEmpty) return detailEmpName;
+    if (purpose.startsWith('Salary Payment - ')) {
+      return purpose.replaceFirst('Salary Payment - ', '').split(' (').first.trim();
+    }
+    if (purpose.startsWith('Payment & Advance - ')) {
+      return purpose.replaceFirst('Payment & Advance - ', '').split(' (').first.trim();
+    }
+    if (purpose.contains('Supplier:')) {
+      return purpose.split('Supplier:').last.trim();
+    }
+    if (purpose.contains('Client ID:')) {
+      return 'Client ${purpose.split('Client ID:').last.trim()}';
+    }
+    if (purpose.contains('Vehicle Maintenance -')) {
+      return 'Vehicle ${purpose.split('Vehicle Maintenance -').last.trim()}';
+    }
+    if (purpose.contains('Asset Maintenance -')) {
+      return 'Asset ${purpose.split('Asset Maintenance -').last.trim()}';
+    }
+    if (purpose.contains('Factory Machine Maintenance -')) {
+      return 'Factory Machine ${purpose.split('Factory Machine Maintenance -').last.trim()}';
+    }
+    if (purpose.contains('Asset Expense -')) {
+      return 'Asset ${purpose.split('Asset Expense -').last.trim()}';
+    }
+    final empMatch = RegExp(r'Emp ID:\s*(\d+)').firstMatch(purpose);
+    if (empMatch != null) {
+      final empId = empMatch.group(1);
+      if (_employeeNames.containsKey(empId)) {
+        return _employeeNames[empId]!;
+      }
+    }
+    final mod = (txn['module'] ?? '').toString().trim();
+    final cat = (txn['category'] ?? '').toString().trim();
+    if (cat.isNotEmpty) return cat;
+    if (mod.isNotEmpty) return '$mod Account';
+    return 'Other Entity';
+  }
 
   void _showTransactionDetailsModal(Map<String, dynamic> txn) {
     final sourceDef = TransactionSourceRegistry.resolveFromTransaction(txn);
@@ -2818,6 +2687,24 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
     final balanceAfter = (txn['balance_after'] as num?)?.toDouble();
     final isReversed = (txn['description']?.toString().contains('[REVERSED]') ?? false) || txn['source_section'] == 'REVERSAL';
     final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+    final sym = FormatService.currencySymbol;
+
+    Map<String, dynamic>? detailMap;
+    final rawDetailStr = (txn['detail'] ?? '').toString().trim();
+    if (rawDetailStr.startsWith('{')) {
+      try {
+        final decoded = jsonDecode(rawDetailStr);
+        if (decoded is Map) detailMap = Map<String, dynamic>.from(decoded);
+      } catch (_) {}
+    }
+
+    final counterparty = _resolveTransactionCounterparty(txn, detailMap);
+    final paymentFrom = isDebit ? account : counterparty;
+    final paymentTo = isDebit ? counterparty : account;
+    final cleanDetails = _formatLedgerDetailsText(txn);
+    final rawDescription = (txn['description'] ?? '').toString().trim();
+    final paymentMode = (txn['payment_mode'] ?? detailMap?['payment_mode'] ?? txn['reference'] ?? '').toString().trim();
+    final splitList = rawDetailStr.isNotEmpty ? PaymentSplitsHelper.parseSplitsFromDetail(rawDetailStr) : const <Map<String, dynamic>>[];
 
     showModalBottomSheet(
       context: context,
@@ -2825,7 +2712,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (ctx) {
         return DraggableScrollableSheet(
-          initialChildSize: isAssetMaint ? 0.78 : 0.62,
+          initialChildSize: isAssetMaint ? 0.78 : 0.65,
           minChildSize: 0.4,
           maxChildSize: 0.95,
           expand: false,
@@ -2844,7 +2731,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  // Header with Status & Type
+                  // Header with Status & Credit/Debit Amount Badge
                   SizedBox(
                     width: double.infinity,
                     child: Wrap(
@@ -2858,12 +2745,9 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                           children: [
                             Icon(sourceDef.icon, color: sourceDef.color.shade800, size: 22),
                             const SizedBox(width: 8),
-                            Flexible(
-                              child: Text(
-                                '${sourceDef.displayName} Transaction',
-                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
-                                overflow: TextOverflow.ellipsis,
-                              ),
+                            const Text(
+                              'Transaction Details',
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
                             ),
                           ],
                         ),
@@ -2894,7 +2778,9 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                                 border: Border.all(color: isDebit ? Colors.red.shade200 : Colors.green.shade200),
                               ),
                               child: Text(
-                                isDebit ? 'DEBIT (-${FormatService.currencySymbol}${amount.toStringAsFixed(2)})' : 'CREDIT (+${FormatService.currencySymbol}${amount.toStringAsFixed(2)})',
+                                isDebit
+                                    ? 'DEBIT (-$sym${amount.toStringAsFixed(2)})'
+                                    : 'CREDIT (+$sym${amount.toStringAsFixed(2)})',
                                 style: TextStyle(
                                   fontWeight: FontWeight.bold,
                                   color: isDebit ? Colors.red.shade700 : Colors.green.shade700,
@@ -2909,102 +2795,77 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                   ),
                   const SizedBox(height: 12),
                   const Divider(),
-                  // Transaction Details List
+
+                  // Core Transaction Fields
                   _buildDetailRow('Transaction ID', '#${txn['id'] ?? '-'}'),
                   _buildDetailRow('Date', FormatService.formatDate(txn['txn_date'] ?? '-')),
-                  _buildDetailRow('Payment Account', account),
-                  if (balanceAfter != null)
-                    _buildDetailRow('Balance After', '${FormatService.currencySymbol}${balanceAfter.toStringAsFixed(2)}'),
-                  if (txn['payment_mode'] != null && txn['payment_mode'].toString().isNotEmpty)
-                    _buildDetailRow('Payment Mode', txn['payment_mode'].toString())
-                  else if (() {
-                    try {
-                      final rawDet = txn['detail']?.toString().trim() ?? '';
-                      if (rawDet.startsWith('{')) {
-                        final parsed = jsonDecode(rawDet);
-                        if (parsed is Map && (parsed['payment_mode']?.toString().trim() ?? '').isNotEmpty) {
-                          return true;
-                        }
-                      }
-                    } catch (_) {}
-                    return false;
-                  }())
-                    _buildDetailRow(
-                      'Payment Mode',
-                      (jsonDecode(txn['detail'].toString()) as Map)['payment_mode'].toString(),
-                    )
-                  else if (txn['reference'] != null && txn['reference'].toString().isNotEmpty)
-                    _buildDetailRow('Payment Mode / Ref', txn['reference'].toString()),
-                  _buildDetailRow('Module & Category', '${sourceDef.displayName} • ${txn['category'] ?? ''}'),
-                  if (txn['source_record_id'] != null)
-                    _buildDetailRow('Source Record ID', '#${txn['source_record_id']}'),
-                  if (txn['source_section'] != null && txn['source_section'].toString().isNotEmpty)
-                    _buildDetailRow('Source Section', txn['source_section'].toString()),
-                  if (txn['detail'] != null && txn['detail'].toString().isNotEmpty) ...[
+                  _buildDetailRow('Details', cleanDetails),
+                  _buildDetailRow('Description', rawDescription.isNotEmpty ? rawDescription : '—'),
+                  _buildDetailRow('Payment From', paymentFrom),
+                  _buildDetailRow('Payment To', paymentTo),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SizedBox(
+                          width: 130,
+                          child: Text(
+                            isDebit ? 'Debit Amount:' : 'Credit Amount:',
+                            style: TextStyle(color: Colors.grey.shade600, fontWeight: FontWeight.w500, fontSize: 13),
+                          ),
+                        ),
+                        Expanded(
+                          child: Text(
+                            '${isDebit ? 'Debit (-' : 'Credit (+'}$sym${amount.toStringAsFixed(2)})',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13.5,
+                              color: isDebit ? Colors.red.shade700 : Colors.green.shade700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  _buildDetailRow(
+                    'Balance',
+                    balanceAfter != null ? '$sym${balanceAfter.toStringAsFixed(2)}' : '—',
+                  ),
+                  if (paymentMode.isNotEmpty)
+                    _buildDetailRow('Payment Mode / Ref', paymentMode),
+                  if (detailMap != null && detailMap.containsKey('advance_deduction')) ...[
                     Builder(
                       builder: (_) {
-                        final raw = txn['detail'].toString().trim();
-                        final splitList = PaymentSplitsHelper.parseSplitsFromDetail(raw);
-                        if (raw.startsWith('{')) {
-                          try {
-                            final d = jsonDecode(raw);
-                            if (d is Map) {
-                              return Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  if (d.containsKey('advance_deduction')) ...[
-                                    if ((d['employee_name']?.toString() ?? '').isNotEmpty)
-                                      _buildDetailRow('Employee Name', d['employee_name'].toString()),
-                                    Builder(
-                                      builder: (_) {
-                                        final pAmt = _asDouble(d['payment_amount']) ?? 0.0;
-                                        final aAmt = _asDouble(d['advance_deduction']) ?? 0.0;
-                                        final totAmt = pAmt + aAmt;
-                                        final netAmt = (totAmt - aAmt).clamp(0.0, double.infinity);
-                                        if (aAmt > 0) {
-                                          return Column(
-                                            crossAxisAlignment: CrossAxisAlignment.start,
-                                            children: [
-                                              _buildDetailRow('Total Amount', '${FormatService.currencySymbol}${totAmt.toStringAsFixed(2)}'),
-                                              _buildDetailRow('Advance', '${FormatService.currencySymbol}${aAmt.toStringAsFixed(2)}'),
-                                              _buildDetailRow('Amount (Total - Advance)', '${FormatService.currencySymbol}${netAmt.toStringAsFixed(2)}'),
-                                            ],
-                                          );
-                                        }
-                                        return _buildDetailRow('Payment Amount', '${FormatService.currencySymbol}${pAmt.toStringAsFixed(2)}');
-                                      },
-                                    ),
-                                  ],
-                                  if (splitList.isNotEmpty) ...[
-                                    _buildDetailRow('Payment Splits', '${splitList.length} account(s)'),
-                                    for (final sp in splitList)
-                                      Padding(
-                                        padding: const EdgeInsets.only(left: 8, bottom: 4),
-                                        child: Text(
-                                          '• ${sp['payment_account'] ?? 'Account'}${(sp['payment_mode']?.toString() ?? '').isNotEmpty ? ' (${sp['payment_mode']})' : ''}: ${FormatService.currencySymbol}${((sp['amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}${(sp['reference_no']?.toString() ?? '').isNotEmpty ? ' [Ref: ${sp['reference_no']}]' : ''}',
-                                          style: TextStyle(fontSize: 12, color: Colors.indigo.shade800, fontWeight: FontWeight.w500),
-                                        ),
-                                      ),
-                                  ],
-                                ],
-                              );
-                            }
-                          } catch (_) {}
-                        }
-                        if (splitList.isNotEmpty) {
+                        final pAmt = _asDouble(detailMap!['payment_amount']) ?? 0.0;
+                        final aAmt = _asDouble(detailMap['advance_deduction']) ?? 0.0;
+                        final totAmt = pAmt + aAmt;
+                        final netAmt = (totAmt - aAmt).clamp(0.0, double.infinity);
+                        if (aAmt > 0) {
                           return Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              _buildDetailRow('Payment Splits', PaymentSplitsHelper.formatSplitSummaryFromDetail(raw) ?? ''),
+                              _buildDetailRow('Total Amount', '$sym${totAmt.toStringAsFixed(2)}'),
+                              _buildDetailRow('Advance Deducted', '$sym${aAmt.toStringAsFixed(2)}'),
+                              _buildDetailRow('Net Paid', '$sym${netAmt.toStringAsFixed(2)}'),
                             ],
                           );
                         }
-                        return _buildDetailRow('Detail', raw);
+                        return const SizedBox.shrink();
                       },
                     ),
                   ],
-                  if (txn['description'] != null && txn['description'].toString().isNotEmpty)
-                    _buildDetailRow('Description', txn['description'].toString()),
+                  if (splitList.isNotEmpty) ...[
+                    _buildDetailRow('Payment Splits', '${splitList.length} account(s)'),
+                    for (final sp in splitList)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 8, bottom: 4),
+                        child: Text(
+                          '• ${sp['payment_account'] ?? 'Account'}${(sp['payment_mode']?.toString() ?? '').isNotEmpty ? ' (${sp['payment_mode']})' : ''}: $sym${((sp['amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}${(sp['reference_no']?.toString() ?? '').isNotEmpty ? ' [Ref: ${sp['reference_no']}]' : ''}',
+                          style: TextStyle(fontSize: 12, color: Colors.indigo.shade800, fontWeight: FontWeight.w500),
+                        ),
+                      ),
+                  ],
                   if ((txn['remarks'] ?? '').toString().trim().isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.only(top: 6),
@@ -3013,7 +2874,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
 
                   const SizedBox(height: 16),
 
-                  // Originating Module Context & Source Navigation Card
+                  // Source Details Card
                   Container(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
@@ -3030,7 +2891,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                'Originating Source: ${sourceDef.displayName}',
+                                'Source Details • ${sourceDef.displayName}',
                                 style: TextStyle(
                                   fontWeight: FontWeight.bold,
                                   fontSize: 14,
@@ -3044,7 +2905,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                                 visualDensity: VisualDensity.compact,
                               ),
                               icon: const Icon(Icons.open_in_new, size: 14),
-                              label: const Text('Open Source Record', style: TextStyle(fontSize: 11)),
+                              label: const Text('Open Source', style: TextStyle(fontSize: 11)),
                               onPressed: () {
                                 Navigator.pop(ctx);
                                 TransactionSourceRegistry.navigateToSourceRecord(
@@ -3061,6 +2922,12 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                           sourceDef.description,
                           style: TextStyle(color: Colors.grey.shade700, fontSize: 12),
                         ),
+                        const SizedBox(height: 6),
+                        _buildDetailRow('Module & Category', '${sourceDef.displayName} • ${txn['category'] ?? '-'}'),
+                        if (txn['source_record_id'] != null)
+                          _buildDetailRow('Source Record ID', '#${txn['source_record_id']}'),
+                        if (txn['source_section'] != null && txn['source_section'].toString().isNotEmpty)
+                          _buildDetailRow('Source Section', txn['source_section'].toString()),
                         // Asset Maintenance specific live summary
                         if (isAssetMaint && maintId != null) ...[
                           const Divider(height: 16),

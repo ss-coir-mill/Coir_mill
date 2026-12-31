@@ -6124,7 +6124,6 @@ class _PayslipScreenState extends State<PayslipScreen> {
   final FormValidationCoordinator _coordinator = FormValidationCoordinator();
   List<Map<String, dynamic>> _details = [];
   List<Map<String, dynamic>> _permissionEntries = [];
-  List<Map<String, dynamic>> _advanceEntries = [];
   double _advanceBalance = 0;
   List<Map<String, dynamic>> _paymentAccountOptions = [];
   List<String> _paymentModes = ['Cash', 'UPI', 'Bank Transfer', 'NEFT', 'RTGS', 'Cheque', 'Other'];
@@ -6412,21 +6411,6 @@ class _PayslipScreenState extends State<PayslipScreen> {
       }
     }
 
-    final List<Map<String, dynamic>> advEntries = [];
-    final rawAdvList = breakdownData['advance_entries'];
-    if (rawAdvList is List && rawAdvList.isNotEmpty) {
-      for (final item in rawAdvList) {
-        if (item is Map) advEntries.add(Map<String, dynamic>.from(item));
-      }
-    } else {
-      for (final d in details) {
-        final dDesc = d['description']?.toString().trim() ?? '';
-        if (dDesc == 'Advance' || dDesc == 'Advance Deduction') {
-          advEntries.add(Map<String, dynamic>.from(d));
-        }
-      }
-    }
-
     if (!mounted) return;
     final rawBdCur = _bdMap();
     final savedSplitsRaw = rawBdCur['payment_splits'];
@@ -6470,7 +6454,6 @@ class _PayslipScreenState extends State<PayslipScreen> {
     setState(() {
       _details = details;
       _permissionEntries = permEntries;
-      _advanceEntries = advEntries;
       _advanceBalance = double.parse((bal + alreadyCountedDed).toStringAsFixed(2));
       _paymentAccountOptions = loadedOptions;
       _paymentModes = loadedModes;
@@ -6966,7 +6949,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
                   ),
                   const SizedBox(height: 14),
 
-                  // 3. Advance Payment Deduction Salary & Detailed Records
+                  // 3. Advance Payment Deduction Salary
                   Card(
                     key: const Key('payslip_advance_deduction_section'),
                     elevation: 0,
@@ -6985,26 +6968,25 @@ class _PayslipScreenState extends State<PayslipScreen> {
                           ),
                           const Divider(height: 14),
                           _payslipRow(
-                            'Total Advance Balance',
-                            currentAdvanceBalance,
-                            currentAdvanceBalance > 0 ? Colors.red.shade700 : Colors.green.shade700,
+                            'Total Advance',
+                            _advanceBalance,
+                            Colors.orange.shade800,
                             bold: true,
                           ),
-                          const SizedBox(height: 8),
                           if (widget.payroll['status'] == 'Paid')
                             _payslipRow(
-                              'Advance Payment Deduction Salary',
-                              double.tryParse(_deductionCtrl.text) ?? 0,
+                              'Advance Deduction',
+                              currentDeduction,
                               Colors.red.shade700,
                               bold: true,
                             )
-                          else
+                          else ...[
+                            const SizedBox(height: 8),
                             TextFormField(
                               controller: _deductionCtrl,
                               decoration: appInputDecoration(
                                 label: 'Advance Deduction',
                                 hintText: 'Enter advance deduction',
-                                helperText: 'Advance Payment Deduction Salary: ${FormatService.formatCurrency(currentDeduction)}',
                                 prefixText: '${FormatService.currencySymbol} ',
                               ),
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
@@ -7023,59 +7005,14 @@ class _PayslipScreenState extends State<PayslipScreen> {
                                 });
                               },
                             ),
-                          if (_advanceEntries.isNotEmpty) ...[
                             const SizedBox(height: 8),
-                            ExpansionTile(
-                              key: const Key('payslip_advance_details_tile'),
-                              tilePadding: EdgeInsets.zero,
-                              childrenPadding: const EdgeInsets.only(top: 4),
-                              initiallyExpanded: true,
-                              title: Text(
-                                'Advance & Recovery Records (${_advanceEntries.length})',
-                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                              ),
-                              children: _advanceEntries.map((ae) {
-                                final dDate = ae['date']?.toString() ?? '';
-                                final desc = ae['description']?.toString() ?? 'Advance';
-                                final rem = (ae['remarks']?.toString() ?? '').trim();
-                                final amt = (ae['amount'] as num?)?.toDouble() ?? 0.0;
-                                final isRecovery = desc == 'Advance Deduction';
-                                return Padding(
-                                  padding: const EdgeInsets.symmetric(vertical: 4),
-                                  child: Row(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              '$desc • ${FormatService.formatDate(dDate)}',
-                                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
-                                            ),
-                                            if (rem.isNotEmpty)
-                                              Text(
-                                                'Reference / Reason: $rem',
-                                                style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700),
-                                              ),
-                                          ],
-                                        ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Text(
-                                        '${isRecovery ? '-' : '+'}${FormatService.currencySymbol}${amt.toStringAsFixed(amt == amt.roundToDouble() ? 0 : 2)}',
-                                        style: TextStyle(
-                                          fontSize: 12.5,
-                                          fontWeight: FontWeight.bold,
-                                          color: isRecovery ? Colors.red.shade700 : Colors.orange.shade800,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                );
-                              }).toList(),
-                            ),
                           ],
+                          _payslipRow(
+                            'Balance',
+                            currentAdvanceBalance,
+                            currentAdvanceBalance > 0 ? Colors.red.shade700 : Colors.green.shade700,
+                            bold: true,
+                          ),
                         ],
                       ),
                     ),

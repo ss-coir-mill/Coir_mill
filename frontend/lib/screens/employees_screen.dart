@@ -3329,6 +3329,44 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     return s;
   }
 
+  String _formatLedgerMonthLabel(String yyyyMm) {
+    const monthNames = [
+      'January', 'February', 'March', 'April', 'May', 'June',
+      'July', 'August', 'September', 'October', 'November', 'December',
+    ];
+    final parts = yyyyMm.split('-');
+    if (parts.length == 2) {
+      final year = int.tryParse(parts[0]);
+      final month = int.tryParse(parts[1]);
+      if (year != null && month != null && month >= 1 && month <= 12) {
+        return '${monthNames[month - 1]} $year';
+      }
+    }
+    return yyyyMm;
+  }
+
+  Widget _buildMonthlyAdvanceStat(String label, double amount, Color color, {bool bold = false}) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          label,
+          style: TextStyle(fontSize: 10.5, color: Colors.grey.shade600),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          '${FormatService.currencySymbol}${amount.toStringAsFixed(2)}',
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: bold ? FontWeight.bold : FontWeight.w600,
+            color: color,
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildAdvanceTab() {
     // Account Ledger (only actual Advance disbursements & Payroll settlements — NOT payroll creation)
     final List<Map<String, dynamic>> advanceHistory = [];
@@ -3549,6 +3587,107 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     }
 
     final displayHistory = scopedAdvanceHistory.reversed.toList();
+    final regularDisplayHistory =
+        displayHistory.where((item) => item['is_opening_entry'] != true).toList();
+    final Map<String, dynamic>? openingEntry = displayHistory
+        .cast<Map<String, dynamic>?>()
+        .firstWhere((item) => item?['is_opening_entry'] == true, orElse: () => null);
+
+    // Build monthly Advance Transactions summary (chronological for running balances, then reversed to descending).
+    // Prefer live backend movements from _advanceLedgerPeriod['transactions'] (works on Web & mobile),
+    // falling back to local SQLite scopedAdvanceHistory when offline.
+    final List<Map<String, dynamic>> rawAdvMovements = [];
+    final dynamic apiAdvTxnsRaw = _advanceLedgerPeriod?['transactions'];
+    if (apiAdvTxnsRaw is List && apiAdvTxnsRaw.isNotEmpty) {
+      for (final raw in apiAdvTxnsRaw) {
+        if (raw is! Map) continue;
+        final double inc = (raw['increase'] as num?)?.toDouble() ?? 0.0;
+        final double dec = (raw['decrease'] as num?)?.toDouble() ?? 0.0;
+        final double delta = double.parse((inc - dec).toStringAsFixed(2));
+        if (delta.abs() <= 0.0001 && inc <= 0.0001 && dec <= 0.0001) continue;
+        rawAdvMovements.add({
+          'date': _cleanLedgerDate(raw['date']),
+          'sort_id': (raw['source_id'] as num?)?.toInt() ?? 0,
+          'description': (raw['description'] ?? (inc > 0 ? 'Advance Given' : 'Advance Returned')).toString(),
+          'remarks': (raw['remarks'] ?? '').toString().trim(),
+          'received': inc,
+          'returned': dec,
+          'delta': delta,
+        });
+      }
+      rawAdvMovements.sort((a, b) {
+        final dc = _sortLedgerDateKey(a['date']).compareTo(_sortLedgerDateKey(b['date']));
+        if (dc != 0) return dc;
+        return ((a['sort_id'] as int?) ?? 0).compareTo((b['sort_id'] as int?) ?? 0);
+      });
+    } else {
+      for (final entry in scopedAdvanceHistory) {
+        if (entry['is_opening_entry'] == true) continue;
+        final double advDelta = (entry['advance_delta'] as num?)?.toDouble() ?? 0.0;
+        if (advDelta.abs() <= 0.0001) continue;
+        rawAdvMovements.add({
+          'date': entry['date'] ?? '',
+          'sort_id': (entry['sort_id'] as int?) ?? 0,
+          'description': entry['description'] ?? '',
+          'remarks': (entry['remarks'] ?? '').toString().trim(),
+          'received': advDelta > 0 ? advDelta : 0.0,
+          'returned': advDelta < 0 ? -advDelta : 0.0,
+          'delta': advDelta,
+        });
+      }
+    }
+
+    final List<Map<String, dynamic>> monthlyAdvanceGroupsAsc = [];
+    final Map<String, Map<String, dynamic>> monthGroupByKey = {};
+    double monthRunningBal = hasPeriodAdvance ? periodOpeningSigned : 0.0;
+    for (final mv in rawAdvMovements) {
+      final normDate = _sortLedgerDateKey(mv['date']);
+      final monthKey = normDate.length >= 7 ? normDate.substring(0, 7) : 'Unknown';
+      final group = monthGroupByKey.putIfAbsent(monthKey, () {
+        final created = <String, dynamic>{
+          'month_key': monthKey,
+          'month_label': _formatLedgerMonthLabel(monthKey),
+          'opening_balance': monthRunningBal,
+          'advance_received': 0.0,
+          'advance_returned': 0.0,
+          'closing_balance': monthRunningBal,
+          'transactions': <Map<String, dynamic>>[],
+        };
+        monthlyAdvanceGroupsAsc.add(created);
+        return created;
+      });
+
+      final double txOpening = monthRunningBal;
+      final double received = (mv['received'] as num?)?.toDouble() ?? 0.0;
+      final double returned = (mv['returned'] as num?)?.toDouble() ?? 0.0;
+      final double delta = (mv['delta'] as num?)?.toDouble() ?? (received - returned);
+      monthRunningBal = double.parse((monthRunningBal + delta).toStringAsFixed(2));
+
+      group['advance_received'] = double.parse(
+        (((group['advance_received'] as num?)?.toDouble() ?? 0.0) + received).toStringAsFixed(2),
+      );
+      group['advance_returned'] = double.parse(
+        (((group['advance_returned'] as num?)?.toDouble() ?? 0.0) + returned).toStringAsFixed(2),
+      );
+      group['closing_balance'] = monthRunningBal;
+      (group['transactions'] as List<Map<String, dynamic>>).add({
+        'date': mv['date'] ?? '',
+        'description': mv['description'] ?? '',
+        'remarks': mv['remarks'] ?? '',
+        'received': received,
+        'returned': returned,
+        'opening_balance': txOpening,
+        'closing_balance': monthRunningBal,
+      });
+    }
+    final List<Map<String, dynamic>> monthlyAdvanceGroups =
+        monthlyAdvanceGroupsAsc.reversed.map((g) {
+      final txs = (g['transactions'] as List<Map<String, dynamic>>).reversed.toList();
+      return {
+        ...g,
+        'transactions': txs,
+      };
+    }).toList();
 
     return SingleChildScrollView(
       child: Column(
@@ -3890,7 +4029,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
             ),
           ),
 
-          displayHistory.isEmpty
+          regularDisplayHistory.isEmpty && monthlyAdvanceGroups.isEmpty && openingEntry == null
               ? const Padding(
                   padding: EdgeInsets.all(16),
                   child: Text('No ledger history.'),
@@ -3898,69 +4037,9 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
               : ListView.builder(
                     shrinkWrap: true,
                     physics: const NeverScrollableScrollPhysics(),
-                    itemCount: displayHistory.length,
+                    itemCount: regularDisplayHistory.length,
                     itemBuilder: (context, index) {
-                      final item = displayHistory[index];
-                      if (item['is_opening_entry'] == true) {
-                        final openBal = (item['opening_amount'] as num?)?.toDouble() ?? 0.0;
-                        final bal = (item['balance'] as num?)?.toDouble() ?? 0.0;
-                        final openDate = (item['date'] ?? '').toString();
-                        final srcType = (item['opening_source_type'] ?? 'manual').toString();
-                        final dirLbl = (item['opening_direction_label'] ?? 'Dr (Recoverable)').toString();
-                        final remStr = (item['remarks'] ?? '').toString().trim();
-                        return Card(
-                          key: const Key('employee_advance_opening_card'),
-                          margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                          color: Colors.indigo.shade50,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
-                            side: BorderSide(color: Colors.indigo.shade200),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.all(12),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        '${FormatService.formatDate(openDate, fallback: openDate)} • ${item['description']}',
-                                        style: TextStyle(fontWeight: FontWeight.bold, color: Colors.indigo.shade900),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Text(
-                                      'Bal: ${FormatService.currencySymbol}${bal.toStringAsFixed(2)}',
-                                      style: TextStyle(fontWeight: FontWeight.bold, color: Colors.indigo.shade900),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 6),
-                                Wrap(
-                                  spacing: 8,
-                                  runSpacing: 4,
-                                  children: [
-                                    Text(
-                                      'Opening Advance: ${FormatService.currencySymbol}${openBal.toStringAsFixed(2)} ($dirLbl)',
-                                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                                    ),
-                                    Text(
-                                      'Source: $srcType',
-                                      style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
-                                    ),
-                                  ],
-                                ),
-                                if (remStr.isNotEmpty) ...[
-                                  const SizedBox(height: 4),
-                                  Text(remStr, style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
-                                ],
-                              ],
-                            ),
-                          ),
-                        );
-                      }
+                      final item = regularDisplayHistory[index];
                       final date = item['date'];
                       final purpose = item['description'];
                       final counterparty = _empData['name'] ?? 'Employee';
@@ -4185,6 +4264,211 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                       );
                     },
                   ),
+
+          // Monthly Advance Transactions (collapsed by month, descending order) — above Opening Balance
+          if (monthlyAdvanceGroups.isNotEmpty) ...[
+            const Divider(height: 24),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Advance Transactions (Monthly)',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                  ),
+                  Text(
+                    '${monthlyAdvanceGroups.length} ${monthlyAdvanceGroups.length == 1 ? 'month' : 'months'}',
+                    style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                  ),
+                ],
+              ),
+            ),
+            ...monthlyAdvanceGroups.map((group) {
+              final monthKey = group['month_key']?.toString() ?? '';
+              final monthLabel = group['month_label']?.toString() ?? monthKey;
+              final openBal = (group['opening_balance'] as num?)?.toDouble() ?? 0.0;
+              final advReceived = (group['advance_received'] as num?)?.toDouble() ?? 0.0;
+              final advReturned = (group['advance_returned'] as num?)?.toDouble() ?? 0.0;
+              final closeBal = (group['closing_balance'] as num?)?.toDouble() ?? 0.0;
+              final txs = (group['transactions'] as List).cast<Map<String, dynamic>>();
+
+              return Card(
+                key: Key('employee_advance_month_$monthKey'),
+                margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                elevation: 1,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  side: BorderSide(color: Colors.orange.shade200),
+                ),
+                child: ExpansionTile(
+                  initiallyExpanded: false,
+                  tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                  childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                  title: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        monthLabel,
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.orange.shade50,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: Colors.orange.shade200),
+                        ),
+                        child: Text(
+                          '${txs.length} ${txs.length == 1 ? 'txn' : 'txns'}',
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.orange.shade900),
+                        ),
+                      ),
+                    ],
+                  ),
+                  subtitle: Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Wrap(
+                      spacing: 14,
+                      runSpacing: 6,
+                      children: [
+                        _buildMonthlyAdvanceStat('Opening Balance', openBal, Colors.blueGrey.shade800),
+                        _buildMonthlyAdvanceStat('Advance Received', advReceived, Colors.orange.shade800),
+                        _buildMonthlyAdvanceStat('Advance Returned', advReturned, Colors.green.shade700),
+                        _buildMonthlyAdvanceStat(
+                          'Closing Balance',
+                          closeBal,
+                          closeBal > 0 ? Colors.red.shade700 : Colors.green.shade700,
+                          bold: true,
+                        ),
+                      ],
+                    ),
+                  ),
+                  children: [
+                    const Divider(height: 12),
+                    ...txs.map((tx) {
+                      final txDate = tx['date']?.toString() ?? '';
+                      final txDesc = tx['description']?.toString() ?? 'Advance';
+                      final txRem = (tx['remarks']?.toString() ?? '').trim();
+                      final rec = (tx['received'] as num?)?.toDouble() ?? 0.0;
+                      final ret = (tx['returned'] as num?)?.toDouble() ?? 0.0;
+                      final txClose = (tx['closing_balance'] as num?)?.toDouble() ?? 0.0;
+                      final isReceived = rec > 0;
+                      final amt = isReceived ? rec : ret;
+
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 5),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '${FormatService.formatDate(txDate, fallback: txDate)} • $txDesc',
+                                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                                  ),
+                                  if (txRem.isNotEmpty)
+                                    Text(
+                                      txRem,
+                                      style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Text(
+                                  '${isReceived ? '+' : '-'}${FormatService.currencySymbol}${amt.toStringAsFixed(2)}',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.bold,
+                                    color: isReceived ? Colors.orange.shade800 : Colors.green.shade700,
+                                  ),
+                                ),
+                                Text(
+                                  'Bal: ${FormatService.currencySymbol}${txClose.toStringAsFixed(2)}',
+                                  style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      );
+                    }),
+                  ],
+                ),
+              );
+            }),
+          ],
+
+          // Opening Balance card at the very bottom
+          if (openingEntry != null)
+            Builder(
+              builder: (context) {
+                final openBal = (openingEntry['opening_amount'] as num?)?.toDouble() ?? 0.0;
+                final bal = (openingEntry['balance'] as num?)?.toDouble() ?? 0.0;
+                final openDate = (openingEntry['date'] ?? '').toString();
+                final srcType = (openingEntry['opening_source_type'] ?? 'manual').toString();
+                final dirLbl = (openingEntry['opening_direction_label'] ?? 'Dr (Recoverable)').toString();
+                final remStr = (openingEntry['remarks'] ?? '').toString().trim();
+                return Card(
+                  key: const Key('employee_advance_opening_card'),
+                  margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  color: Colors.indigo.shade50,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    side: BorderSide(color: Colors.indigo.shade200),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '${FormatService.formatDate(openDate, fallback: openDate)} • ${openingEntry['description']}',
+                                style: TextStyle(fontWeight: FontWeight.bold, color: Colors.indigo.shade900),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Bal: ${FormatService.currencySymbol}${bal.toStringAsFixed(2)}',
+                              style: TextStyle(fontWeight: FontWeight.bold, color: Colors.indigo.shade900),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          children: [
+                            Text(
+                              'Opening Advance: ${FormatService.currencySymbol}${openBal.toStringAsFixed(2)} ($dirLbl)',
+                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                            ),
+                            Text(
+                              'Source: $srcType',
+                              style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                            ),
+                          ],
+                        ),
+                        if (remStr.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(remStr, style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+                        ],
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
         ],
       ),
     );
@@ -4603,7 +4887,7 @@ class _EmployeePayrollDetailScreenState
   bool _isLoading = true;
   List<Map<String, dynamic>> _wages = [];
   List<Map<String, dynamic>> _permissionEntries = [];
-  List<Map<String, dynamic>> _advanceEntries = [];
+  double _totalAdvance = 0;
   double _advanceBalance = 0;
 
   @override
@@ -4642,26 +4926,11 @@ class _EmployeePayrollDetailScreenState
         if (item is Map) permEntries.add(Map<String, dynamic>.from(item));
       }
     }
-    final List<Map<String, dynamic>> advEntries = [];
-    final rawAdvList = breakdownData['advance_entries'];
-    if (rawAdvList is List && rawAdvList.isNotEmpty) {
-      for (final item in rawAdvList) {
-        if (item is Map) advEntries.add(Map<String, dynamic>.from(item));
-      }
-    } else {
-      for (final d in details) {
-        final dd = d['description']?.toString() ?? '';
-        if (dd == 'Advance' || dd == 'Advance Deduction') {
-          advEntries.add(Map<String, dynamic>.from(d));
-        }
-      }
-    }
-
     if (!mounted) return;
     setState(() {
+      _totalAdvance = double.parse((bal + alreadyCountedDed).toStringAsFixed(2));
       _advanceBalance = double.parse((bal + alreadyCountedDed - savedAdvDed).toStringAsFixed(2));
       _permissionEntries = permEntries;
-      _advanceEntries = advEntries;
       _wages = details
           .where(
             (d) =>
@@ -5044,44 +5313,18 @@ class _EmployeePayrollDetailScreenState
                           ),
                           const Divider(height: 14),
                           _summaryRow(
-                            'Total Advance Balance',
+                            'Total Advance',
+                            _totalAdvance,
+                            Colors.orange.shade800,
+                            isBold: true,
+                          ),
+                          _summaryRow('Advance Deduction', advanceDeduction, Colors.red.shade700, isBold: true),
+                          _summaryRow(
+                            'Balance',
                             _advanceBalance,
                             _advanceBalance > 0 ? Colors.red.shade700 : Colors.green.shade700,
                             isBold: true,
                           ),
-                          _summaryRow('Advance Payment Deduction Salary', advanceDeduction, Colors.red.shade700, isBold: true),
-                          if (_advanceEntries.isNotEmpty) ...[
-                            const Divider(height: 12),
-                            ..._advanceEntries.map((ae) {
-                              final dDate = ae['date']?.toString() ?? '';
-                              final desc = ae['description']?.toString() ?? 'Advance';
-                              final rem = (ae['remarks']?.toString() ?? '').trim();
-                              final amt = (ae['amount'] as num?)?.toDouble() ?? 0.0;
-                              final isRec = desc == 'Advance Deduction';
-                              return Padding(
-                                padding: const EdgeInsets.symmetric(vertical: 4),
-                                child: Row(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Text('$desc • $dDate', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500)),
-                                          if (rem.isNotEmpty)
-                                            Text('Reference / Reason: $rem', style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700)),
-                                        ],
-                                      ),
-                                    ),
-                                    Text(
-                                      '${isRec ? '-' : '+'}${FormatService.currencySymbol}${amt.toStringAsFixed(amt == amt.roundToDouble() ? 0 : 2)}',
-                                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: isRec ? Colors.red.shade700 : Colors.orange.shade800),
-                                    ),
-                                  ],
-                                ),
-                              );
-                            }),
-                          ],
                         ],
                       ),
                     ),
