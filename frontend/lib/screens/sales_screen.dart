@@ -20,6 +20,7 @@ import '../services/sync_service.dart';
 import '../services/transaction_service.dart';
 import '../widgets/invoice_payment_dialog.dart';
 import '../widgets/styled_tab_bar.dart';
+import '../widgets/dual_unit_item_total_control.dart';
 
 class SalesTab extends StatefulWidget {
   final ValueListenable<int>? refreshTrigger;
@@ -1035,6 +1036,28 @@ class _SalesListTabState extends State<SalesListTab> {
                   ),
                 ),
               const Spacer(),
+              if (company.isSuperAdmin ||
+                  company.hasPermission('sales.customers', 'view') ||
+                  company.hasPermission('sales', 'read') ||
+                  company.hasPermission('sales', 'manage'))
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: OutlinedButton.icon(
+                    key: const Key('sales_main_add_client_btn'),
+                    onPressed: () async {
+                      await Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const PartyManagementScreen(
+                            initialTabKey: 'clients',
+                          ),
+                        ),
+                      );
+                      if (mounted) _loadData();
+                    },
+                    icon: const Icon(Icons.person_add_alt_1_outlined, size: 18),
+                    label: const Text('Add Client'),
+                  ),
+                ),
               if (company.isSuperAdmin || company.hasPermission('sales', 'create'))
                 ElevatedButton.icon(
                   onPressed: () => _showAddEditDialog(),
@@ -2439,12 +2462,15 @@ class _SalesOrderItemDraft {
   bool autoConvert;
   String qtySource;
   String priceSource;
+  String reverseSolveMode = 'auto';
+  String? reverseHint;
   bool isUpdating = false;
 
   final TextEditingController qtyCtrl;
   final TextEditingController secQtyCtrl;
   final TextEditingController priceCtrl;
   final TextEditingController secPriceCtrl;
+  final TextEditingController totalCtrl;
 
   _SalesOrderItemDraft({
     this.productId,
@@ -2458,12 +2484,14 @@ class _SalesOrderItemDraft {
     String initialSecQty = '',
     String initialPrice = '',
     String initialSecPrice = '',
+    String initialTotal = '',
   }) : qtySource = 'primary',
        priceSource = 'primary',
        qtyCtrl = TextEditingController(text: initialQty),
        secQtyCtrl = TextEditingController(text: initialSecQty),
        priceCtrl = TextEditingController(text: initialPrice),
-       secPriceCtrl = TextEditingController(text: initialSecPrice);
+       secPriceCtrl = TextEditingController(text: initialSecPrice),
+       totalCtrl = TextEditingController(text: initialTotal);
 
   bool get hasSecondaryUnit {
     final s = secondaryUnit.trim();
@@ -2476,6 +2504,7 @@ class _SalesOrderItemDraft {
     secQtyCtrl.dispose();
     priceCtrl.dispose();
     secPriceCtrl.dispose();
+    totalCtrl.dispose();
   }
 }
 
@@ -2681,7 +2710,7 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
     final pVal = prod?['primary_unit']?.toString().trim() ?? '';
     if (pVal.isNotEmpty) return pVal;
     final fVal = fallback?.toString().trim() ?? '';
-    return fVal.isNotEmpty ? fVal : 'KG';
+    return fVal;
   }
 
   String _resolveSecondaryUnit(Map<String, dynamic>? prod, dynamic fallback) {
@@ -2816,10 +2845,21 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
       } else {
         item.priceSource = fromPrimary ? 'primary' : 'secondary';
       }
-      if (!item.autoConvert) return;
-
-      if (!item.hasSecondaryUnit ||
+      if (!item.autoConvert ||
+          !item.hasSecondaryUnit ||
           !CalculationService.isValidConversionFactor(item.conversionFactor)) {
+        item.isUpdating = true;
+        try {
+          item.reverseHint = null;
+          final amt = _computeItemAmount(item);
+          final amtTxt = amt > 0 ? amt.toStringAsFixed(2) : '';
+          item.totalCtrl.value = TextEditingValue(
+            text: amtTxt,
+            selection: TextSelection.collapsed(offset: amtTxt.length),
+          );
+        } finally {
+          item.isUpdating = false;
+        }
         return;
       }
 
@@ -2832,23 +2872,60 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
         final trimmed = rawValue.trim();
         if (trimmed.isEmpty) {
           targetCtrl.clear();
-          return;
+        } else {
+          final parsed = double.tryParse(trimmed);
+          if (parsed != null && parsed.isFinite && parsed >= 0) {
+            final converted = isQuantity
+                ? (fromPrimary
+                    ? CalculationService.convertPrimaryToSecondary(parsed, item.conversionFactor)
+                    : CalculationService.convertSecondaryToPrimary(parsed, item.conversionFactor))
+                : (fromPrimary
+                    ? CalculationService.convertPrimaryPriceToSecondary(parsed, item.conversionFactor)
+                    : CalculationService.convertSecondaryPriceToPrimary(parsed, item.conversionFactor));
+
+            final formatted = CalculationService.formatStockQuantity(converted);
+            targetCtrl.value = TextEditingValue(
+              text: formatted,
+              selection: TextSelection.collapsed(offset: formatted.length),
+            );
+          }
         }
-        final parsed = double.tryParse(trimmed);
-        if (parsed == null || !parsed.isFinite || parsed < 0) return;
+        item.reverseHint = null;
+        final amt = _computeItemAmount(item);
+        final amtTxt = amt > 0 ? amt.toStringAsFixed(2) : '';
+        item.totalCtrl.value = TextEditingValue(
+          text: amtTxt,
+          selection: TextSelection.collapsed(offset: amtTxt.length),
+        );
+      } finally {
+        item.isUpdating = false;
+      }
+    });
+  }
 
-        final converted = isQuantity
-            ? (fromPrimary
-                ? CalculationService.convertPrimaryToSecondary(parsed, item.conversionFactor)
-                : CalculationService.convertSecondaryToPrimary(parsed, item.conversionFactor))
-            : (fromPrimary
-                ? CalculationService.convertPrimaryPriceToSecondary(parsed, item.conversionFactor)
-                : CalculationService.convertSecondaryPriceToPrimary(parsed, item.conversionFactor));
-
-        final formatted = CalculationService.formatStockQuantity(converted);
-        targetCtrl.value = TextEditingValue(
-          text: formatted,
-          selection: TextSelection.collapsed(offset: formatted.length),
+  void _onItemTotalChanged(_SalesOrderItemDraft item, String rawTotal) {
+    if (item.isUpdating) return;
+    setState(() {
+      _errorMessage = null;
+      _resetManualGrandTotal();
+      item.isUpdating = true;
+      try {
+        item.reverseHint = applyLineTotalReverseCalculation(
+          rawTotalText: rawTotal,
+          priQtyCtrl: item.qtyCtrl,
+          secQtyCtrl: item.secQtyCtrl,
+          priPriceCtrl: item.priceCtrl,
+          secPriceCtrl: item.secPriceCtrl,
+          conversionFactor: item.conversionFactor,
+          hasSecondaryUnit: item.hasSecondaryUnit,
+          autoConvert: item.autoConvert,
+          reverseSolveMode: item.reverseSolveMode,
+          anchorQtySide: item.qtySource,
+          anchorPriceSide: item.priceSource,
+          onSourcesUpdated: ({String? qtySource, String? priceSource}) {
+            if (qtySource != null) item.qtySource = qtySource;
+            if (priceSource != null) item.priceSource = priceSource;
+          },
         );
       } finally {
         item.isUpdating = false;
@@ -2907,8 +2984,9 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
       }
 
       final double finalQty = q ?? 0.0;
+      final double finalSecQty = sq ?? 0.0;
       final double finalPrice = p ?? 0.0;
-      if (finalQty <= 0) {
+      if (finalQty <= 0 && (it.autoConvert || !it.hasSecondaryUnit || finalSecQty <= 0)) {
         setState(() => _errorMessage = 'Quantity must be greater than 0 for all items.');
         return;
       }
@@ -3453,41 +3531,28 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
                           ],
                         ),
                         const SizedBox(height: 10),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                          decoration: BoxDecoration(
-                            color: Colors.green.withValues(alpha: 0.06),
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: Colors.green.withValues(alpha: 0.25)),
-                          ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  hasSec && it.qtySource == 'secondary'
-                                      ? "Amount ($sUnitDisplay × Price / $sUnitDisplay)"
-                                      : "Amount (Qty × Price / $pUnit)",
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: Colors.green.shade800,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                "${FormatService.currencySymbol}${itemAmount.toStringAsFixed(2)}",
-                                key: Key('so_item_${i}_amount'),
-                                style: TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.bold,
-                                  color: Colors.green.shade900,
-                                ),
-                              ),
-                            ],
-                          ),
+                        DualUnitItemTotalControl(
+                          amountTextKey: Key('so_item_${i}_amount'),
+                          totalFieldKey: Key('so_item_${i}_total_field'),
+                          totalCtrl: it.totalCtrl,
+                          computedAmount: itemAmount,
+                          formulaLabel: hasSec && it.qtySource == 'secondary'
+                              ? "Amount ($sUnitDisplay × Price / $sUnitDisplay)"
+                              : "Amount ($pUnit × Price / $pUnit)",
+                          enabled: !_isSaving,
+                          reverseSolveMode: it.reverseSolveMode,
+                          hintText: it.reverseHint,
+                          accentColor: Colors.green.shade800,
+                          onTotalChanged: (v) => _onItemTotalChanged(it, v),
+                          onModeChanged: (mode) {
+                            setState(() {
+                              it.reverseSolveMode = mode;
+                              it.reverseHint = null;
+                            });
+                            if (it.totalCtrl.text.trim().isNotEmpty) {
+                              _onItemTotalChanged(it, it.totalCtrl.text);
+                            }
+                          },
                         ),
                       ],
                     ),

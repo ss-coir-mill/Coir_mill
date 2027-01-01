@@ -970,11 +970,9 @@ class _FinancialPeriodLedgerScreenState
                 ),
               ],
             ),
-            content: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth: 720,
-                maxHeight: MediaQuery.sizeOf(context).height * 0.72,
-              ),
+            content: SizedBox(
+              width: (MediaQuery.sizeOf(context).width * 0.92).clamp(280.0, 720.0),
+              height: (MediaQuery.sizeOf(context).height * 0.68).clamp(260.0, 560.0),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [

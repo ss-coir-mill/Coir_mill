@@ -24,7 +24,7 @@ import '../widgets/read_only_field_display.dart';
 import '../widgets/remark_display.dart';
 import 'package:path/path.dart' as p;
 import 'package:flutter/foundation.dart';
-import 'sales_screen.dart' show showQuickClientFormDialog;
+import 'party_management_screen.dart';
 
 class InvoicesTab extends StatelessWidget {
   final ValueListenable<int>? refreshTrigger;
@@ -1258,7 +1258,8 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     _vehicleCtrl.text = data['vehicle_no'] ?? '';
     _lrCtrl.text = data['lr_no'] ?? '';
     _transporterCtrl.text = data['transporter'] ?? '';
-    _freightCtrl.text = (data['freight_charges'] ?? 0.0).toString();
+    final fAmt = double.tryParse('${data['freight_charges'] ?? ''}') ?? 0.0;
+    _freightCtrl.text = fAmt > 0 ? fAmt.toString() : '';
     _previousPaid = 0.0;
     _previousDiscount = 0.0;
     _paidAmountCtrl.text = '';
@@ -1486,6 +1487,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     final pp = double.tryParse((it['rate'] as TextEditingController).text.trim());
     final sp = double.tryParse((it['sec_rate'] as TextEditingController?)?.text.trim() ?? '');
     final conv = (it['conversion_factor'] as num?)?.toDouble() ?? 1.0;
+    final isAuto = it['auto_convert'] == true || it['auto_convert'] == 1;
     return CalculationService.calculateSalesLineAmount(
       primaryQty: pq,
       secondaryQty: sq,
@@ -1493,6 +1495,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       secondaryPrice: sp,
       conversionFactor: conv > 0 ? conv : 1.0,
       hasSecondaryUnit: _hasGstSecUnit(it),
+      autoConvert: isAuto,
       qtySource: (it['qty_source'] ?? 'primary').toString(),
       priceSource: (it['price_source'] ?? 'primary').toString(),
     );
@@ -2252,27 +2255,57 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    OutlinedButton.icon(
-                      key: const Key('gst_add_client_shortcut'),
-                      onPressed: _saving
-                          ? null
-                          : () async {
-                              final created = await showQuickClientFormDialog(context);
-                              if (created != null && mounted) {
-                                final newId = _toIntVal(created['id']);
-                                setState(() {
-                                  if (newId != null &&
-                                      !_clientsList.any((c) => _toIntVal(c['id']) == newId)) {
-                                    _clientsList.insert(0, created);
+                    if (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin ||
+                        Provider.of<CompanyProvider>(context, listen: false)
+                            .hasPermission('sales.customers', 'view') ||
+                        Provider.of<CompanyProvider>(context, listen: false)
+                            .hasPermission('sales', 'read') ||
+                        Provider.of<CompanyProvider>(context, listen: false)
+                            .hasPermission('sales', 'manage'))
+                      OutlinedButton.icon(
+                        key: const Key('gst_add_client_shortcut'),
+                        onPressed: _saving
+                            ? null
+                            : () async {
+                                final prevIds = _clientsList
+                                    .map((c) => _toIntVal(c['id']))
+                                    .whereType<int>()
+                                    .toSet();
+                                await Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => const PartyManagementScreen(
+                                      initialTabKey: 'clients',
+                                    ),
+                                  ),
+                                );
+                                if (!mounted) return;
+                                try {
+                                  final api = Provider.of<ApiService>(context, listen: false);
+                                  final refreshed = await api.getClients();
+                                  if (!mounted) return;
+                                  Map<String, dynamic>? newlyAdded;
+                                  setState(() {
+                                    _clientsList = refreshed
+                                        .whereType<Map>()
+                                        .map((e) => Map<String, dynamic>.from(e))
+                                        .toList();
+                                    for (final c in _clientsList) {
+                                      final id = _toIntVal(c['id']);
+                                      if (id != null && !prevIds.contains(id)) {
+                                        newlyAdded = c;
+                                        _applySelectedClientRecord(c);
+                                        break;
+                                      }
+                                    }
+                                  });
+                                  if (newlyAdded != null) {
+                                    await _refreshCustomerPeriodBalances();
                                   }
-                                  _applySelectedClientRecord(created);
-                                });
-                                await _refreshCustomerPeriodBalances();
-                              }
-                            },
-                      icon: const Icon(Icons.person_add_alt_1_outlined, size: 18),
-                      label: const Text('Add Client'),
-                    ),
+                                } catch (_) {}
+                              },
+                        icon: const Icon(Icons.person_add_alt_1_outlined, size: 18),
+                        label: const Text('Add Client'),
+                      ),
                   ],
                 ),
               ),

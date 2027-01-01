@@ -2,12 +2,21 @@ import 'package:flutter/material.dart';
 import '../services/calculation_service.dart';
 import '../services/format_service.dart';
 
-/// Shared helper to apply reverse calculation when the user edits an item's
-/// Total Amount directly in Purchases, Purchase Invoices, Sales Orders, or GST Invoices.
+/// Applies automatic independent dual-unit calculation when the user edits
+/// Total Price directly in Purchases, Purchase Invoices, Sales Orders, or GST Invoices.
 ///
-/// Supports both:
-/// - Direction A (Quantities + Total -> Unit Price(s), retaining any known price when independent)
-/// - Direction B (Unit Price(s) + Total -> Quantity/Quantities)
+/// Exact rules:
+/// - Primary triad: `(Total Price, Primary Qty, Primary Price)`
+///   - If Primary Qty > 0: `Primary Price = Total Price ÷ Primary Qty`
+///   - Else if Primary Price > 0: `Primary Qty = Total Price ÷ Primary Price`
+///   - Else keep both blank.
+/// - Secondary triad: `(Total Price, Secondary Qty, Secondary Price)`
+///   - If Secondary Qty > 0: `Secondary Price = Total Price ÷ Secondary Qty`
+///   - Else if Secondary Price > 0: `Secondary Qty = Total Price ÷ Secondary Price`
+///   - Else keep both blank.
+///
+/// Never cross-multiplies primary and secondary fields, and never inserts `0`
+/// for missing values.
 String? applyLineTotalReverseCalculation({
   required String rawTotalText,
   required TextEditingController priQtyCtrl,
@@ -17,9 +26,9 @@ String? applyLineTotalReverseCalculation({
   required double conversionFactor,
   required bool hasSecondaryUnit,
   required bool autoConvert,
-  required String reverseSolveMode, // 'auto', 'price', 'qty'
-  required String anchorQtySide, // 'primary' | 'secondary'
-  required String anchorPriceSide, // 'primary' | 'secondary'
+  required String reverseSolveMode,
+  required String anchorQtySide,
+  required String anchorPriceSide,
   void Function({String? qtySource, String? priceSource})? onSourcesUpdated,
 }) {
   final trimmed = rawTotalText.replaceAll(',', '').trim();
@@ -28,7 +37,7 @@ String? applyLineTotalReverseCalculation({
   }
   final parsedTotal = double.tryParse(trimmed);
   if (parsedTotal == null || !parsedTotal.isFinite || parsedTotal < 0) {
-    return 'Enter a valid non-negative Total Amount.';
+    return 'Enter a valid non-negative Total Price.';
   }
 
   final pq = double.tryParse(priQtyCtrl.text.replaceAll(',', '').trim());
@@ -40,77 +49,52 @@ String? applyLineTotalReverseCalculation({
       ? double.tryParse(secPriceCtrl.text.replaceAll(',', '').trim())
       : null;
 
-  final bool hasAnyQty = (pq != null && pq > 0) || (sq != null && sq > 0);
-  final bool hasAnyPrice = (pp != null && pp > 0) || (sp != null && sp > 0);
+  bool updatedAny = false;
 
-  bool solveQuantities;
-  if (reverseSolveMode == 'qty') {
-    solveQuantities = true;
-  } else if (reverseSolveMode == 'price') {
-    solveQuantities = false;
-  } else {
-    solveQuantities = !hasAnyQty && hasAnyPrice;
-  }
-
-  if (solveQuantities) {
-    final res = CalculationService.solveQuantitiesFromTotal(
-      totalAmount: parsedTotal,
-      primaryPrice: pp,
-      secondaryPrice: sp,
-      knownPrimaryQty: pq,
-      knownSecondaryQty: sq,
-      conversionFactor: conversionFactor,
-      hasSecondaryUnit: hasSecondaryUnit,
-      autoConvert: autoConvert,
-      anchorQtySide: anchorQtySide,
+  // Primary triad (completely independent of secondary)
+  if (pq != null && pq > 0) {
+    priPriceCtrl.text = CalculationService.formatStockQuantity(
+      CalculationService.roundStockQuantity(parsedTotal / pq, decimals: 4),
     );
-    if (res.hint != null) {
-      return res.hint;
-    }
-    if (res.primaryQty != null) {
-      priQtyCtrl.text = CalculationService.formatStockQuantity(res.primaryQty!);
-    }
-    if (hasSecondaryUnit && res.secondaryQty != null) {
-      secQtyCtrl.text = CalculationService.formatStockQuantity(res.secondaryQty!);
-    }
-    onSourcesUpdated?.call(
-      qtySource: (res.secondaryQty != null && (res.primaryQty == null || res.primaryQty == 0))
-          ? 'secondary'
-          : 'primary',
+    updatedAny = true;
+  } else if (pp != null && pp > 0) {
+    priQtyCtrl.text = CalculationService.formatStockQuantity(
+      CalculationService.roundStockQuantity(parsedTotal / pp, decimals: 4),
     );
-    return null;
+    updatedAny = true;
   }
 
-  final res = CalculationService.solveUnitPricesFromTotal(
-    totalAmount: parsedTotal,
-    primaryQty: pq,
-    secondaryQty: sq,
-    knownPrimaryPrice: pp,
-    knownSecondaryPrice: sp,
-    conversionFactor: conversionFactor,
-    hasSecondaryUnit: hasSecondaryUnit,
-    autoConvert: autoConvert,
-    anchorPriceSide: anchorPriceSide,
-  );
-  if (res.hint != null) {
-    return res.hint;
+  // Secondary triad (completely independent of primary)
+  if (hasSecondaryUnit) {
+    if (sq != null && sq > 0) {
+      secPriceCtrl.text = CalculationService.formatStockQuantity(
+        CalculationService.roundStockQuantity(parsedTotal / sq, decimals: 4),
+      );
+      updatedAny = true;
+    } else if (sp != null && sp > 0) {
+      secQtyCtrl.text = CalculationService.formatStockQuantity(
+        CalculationService.roundStockQuantity(parsedTotal / sp, decimals: 4),
+      );
+      updatedAny = true;
+    }
   }
-  if (res.primaryPrice != null) {
-    priPriceCtrl.text = CalculationService.formatStockQuantity(res.primaryPrice!);
+
+  if (!updatedAny) {
+    return 'Enter a quantity or unit price to calculate the missing value.';
   }
-  if (hasSecondaryUnit && res.secondaryPrice != null) {
-    secPriceCtrl.text = CalculationService.formatStockQuantity(res.secondaryPrice!);
-  }
+
   onSourcesUpdated?.call(
-    priceSource: (res.secondaryPrice != null && (res.primaryPrice == null || res.primaryPrice == 0))
-        ? 'secondary'
-        : 'primary',
+    qtySource: (sq != null && sq > 0 && (pq == null || pq <= 0)) ? 'secondary' : 'primary',
+    priceSource: (sp != null && sp > 0 && (pp == null || pp <= 0)) ? 'secondary' : 'primary',
   );
   return null;
 }
 
-/// Reusable item Amount + editable Total Price & reverse-solver card used across
+/// Reusable item Amount + editable Total Price card used across
 /// Purchases, Purchase Invoices, Sales Orders, and GST Invoices.
+///
+/// Default calculation is automatic — no `Calc: Auto`, `Unit Price`, or `Qty`
+/// status chips are displayed.
 class DualUnitItemTotalControl extends StatelessWidget {
   final Key amountTextKey;
   final Key totalFieldKey;
@@ -118,7 +102,7 @@ class DualUnitItemTotalControl extends StatelessWidget {
   final double computedAmount;
   final String formulaLabel;
   final bool enabled;
-  final String reverseSolveMode; // 'auto' | 'price' | 'qty'
+  final String reverseSolveMode;
   final String? hintText;
   final Color accentColor;
   final ValueChanged<String> onTotalChanged;
@@ -178,75 +162,22 @@ class DualUnitItemTotalControl extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 8),
-          LayoutBuilder(
-            builder: (ctx, box) {
-              final totalField = TextFormField(
-                key: totalFieldKey,
-                controller: totalCtrl,
-                enabled: enabled,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: InputDecoration(
-                  labelText: 'Total Price (Editable)',
-                  prefixText: '${FormatService.currencySymbol} ',
-                  hintText: 'Enter total to calculate price or qty',
-                  isDense: true,
-                  border: const OutlineInputBorder(),
-                  filled: true,
-                  fillColor: Theme.of(ctx).colorScheme.surface,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-                ),
-                onChanged: onTotalChanged,
-              );
-              final modeChipRow = Wrap(
-                spacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text(
-                    'Calc:',
-                    style: TextStyle(fontSize: 11, color: Colors.grey.shade700, fontWeight: FontWeight.w500),
-                  ),
-                  ChoiceChip(
-                    label: const Text('Auto', style: TextStyle(fontSize: 11)),
-                    selected: reverseSolveMode == 'auto',
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    onSelected: !enabled ? null : (_) => onModeChanged('auto'),
-                  ),
-                  ChoiceChip(
-                    label: const Text('Unit Price', style: TextStyle(fontSize: 11)),
-                    selected: reverseSolveMode == 'price',
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    onSelected: !enabled ? null : (_) => onModeChanged('price'),
-                  ),
-                  ChoiceChip(
-                    label: const Text('Qty', style: TextStyle(fontSize: 11)),
-                    selected: reverseSolveMode == 'qty',
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    onSelected: !enabled ? null : (_) => onModeChanged('qty'),
-                  ),
-                ],
-              );
-              if (box.maxWidth < 400) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    totalField,
-                    const SizedBox(height: 6),
-                    modeChipRow,
-                  ],
-                );
-              }
-              return Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Expanded(child: totalField),
-                  const SizedBox(width: 8),
-                  modeChipRow,
-                ],
-              );
-            },
+          TextFormField(
+            key: totalFieldKey,
+            controller: totalCtrl,
+            enabled: enabled,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: InputDecoration(
+              labelText: 'Total Price',
+              prefixText: '${FormatService.currencySymbol} ',
+              hintText: 'Enter total price',
+              isDense: true,
+              border: const OutlineInputBorder(),
+              filled: true,
+              fillColor: Theme.of(context).colorScheme.surface,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+            ),
+            onChanged: onTotalChanged,
           ),
           if (hintText != null && hintText!.trim().isNotEmpty) ...[
             const SizedBox(height: 4),

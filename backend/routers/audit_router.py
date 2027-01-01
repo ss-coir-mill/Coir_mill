@@ -614,19 +614,18 @@ def list_recycle_bin(
     is_super, org_admin_org_id, permitted_comp_ids = _resolve_scope(reg_db, current_user)
     db = tenant_db or reg_db
 
-    # On first view when Recycle Bin is empty, safely index any genuine existing
-    # soft-decommissioned assets & unindexed historical AuditLog deletions.
-    if db.query(models.RecycleBinItem.id).limit(1).first() is None:
-        try:
-            sync_stats = sync_existing_deleted_to_recycle_bin(
-                db,
-                company_id=company_id,
-                organisation_id=None if is_super else org_admin_org_id,
-            )
-            if any(v > 0 for v in sync_stats.values()):
-                db.commit()
-        except Exception:
-            db.rollback()
+    # Idempotently index any genuine existing soft-decommissioned assets &
+    # unindexed historical AuditLog deletions (scoped strictly to company/org).
+    try:
+        sync_stats = sync_existing_deleted_to_recycle_bin(
+            db,
+            company_id=company_id,
+            organisation_id=None if is_super else org_admin_org_id,
+        )
+        if any(v > 0 for v in sync_stats.values()):
+            db.commit()
+    except Exception:
+        db.rollback()
 
     q = db.query(models.RecycleBinItem)
     if not is_super:

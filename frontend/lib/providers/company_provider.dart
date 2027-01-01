@@ -536,6 +536,27 @@ class CompanyProvider extends ChangeNotifier {
   }
 
   Future<void> initFromPrefs(ApiService api) async {
+    final hasValidToken = (api.token != null && api.token!.trim().isNotEmpty) &&
+        (api.token!.startsWith('offline_token_') || ApiService.isJwtValidAndUnexpired(api.token));
+    if (!hasValidToken) {
+      currentCompanyId = null;
+      companyName = "Trakly";
+      currentCompanyCode = null;
+      currentRole = "User";
+      currentOrgId = null;
+      currentOrgName = null;
+      currentUsername = null;
+      userGlobalRole = null;
+      isGlobalAdmin = false;
+      userProfilePic = null;
+      currentUserId = null;
+      _permissions.clear();
+      isInitialized = true;
+      await FormatService.instance.loadForOrg(null);
+      notifyListeners();
+      return;
+    }
+
     final info = await api.getActiveCompanyInfo();
     currentCompanyId = info['company_id'];
     companyName = currentCompanyId != null

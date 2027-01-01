@@ -13,6 +13,7 @@ import '../widgets/invoice_payment_dialog.dart';
 import '../widgets/party_balance_summary_card.dart';
 import '../widgets/remark_display.dart';
 import '../widgets/styled_tab_bar.dart';
+import '../widgets/dual_unit_item_total_control.dart';
 import 'purchase_invoice_screen.dart';
 import 'financial_period_ledger_screen.dart';
 import 'party_management_screen.dart';
@@ -671,6 +672,28 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                       ),
                   ],
                 ),
+                if (company.isSuperAdmin ||
+                    company.hasPermission('purchases.vendors', 'view') ||
+                    company.hasPermission('purchases', 'read') ||
+                    company.hasPermission('purchases', 'manage'))
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: OutlinedButton.icon(
+                      key: const Key('pur_main_add_vendor_btn'),
+                      onPressed: () async {
+                        await Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const PartyManagementScreen(
+                              initialTabKey: 'vendors',
+                            ),
+                          ),
+                        );
+                        if (mounted) _loadData();
+                      },
+                      icon: const Icon(Icons.add_business_outlined, size: 18),
+                      label: const Text('Add Vendor'),
+                    ),
+                  ),
                 if (company.isSuperAdmin || company.hasPermission('purchases', 'create'))
                   ElevatedButton.icon(
                     onPressed: () => _showAddEditDialog(),
@@ -2198,18 +2221,21 @@ class _PurchaseItemDraft {
   bool autoConvert;
   String qtySource;
   String priceSource;
+  String reverseSolveMode = 'auto';
+  String? reverseHint;
   bool isUpdating = false;
 
   final TextEditingController priQtyCtrl;
   final TextEditingController secQtyCtrl;
   final TextEditingController priPriceCtrl;
   final TextEditingController secPriceCtrl;
+  final TextEditingController totalCtrl;
 
   _PurchaseItemDraft({
     this.productId,
     this.subTypeId,
     this.subTypeName,
-    this.primaryUnit = 'KG',
+    this.primaryUnit = '',
     this.secondaryUnit = '',
     this.conversionFactor = 1.0,
     this.autoConvert = false,
@@ -2219,10 +2245,12 @@ class _PurchaseItemDraft {
     String initialSecQty = '',
     String initialPriPrice = '',
     String initialSecPrice = '',
+    String initialTotal = '',
   }) : priQtyCtrl = TextEditingController(text: initialPriQty),
        secQtyCtrl = TextEditingController(text: initialSecQty),
        priPriceCtrl = TextEditingController(text: initialPriPrice),
-       secPriceCtrl = TextEditingController(text: initialSecPrice);
+       secPriceCtrl = TextEditingController(text: initialSecPrice),
+       totalCtrl = TextEditingController(text: initialTotal);
 
   bool get hasSecondaryUnit {
     final s = secondaryUnit.trim();
@@ -2235,6 +2263,7 @@ class _PurchaseItemDraft {
     secQtyCtrl.dispose();
     priPriceCtrl.dispose();
     secPriceCtrl.dispose();
+    totalCtrl.dispose();
   }
 }
 
@@ -2592,10 +2621,21 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
       } else {
         item.priceSource = fromPrimary ? 'primary' : 'secondary';
       }
-      if (!item.autoConvert) return;
-
-      if (!item.hasSecondaryUnit ||
+      if (!item.autoConvert ||
+          !item.hasSecondaryUnit ||
           !CalculationService.isValidConversionFactor(item.conversionFactor)) {
+        item.isUpdating = true;
+        try {
+          item.reverseHint = null;
+          final amt = _computeItemAmount(item);
+          final amtTxt = amt > 0 ? amt.toStringAsFixed(2) : '';
+          item.totalCtrl.value = TextEditingValue(
+            text: amtTxt,
+            selection: TextSelection.collapsed(offset: amtTxt.length),
+          );
+        } finally {
+          item.isUpdating = false;
+        }
         return;
       }
 
@@ -2608,23 +2648,60 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
         final trimmed = rawValue.replaceAll(',', '').trim();
         if (trimmed.isEmpty) {
           targetCtrl.clear();
-          return;
+        } else {
+          final parsed = double.tryParse(trimmed);
+          if (parsed != null && parsed.isFinite && parsed >= 0) {
+            final converted = isQuantity
+                ? (fromPrimary
+                    ? CalculationService.convertPrimaryToSecondary(parsed, item.conversionFactor)
+                    : CalculationService.convertSecondaryToPrimary(parsed, item.conversionFactor))
+                : (fromPrimary
+                    ? CalculationService.convertPrimaryPriceToSecondary(parsed, item.conversionFactor)
+                    : CalculationService.convertSecondaryPriceToPrimary(parsed, item.conversionFactor));
+
+            final formatted = CalculationService.formatStockQuantity(converted);
+            targetCtrl.value = TextEditingValue(
+              text: formatted,
+              selection: TextSelection.collapsed(offset: formatted.length),
+            );
+          }
         }
-        final parsed = double.tryParse(trimmed);
-        if (parsed == null || !parsed.isFinite || parsed < 0) return;
+        item.reverseHint = null;
+        final amt = _computeItemAmount(item);
+        final amtTxt = amt > 0 ? amt.toStringAsFixed(2) : '';
+        item.totalCtrl.value = TextEditingValue(
+          text: amtTxt,
+          selection: TextSelection.collapsed(offset: amtTxt.length),
+        );
+      } finally {
+        item.isUpdating = false;
+      }
+    });
+  }
 
-        final converted = isQuantity
-            ? (fromPrimary
-                ? CalculationService.convertPrimaryToSecondary(parsed, item.conversionFactor)
-                : CalculationService.convertSecondaryToPrimary(parsed, item.conversionFactor))
-            : (fromPrimary
-                ? CalculationService.convertPrimaryPriceToSecondary(parsed, item.conversionFactor)
-                : CalculationService.convertSecondaryPriceToPrimary(parsed, item.conversionFactor));
-
-        final formatted = CalculationService.formatStockQuantity(converted);
-        targetCtrl.value = TextEditingValue(
-          text: formatted,
-          selection: TextSelection.collapsed(offset: formatted.length),
+  void _onItemTotalChanged(_PurchaseItemDraft item, String rawTotal) {
+    if (item.isUpdating) return;
+    setState(() {
+      _errorMessage = null;
+      _resetManualGrandTotal();
+      item.isUpdating = true;
+      try {
+        item.reverseHint = applyLineTotalReverseCalculation(
+          rawTotalText: rawTotal,
+          priQtyCtrl: item.priQtyCtrl,
+          secQtyCtrl: item.secQtyCtrl,
+          priPriceCtrl: item.priPriceCtrl,
+          secPriceCtrl: item.secPriceCtrl,
+          conversionFactor: item.conversionFactor,
+          hasSecondaryUnit: item.hasSecondaryUnit,
+          autoConvert: item.autoConvert,
+          reverseSolveMode: item.reverseSolveMode,
+          anchorQtySide: item.qtySource,
+          anchorPriceSide: item.priceSource,
+          onSourcesUpdated: ({String? qtySource, String? priceSource}) {
+            if (qtySource != null) item.qtySource = qtySource;
+            if (priceSource != null) item.priceSource = priceSource;
+          },
         );
       } finally {
         item.isUpdating = false;
@@ -2689,17 +2766,20 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
       }
 
       final double finalPriQty = pq ?? 0.0;
-      if (finalPriQty <= 0) {
+      final double finalSecQty = sq ?? 0.0;
+      if (finalPriQty <= 0 && (it.autoConvert || !it.hasSecondaryUnit || finalSecQty <= 0)) {
         setState(() => _errorMessage = 'Quantity must be greater than 0 for all items.');
         return;
       }
-      if ((pp ?? 0.0) < 0 || (sq != null && sq < 0) || (sp != null && sp < 0)) {
+      if ((pp ?? 0.0) < 0 || finalSecQty < 0 || (sp ?? 0.0) < 0) {
         setState(() => _errorMessage = 'Quantities and prices cannot be negative.');
         return;
       }
 
       final double amount = _computeItemAmount(it);
-      final bool useSecondaryUnitPrice = it.hasSecondaryUnit && it.priceSource == 'secondary';
+      final bool useSecondaryUnitPrice = it.hasSecondaryUnit &&
+          ((!it.autoConvert && finalPriQty <= 0 && finalSecQty > 0) ||
+              (it.autoConvert && it.priceSource == 'secondary'));
       final String unitType = useSecondaryUnitPrice
           ? it.secondaryUnit
           : (it.primaryUnit.isNotEmpty ? it.primaryUnit : 'Primary');
@@ -2715,6 +2795,9 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
             : null,
         'unit_type': unitType,
         'price_per_unit': CalculationService.roundStockQuantity(savedPpu),
+        if (pp != null) 'price_per_primary': CalculationService.roundStockQuantity(pp),
+        if (it.hasSecondaryUnit && sp != null)
+          'price_per_secondary': CalculationService.roundStockQuantity(sp),
         'handled_by_employee_id': _selectedEmpId,
         'vendor_id': _selectedVendorId,
         'cost': CalculationService.roundStockQuantity(amount, decimals: 2),
@@ -3253,7 +3336,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                                 decoration: InputDecoration(
                                   labelText: 'Price / $pUnit',
                                   prefixText: '${FormatService.currencySymbol} ',
-                                  hintText: '0.00',
+                                  hintText: 'Enter price',
                                   isDense: true,
                                   border: const OutlineInputBorder(),
                                   contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
@@ -3275,7 +3358,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                                 decoration: InputDecoration(
                                   labelText: hasSec ? 'Price / $sUnitDisplay' : 'Price / $pUnit',
                                   prefixText: hasSec ? '${FormatService.currencySymbol} ' : '',
-                                  hintText: hasSec ? '0.00' : 'N/A',
+                                  hintText: hasSec ? 'Enter price' : 'N/A',
                                   filled: !hasSec,
                                   fillColor: !hasSec ? Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45) : null,
                                   isDense: true,
@@ -3311,43 +3394,32 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                             },
                           ),
                           const SizedBox(height: 10),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                            decoration: BoxDecoration(
-                              color: Colors.green.withValues(alpha: 0.06),
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: Colors.green.withValues(alpha: 0.25)),
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    hasSec && it.qtySource == 'secondary'
-                                        ? 'Amount ($sUnitDisplay × Price / $sUnitDisplay)'
-                                        : 'Amount (Qty × Price / $pUnit)',
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      color: Colors.green.shade800,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  '${FormatService.currencySymbol}${itemAmount.toStringAsFixed(2)}',
-                                  key: i == 0
-                                      ? const Key('pur_item_0_amount')
-                                      : Key('pur_item_${i}_amount'),
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 13,
-                                    color: Colors.green.shade900,
-                                  ),
-                                ),
-                              ],
-                            ),
+                          DualUnitItemTotalControl(
+                            amountTextKey: i == 0
+                                ? const Key('pur_item_0_amount')
+                                : Key('pur_item_${i}_amount'),
+                            totalFieldKey: i == 0
+                                ? const Key('pur_item_0_total_field')
+                                : Key('pur_item_${i}_total_field'),
+                            totalCtrl: it.totalCtrl,
+                            computedAmount: itemAmount,
+                            formulaLabel: hasSec && it.qtySource == 'secondary'
+                                ? 'Amount ($sUnitDisplay × Price / $sUnitDisplay)'
+                                : 'Amount ($pUnit × Price / $pUnit)',
+                            enabled: !_saving,
+                            reverseSolveMode: it.reverseSolveMode,
+                            hintText: it.reverseHint,
+                            accentColor: Colors.green.shade800,
+                            onTotalChanged: (v) => _onItemTotalChanged(it, v),
+                            onModeChanged: (mode) {
+                              setState(() {
+                                it.reverseSolveMode = mode;
+                                it.reverseHint = null;
+                              });
+                              if (it.totalCtrl.text.trim().isNotEmpty) {
+                                _onItemTotalChanged(it, it.totalCtrl.text);
+                              }
+                            },
                           ),
                         ],
                       ),

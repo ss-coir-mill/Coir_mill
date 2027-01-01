@@ -799,7 +799,7 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
     final bd = widget.stockBreakdown;
     final rawOpenPri = (bd?['opening_stock_primary'] as num?)?.toDouble() ??
         (widget.product['opening_stock_primary'] as num?)?.toDouble();
-    final hasExplicitOpeningPri = rawOpenPri != null;
+    final hasExplicitOpeningPri = rawOpenPri != null && rawOpenPri > 0;
     _openingPrimary = rawOpenPri ?? 0.0;
     final rawOpenSec = (bd?['opening_stock_secondary'] as num?)?.toDouble() ??
         (widget.product['opening_stock_secondary'] as num?)?.toDouble();
@@ -808,8 +808,9 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
             ? (hasExplicitOpeningPri
                 ? CalculationService.convertPrimaryToSecondary(_openingPrimary, _convFactor)
                 : null)
-            : (rawOpenSec ??
-                (hasExplicitOpeningPri && _hasValidConv
+            : ((rawOpenSec != null && rawOpenSec > 0)
+                ? rawOpenSec
+                : (hasExplicitOpeningPri && _hasValidConv
                     ? CalculationService.convertPrimaryToSecondary(_openingPrimary, _convFactor)
                     : null)))
         : null;

@@ -1,6 +1,23 @@
 import 'dart:convert';
 import 'format_service.dart';
 
+/// Result of solving dual-unit prices or quantities from a line Total Amount.
+class DualUnitSolveResult {
+  final double? primaryQty;
+  final double? secondaryQty;
+  final double? primaryPrice;
+  final double? secondaryPrice;
+  final String? hint;
+
+  const DualUnitSolveResult({
+    this.primaryQty,
+    this.secondaryQty,
+    this.primaryPrice,
+    this.secondaryPrice,
+    this.hint,
+  });
+}
+
 class CalculationService {
   
   // ---------------------------------------------------------
@@ -531,14 +548,13 @@ class CalculationService {
     return roundStockQuantity(secondaryPrice / conversionFactor, decimals: decimals);
   }
 
-  /// Calculates line item amount accurately without cross-multiplying primary and secondary units.
+  /// Calculates line item Total Price using the exact independent unit-pair rule:
+  ///   1. `Primary Qty × Primary Price`
+  ///   2. `Secondary Qty × Secondary Price`
   ///
-  /// When [autoConvert] is `false` and a secondary unit is present, primary and secondary
-  /// legs are treated as independent line components:
-  ///   `Total = (Primary Qty × Primary Price) + (Secondary Qty × Secondary Price)`.
-  ///
-  /// When [autoConvert] is `true` (default for backward compatibility), primary and secondary
-  /// represent the same physical quantity converted via [conversionFactor].
+  /// Uses whichever complete quantity-and-price pair is available.
+  /// Never cross-multiplies primary quantity by secondary price (or vice versa),
+  /// and never adds two equivalent representations of the same total together.
   static double calculateSalesLineAmount({
     required double? primaryQty,
     required double? secondaryQty,
@@ -551,44 +567,32 @@ class CalculationService {
     String priceSource = 'primary',
   }) {
     final pq = (primaryQty != null && primaryQty.isFinite && primaryQty > 0) ? primaryQty : 0.0;
-    final sq = (secondaryQty != null && secondaryQty.isFinite && secondaryQty > 0) ? secondaryQty : 0.0;
+    final sq = (hasSecondaryUnit && secondaryQty != null && secondaryQty.isFinite && secondaryQty > 0)
+        ? secondaryQty
+        : 0.0;
     final pp = (primaryPrice != null && primaryPrice.isFinite && primaryPrice > 0) ? primaryPrice : 0.0;
-    final sp = (secondaryPrice != null && secondaryPrice.isFinite && secondaryPrice > 0) ? secondaryPrice : 0.0;
+    final sp = (hasSecondaryUnit && secondaryPrice != null && secondaryPrice.isFinite && secondaryPrice > 0)
+        ? secondaryPrice
+        : 0.0;
 
-    if (hasSecondaryUnit && !autoConvert) {
-      return roundStockQuantity((pq * pp) + (sq * sp), decimals: 2);
-    }
+    final hasPriPair = pq > 0 && pp > 0;
+    final hasSecPair = hasSecondaryUnit && sq > 0 && sp > 0;
 
-    if (hasSecondaryUnit && isValidConversionFactor(conversionFactor)) {
-      if (qtySource == 'secondary' && priceSource == 'secondary' && sq > 0 && sp > 0) {
-        return roundStockQuantity(sq * sp, decimals: 2);
-      }
-      if (qtySource == 'secondary' && sq > 0) {
-        final effectivePriPrice =
-            (priceSource == 'secondary' && sp > 0) ? (sp / conversionFactor) : pp;
-        return roundStockQuantity((sq * conversionFactor) * effectivePriPrice, decimals: 2);
-      }
-      if (priceSource == 'secondary' && sp > 0) {
-        final effectivePriQty = pq > 0 ? pq : (sq * conversionFactor);
-        return roundStockQuantity(effectivePriQty * (sp / conversionFactor), decimals: 2);
-      }
-    }
-
-    if (pq == 0 && sq > 0 && sp > 0) {
+    if (hasSecPair && (!hasPriPair || (qtySource == 'secondary' && priceSource == 'secondary'))) {
       return roundStockQuantity(sq * sp, decimals: 2);
     }
-    return roundStockQuantity(pq * pp, decimals: 2);
+    if (hasPriPair) {
+      return roundStockQuantity(pq * pp, decimals: 2);
+    }
+    if (hasSecPair) {
+      return roundStockQuantity(sq * sp, decimals: 2);
+    }
+    return 0.0;
   }
 
-  /// Direction A: Given Primary Qty, Secondary Qty, and Total Price, computes
-  /// Primary Unit Price and Secondary Unit Price without inventing arbitrary values.
-  ///
-  /// Uses the established conversion rule (`Secondary Price = Primary Price × conversionFactor`)
-  /// when a valid conversion factor is available, solving:
-  ///   `pq * pp + sq * (pp * factor) = total  =>  pp = total / (pq + sq * factor)`.
-  ///
-  /// Returns `null` when both quantities are non-zero and no valid allocation ratio exists,
-  /// or when total/quantities are insufficient.
+  /// Calculates Unit Prices from Total Price and quantities independently:
+  ///   - `Primary Price = Total Price ÷ Primary Qty` (null/blank if Primary Qty is blank/0)
+  ///   - `Secondary Price = Total Price ÷ Secondary Qty` (null/blank if Secondary Qty is blank/0)
   static Map<String, double>? solveDualUnitPricesFromTotal({
     required double total,
     required double primaryQty,
@@ -602,44 +606,19 @@ class CalculationService {
     final sq = secondaryQty.isFinite && secondaryQty > 0 ? secondaryQty : 0.0;
     if (pq == 0 && sq == 0) return null;
 
-    if (pq > 0 && sq == 0) {
-      final pp = roundStockQuantity(total / pq, decimals: decimals);
-      final sp = isValidConversionFactor(conversionFactor)
-          ? roundStockQuantity(pp * conversionFactor, decimals: decimals)
-          : 0.0;
-      return {'primary_price': pp, 'secondary_price': sp};
+    final result = <String, double>{};
+    if (pq > 0) {
+      result['primary_price'] = roundStockQuantity(total / pq, decimals: decimals);
     }
-    if (sq > 0 && pq == 0) {
-      final sp = roundStockQuantity(total / sq, decimals: decimals);
-      final pp = isValidConversionFactor(conversionFactor)
-          ? roundStockQuantity(sp / conversionFactor, decimals: decimals)
-          : 0.0;
-      return {'primary_price': pp, 'secondary_price': sp};
+    if (sq > 0) {
+      result['secondary_price'] = roundStockQuantity(total / sq, decimals: decimals);
     }
-
-    if (!isValidConversionFactor(conversionFactor)) return null;
-    if (autoConvert) {
-      final pp = roundStockQuantity(total / pq, decimals: decimals);
-      final sp = roundStockQuantity(pp * conversionFactor, decimals: decimals);
-      return {'primary_price': pp, 'secondary_price': sp};
-    }
-
-    final denom = pq + (sq * conversionFactor);
-    if (denom <= 0) return null;
-    final pp = roundStockQuantity(total / denom, decimals: decimals);
-    final sp = roundStockQuantity(pp * conversionFactor, decimals: decimals);
-    return {'primary_price': pp, 'secondary_price': sp};
+    return result.isEmpty ? null : result;
   }
 
-  /// Direction B: Given Primary Price, Secondary Price, and Total Price, computes
-  /// Primary Quantity and Secondary Quantity respecting conversion factor and rounding.
-  ///
-  /// When [autoConvert] is `true`, both fields represent the same physical quantity:
-  ///   `pq = total / pp`, `sq = pq / conversionFactor`.
-  ///
-  /// When [autoConvert] is `false` and both prices are positive, allocates whole
-  /// secondary units first (when [conversionFactor] is valid and > 1) and the remainder
-  /// in primary units so `(pq * pp) + (sq * sp) ≈ total`.
+  /// Calculates Unit Quantities from Total Price and unit prices independently:
+  ///   - `Primary Qty = Total Price ÷ Primary Price` (null/blank if Primary Price is blank/0)
+  ///   - `Secondary Qty = Total Price ÷ Secondary Price` (null/blank if Secondary Price is blank/0)
   static Map<String, double>? solveDualUnitQuantitiesFromTotal({
     required double total,
     required double primaryPrice,
@@ -653,36 +632,76 @@ class CalculationService {
     final sp = secondaryPrice.isFinite && secondaryPrice > 0 ? secondaryPrice : 0.0;
     if (pp == 0 && sp == 0) return null;
 
-    if (pp > 0 && sp == 0) {
-      final pq = roundStockQuantity(total / pp, decimals: decimals);
-      final sq = (autoConvert && isValidConversionFactor(conversionFactor))
-          ? roundStockQuantity(pq / conversionFactor, decimals: decimals)
-          : 0.0;
-      return {'primary_qty': pq, 'secondary_qty': sq};
+    final result = <String, double>{};
+    if (pp > 0) {
+      result['primary_qty'] = roundStockQuantity(total / pp, decimals: decimals);
     }
-    if (sp > 0 && pp == 0) {
-      final sq = roundStockQuantity(total / sp, decimals: decimals);
-      final pq = (autoConvert && isValidConversionFactor(conversionFactor))
-          ? roundStockQuantity(sq * conversionFactor, decimals: decimals)
-          : 0.0;
-      return {'primary_qty': pq, 'secondary_qty': sq};
+    if (sp > 0) {
+      result['secondary_qty'] = roundStockQuantity(total / sp, decimals: decimals);
     }
+    return result.isEmpty ? null : result;
+  }
 
-    if (autoConvert) {
-      final pq = roundStockQuantity(total / pp, decimals: decimals);
-      final sq = isValidConversionFactor(conversionFactor)
-          ? roundStockQuantity(pq / conversionFactor, decimals: decimals)
-          : roundStockQuantity(total / sp, decimals: decimals);
-      return {'primary_qty': pq, 'secondary_qty': sq};
+  /// Independent unit-price solver:
+  ///   - Primary Unit Price = Total ÷ Primary Qty (stays null/blank if Primary Qty missing/0)
+  ///   - Secondary Unit Price = Total ÷ Secondary Qty (stays null/blank if Secondary Qty missing/0)
+  static DualUnitSolveResult solveUnitPricesFromTotal({
+    required double totalAmount,
+    double? primaryQty,
+    double? secondaryQty,
+    double? knownPrimaryPrice,
+    double? knownSecondaryPrice,
+    required double conversionFactor,
+    required bool hasSecondaryUnit,
+    required bool autoConvert,
+    String anchorPriceSide = 'primary',
+    int decimals = 4,
+  }) {
+    if (!totalAmount.isFinite || totalAmount < 0) {
+      return const DualUnitSolveResult(hint: 'Enter a valid non-negative Total Price.');
     }
+    final pq = (primaryQty != null && primaryQty.isFinite && primaryQty > 0) ? primaryQty : 0.0;
+    final sq = (hasSecondaryUnit && secondaryQty != null && secondaryQty.isFinite && secondaryQty > 0)
+        ? secondaryQty
+        : 0.0;
+    if (pq == 0 && sq == 0) {
+      return const DualUnitSolveResult(hint: 'Enter Primary Qty or Secondary Qty to calculate Unit Price.');
+    }
+    return DualUnitSolveResult(
+      primaryPrice: pq > 0 ? roundStockQuantity(totalAmount / pq, decimals: decimals) : null,
+      secondaryPrice: sq > 0 ? roundStockQuantity(totalAmount / sq, decimals: decimals) : null,
+    );
+  }
 
-    if (sp > 0 && pp > 0) {
-      final wholeSec = (total / sp).floorToDouble();
-      final remainder = total - (wholeSec * sp);
-      final pq = roundStockQuantity(remainder > 0 ? remainder / pp : 0.0, decimals: decimals);
-      return {'primary_qty': pq, 'secondary_qty': roundStockQuantity(wholeSec, decimals: decimals)};
+  /// Independent unit-quantity solver:
+  ///   - Primary Qty = Total ÷ Primary Unit Price (stays null/blank if Primary Price missing/0)
+  ///   - Secondary Qty = Total ÷ Secondary Unit Price (stays null/blank if Secondary Price missing/0)
+  static DualUnitSolveResult solveQuantitiesFromTotal({
+    required double totalAmount,
+    double? primaryPrice,
+    double? secondaryPrice,
+    double? knownPrimaryQty,
+    double? knownSecondaryQty,
+    required double conversionFactor,
+    required bool hasSecondaryUnit,
+    required bool autoConvert,
+    String anchorQtySide = 'primary',
+    int decimals = 4,
+  }) {
+    if (!totalAmount.isFinite || totalAmount < 0) {
+      return const DualUnitSolveResult(hint: 'Enter a valid non-negative Total Price.');
     }
-    return null;
+    final pp = (primaryPrice != null && primaryPrice.isFinite && primaryPrice > 0) ? primaryPrice : 0.0;
+    final sp = (hasSecondaryUnit && secondaryPrice != null && secondaryPrice.isFinite && secondaryPrice > 0)
+        ? secondaryPrice
+        : 0.0;
+    if (pp == 0 && sp == 0) {
+      return const DualUnitSolveResult(hint: 'Enter Primary Price or Secondary Price to calculate Quantity.');
+    }
+    return DualUnitSolveResult(
+      primaryQty: pp > 0 ? roundStockQuantity(totalAmount / pp, decimals: decimals) : null,
+      secondaryQty: sp > 0 ? roundStockQuantity(totalAmount / sp, decimals: decimals) : null,
+    );
   }
 
   static bool areStockQuantitiesConsistent({

@@ -17,7 +17,7 @@ import '../widgets/invoice_payment_dialog.dart';
 import '../widgets/party_balance_summary_card.dart';
 import '../widgets/payment_splits_editor.dart';
 import '../widgets/read_only_field_display.dart';
-import 'purchase_screen.dart' show showQuickVendorFormDialog;
+import 'party_management_screen.dart';
 
 class _PurchaseInvoiceItemDraft {
   int? productId;
@@ -1140,6 +1140,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
       secondaryPrice: double.tryParse(item.secPriceCtrl.text.trim()),
       conversionFactor: item.conversionFactor,
       hasSecondaryUnit: item.hasSecondaryUnit,
+      autoConvert: item.autoConvert,
       qtySource: item.qtySource,
       priceSource: item.priceSource,
     );
@@ -2034,22 +2035,48 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                               : (val) => setState(() => _applyVendor(val)),
                         ),
                       ),
-                      if (!_isPurchaseLinked) ...[
+                      if (!_isPurchaseLinked &&
+                          (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin ||
+                              Provider.of<CompanyProvider>(context, listen: false)
+                                  .hasPermission('purchases.vendors', 'view') ||
+                              Provider.of<CompanyProvider>(context, listen: false)
+                                  .hasPermission('purchases', 'read') ||
+                              Provider.of<CompanyProvider>(context, listen: false)
+                                  .hasPermission('purchases', 'manage'))) ...[
                         const SizedBox(width: 8),
                         OutlinedButton.icon(
                           key: const Key('pinv_add_vendor_shortcut'),
                           onPressed: () async {
-                            final created = await showQuickVendorFormDialog(context);
-                            if (created != null && mounted) {
-                              final newId = _toInt(created['id']);
+                            final prevIds = _vendorsList
+                                .map((v) => _toInt(v['id']))
+                                .whereType<int>()
+                                .toSet();
+                            await Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => const PartyManagementScreen(
+                                  initialTabKey: 'vendors',
+                                ),
+                              ),
+                            );
+                            if (!mounted) return;
+                            try {
+                              final api = Provider.of<ApiService>(context, listen: false);
+                              final refreshed = await api.getVendors();
+                              if (!mounted) return;
                               setState(() {
-                                if (newId != null &&
-                                    !_vendorsList.any((v) => _toInt(v['id']) == newId)) {
-                                  _vendorsList.insert(0, created);
+                                _vendorsList = refreshed
+                                    .whereType<Map>()
+                                    .map((e) => Map<String, dynamic>.from(e))
+                                    .toList();
+                                for (final v in _vendorsList) {
+                                  final id = _toInt(v['id']);
+                                  if (id != null && !prevIds.contains(id)) {
+                                    _applyVendor(id);
+                                    break;
+                                  }
                                 }
-                                _applyVendor(newId);
                               });
-                            }
+                            } catch (_) {}
                           },
                           icon: const Icon(Icons.add_business_outlined, size: 18),
                           label: const Text('Add Vendor'),
