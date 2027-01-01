@@ -261,8 +261,8 @@ class ApkInstallResult {
 
 class AppUpdateService {
   static const MethodChannel _channel = MethodChannel('com.ssms.accountmanager/app_updater');
-  static const String fallbackVersionName = '1.0.27';
-  static const int fallbackBuildNumber = 28;
+  static const String fallbackVersionName = '1.0.28';
+  static const int fallbackBuildNumber = 29;
 
   /// Holds the latest available update (or `null` when up to date / not checked).
   static final ValueNotifier<AppUpdateInfo?> availableUpdate = ValueNotifier<AppUpdateInfo?>(null);
@@ -419,6 +419,15 @@ class AppUpdateService {
         currentBuild: installed.versionCode,
       );
       if (!isNewer || hasUnsavedWork) return false;
+      final tag = '$wVer+${wBuild ?? ''}';
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final lastReloadedTag = prefs.getString('trakly_web_auto_reload_tag');
+        if (lastReloadedTag == tag) {
+          return false;
+        }
+        await prefs.setString('trakly_web_auto_reload_tag', tag);
+      } catch (_) {}
       _webAutoReloadScheduled = true;
       return await (reloadOverride ?? applyWebReloadUpdate)();
     } catch (_) {
