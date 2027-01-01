@@ -643,8 +643,10 @@ class CalculationService {
   }
 
   /// Independent unit-price solver:
-  ///   - Primary Unit Price = Total ÷ Primary Qty (stays null/blank if Primary Qty missing/0)
-  ///   - Secondary Unit Price = Total ÷ Secondary Qty (stays null/blank if Secondary Qty missing/0)
+  ///   - When [autoConvert] is `false`, returns an empty result (reverse calculation disabled).
+  ///   - When [autoConvert] is `true`:
+  ///     - Primary Unit Price = Total ÷ Primary Qty (stays null/blank if Primary Qty missing/0)
+  ///     - Secondary Unit Price = Total ÷ Secondary Qty (stays null/blank if Secondary Qty missing/0)
   static DualUnitSolveResult solveUnitPricesFromTotal({
     required double totalAmount,
     double? primaryQty,
@@ -657,6 +659,9 @@ class CalculationService {
     String anchorPriceSide = 'primary',
     int decimals = 4,
   }) {
+    if (!autoConvert) {
+      return const DualUnitSolveResult();
+    }
     if (!totalAmount.isFinite || totalAmount < 0) {
       return const DualUnitSolveResult(hint: 'Enter a valid non-negative Total Price.');
     }
@@ -674,8 +679,10 @@ class CalculationService {
   }
 
   /// Independent unit-quantity solver:
-  ///   - Primary Qty = Total ÷ Primary Unit Price (stays null/blank if Primary Price missing/0)
-  ///   - Secondary Qty = Total ÷ Secondary Unit Price (stays null/blank if Secondary Price missing/0)
+  ///   - When [autoConvert] is `false`, returns an empty result (reverse calculation disabled).
+  ///   - When [autoConvert] is `true`:
+  ///     - Primary Qty = Total ÷ Primary Unit Price (stays null/blank if Primary Price missing/0)
+  ///     - Secondary Qty = Total ÷ Secondary Unit Price (stays null/blank if Secondary Price missing/0)
   static DualUnitSolveResult solveQuantitiesFromTotal({
     required double totalAmount,
     double? primaryPrice,
@@ -688,6 +695,9 @@ class CalculationService {
     String anchorQtySide = 'primary',
     int decimals = 4,
   }) {
+    if (!autoConvert) {
+      return const DualUnitSolveResult();
+    }
     if (!totalAmount.isFinite || totalAmount < 0) {
       return const DualUnitSolveResult(hint: 'Enter a valid non-negative Total Price.');
     }

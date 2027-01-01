@@ -66,7 +66,7 @@ void main() {
       expect(total, 10.0);
     });
 
-    test('Unit Prices from Total & Quantities match all 4 mandatory rows', () {
+    test('Unit Prices from Total & Quantities match all 4 mandatory rows when autoConvert is true', () {
       for (final c in tableCases) {
         final res = CalculationService.solveUnitPricesFromTotal(
           totalAmount: c['total']!,
@@ -74,7 +74,7 @@ void main() {
           secondaryQty: c['sq'],
           conversionFactor: 10,
           hasSecondaryUnit: true,
-          autoConvert: false,
+          autoConvert: true,
         );
         expect(res.hint, isNull);
         expect(res.primaryPrice, closeTo(c['pp']!, 0.0001), reason: 'pp failed for $c');
@@ -82,7 +82,7 @@ void main() {
       }
     });
 
-    test('Unit Quantities from Total & Prices match all 4 mandatory rows', () {
+    test('Unit Quantities from Total & Prices match all 4 mandatory rows when autoConvert is true', () {
       for (final c in tableCases) {
         final res = CalculationService.solveQuantitiesFromTotal(
           totalAmount: c['total']!,
@@ -90,7 +90,7 @@ void main() {
           secondaryPrice: c['sp'],
           conversionFactor: 10,
           hasSecondaryUnit: true,
-          autoConvert: false,
+          autoConvert: true,
         );
         expect(res.hint, isNull);
         expect(res.primaryQty, closeTo(c['pq']!, 0.001), reason: 'pq failed for $c');
@@ -98,14 +98,14 @@ void main() {
       }
     });
 
-    test('Missing quantity keeps corresponding price blank; missing price keeps corresponding qty blank', () {
+    test('Missing quantity keeps corresponding price blank; missing price keeps corresponding qty blank (autoConvert ON)', () {
       final noPriQty = CalculationService.solveUnitPricesFromTotal(
         totalAmount: 200,
         primaryQty: null,
         secondaryQty: 2,
         conversionFactor: 10,
         hasSecondaryUnit: true,
-        autoConvert: false,
+        autoConvert: true,
       );
       expect(noPriQty.primaryPrice, isNull);
       expect(noPriQty.secondaryPrice, 100.0);
@@ -116,7 +116,7 @@ void main() {
         secondaryQty: null,
         conversionFactor: 10,
         hasSecondaryUnit: true,
-        autoConvert: false,
+        autoConvert: true,
       );
       expect(noSecQty.primaryPrice, 10.0);
       expect(noSecQty.secondaryPrice, isNull);
@@ -127,7 +127,7 @@ void main() {
         secondaryPrice: 100,
         conversionFactor: 10,
         hasSecondaryUnit: true,
-        autoConvert: false,
+        autoConvert: true,
       );
       expect(noPriPrice.primaryQty, isNull);
       expect(noPriPrice.secondaryQty, 2.0);
@@ -138,10 +138,36 @@ void main() {
         secondaryPrice: null,
         conversionFactor: 10,
         hasSecondaryUnit: true,
-        autoConvert: false,
+        autoConvert: true,
       );
       expect(noSecPrice.primaryQty, 20.0);
       expect(noSecPrice.secondaryQty, isNull);
+    });
+
+    test('Requirement F: Auto Convert OFF disables all reverse calculations (manual qty/price only)', () {
+      final priceRes = CalculationService.solveUnitPricesFromTotal(
+        totalAmount: 200,
+        primaryQty: 20,
+        secondaryQty: 2,
+        conversionFactor: 10,
+        hasSecondaryUnit: true,
+        autoConvert: false,
+      );
+      expect(priceRes.primaryPrice, isNull);
+      expect(priceRes.secondaryPrice, isNull);
+      expect(priceRes.hint, isNull);
+
+      final qtyRes = CalculationService.solveQuantitiesFromTotal(
+        totalAmount: 200,
+        primaryPrice: 10,
+        secondaryPrice: 100,
+        conversionFactor: 10,
+        hasSecondaryUnit: true,
+        autoConvert: false,
+      );
+      expect(qtyRes.primaryQty, isNull);
+      expect(qtyRes.secondaryQty, isNull);
+      expect(qtyRes.hint, isNull);
     });
   });
 

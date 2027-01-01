@@ -6,14 +6,20 @@ import '../services/format_service.dart';
 /// Total Price directly in Purchases, Purchase Invoices, Sales Orders, or GST Invoices.
 ///
 /// Exact rules:
-/// - Primary triad: `(Total Price, Primary Qty, Primary Price)`
-///   - If Primary Qty > 0: `Primary Price = Total Price ÷ Primary Qty`
-///   - Else if Primary Price > 0: `Primary Qty = Total Price ÷ Primary Price`
-///   - Else keep both blank.
-/// - Secondary triad: `(Total Price, Secondary Qty, Secondary Price)`
-///   - If Secondary Qty > 0: `Secondary Price = Total Price ÷ Secondary Qty`
-///   - Else if Secondary Price > 0: `Secondary Qty = Total Price ÷ Secondary Price`
-///   - Else keep both blank.
+/// - **When [autoConvert] is `false` (OFF):** reverse calculations are strictly
+///   disabled. Changing Total Price never modifies any quantity or unit price
+///   controller. All quantities and unit prices remain manual user-entry fields;
+///   only Total Price is automatically calculated from the available complete
+///   `(Qty × Price)` pair.
+/// - **When [autoConvert] is `true` (ON):**
+///   - Primary triad: `(Total Price, Primary Qty, Primary Price)`
+///     - If Primary Qty > 0: `Primary Price = Total Price ÷ Primary Qty`
+///     - Else if Primary Price > 0: `Primary Qty = Total Price ÷ Primary Price`
+///     - Else keep both blank.
+///   - Secondary triad: `(Total Price, Secondary Qty, Secondary Price)`
+///     - If Secondary Qty > 0: `Secondary Price = Total Price ÷ Secondary Qty`
+///     - Else if Secondary Price > 0: `Secondary Qty = Total Price ÷ Secondary Price`
+///     - Else keep both blank.
 ///
 /// Never cross-multiplies primary and secondary fields, and never inserts `0`
 /// for missing values.
@@ -31,6 +37,12 @@ String? applyLineTotalReverseCalculation({
   required String anchorPriceSide,
   void Function({String? qtySource, String? priceSource})? onSourcesUpdated,
 }) {
+  if (!autoConvert) {
+    // Requirement F: When Auto Convert is OFF, disable both Section B (price from
+    // total & qty) and Section C (qty from total & price). Manual values must stay
+    // completely untouched.
+    return null;
+  }
   final trimmed = rawTotalText.replaceAll(',', '').trim();
   if (trimmed.isEmpty) {
     return null;
