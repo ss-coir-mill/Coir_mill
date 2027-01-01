@@ -190,23 +190,71 @@ class ApiService {
 
   // Setup SharedPreferences
 
+  /// Checks whether a stored JWT token has valid 3-part format and is not expired.
+  static bool isJwtValidAndUnexpired(String? jwt) {
+    if (jwt == null || jwt.trim().isEmpty) return false;
+    final parts = jwt.trim().split('.');
+    if (parts.length != 3) return false;
+    try {
+      final normalized = base64Url.normalize(parts[1]);
+      final payloadJson = utf8.decode(base64Url.decode(normalized));
+      final payload = jsonDecode(payloadJson);
+      if (payload is! Map) return false;
+      final sub = payload['sub'];
+      if (sub == null || sub.toString().trim().isEmpty) return false;
+      final exp = payload['exp'];
+      if (exp is num) {
+        final expiry = DateTime.fromMillisecondsSinceEpoch(exp.toInt() * 1000, isUtc: true);
+        if (!expiry.isAfter(DateTime.now().toUtc())) {
+          return false;
+        }
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> loadToken() async {
     final prefs = await SharedPreferences.getInstance();
     token = prefs.getString('jwt_token');
-    if (token != null && token!.isEmpty) {
-      await prefs.remove('jwt_token');
+    if (token == null || token!.trim().isEmpty) {
+      await _clearStaleSessionPrefs(prefs);
       token = null;
       return;
     }
-    if (token != null && token!.startsWith('offline_token_')) {
+    if (token!.startsWith('offline_token_')) {
       final savedUser = prefs.getString('saved_username');
       if (savedUser == null || savedUser.trim().isEmpty) {
-        await prefs.remove('jwt_token');
+        await _clearStaleSessionPrefs(prefs);
         token = null;
         return;
       }
       await reloginWithSavedCredentials();
+      return;
     }
+    if (!isJwtValidAndUnexpired(token)) {
+      await _clearStaleSessionPrefs(prefs);
+      token = null;
+      return;
+    }
+  }
+
+  Future<void> _clearStaleSessionPrefs(SharedPreferences prefs) async {
+    await prefs.remove('jwt_token');
+    await prefs.remove('saved_username');
+    await prefs.remove('saved_password');
+    await prefs.remove('company_id');
+    await prefs.remove('selected_company_id');
+    await prefs.remove('company_name');
+    await prefs.remove('company_code');
+    await prefs.remove('company_role');
+    await prefs.remove('company_permissions');
+    await prefs.remove('organisation_id');
+    await prefs.remove('organisation_name');
+    await prefs.remove('user_profile_pic');
+    await prefs.remove('is_global_admin');
+    await prefs.remove('user_global_role');
   }
 
 
@@ -5255,7 +5303,7 @@ class ApiService {
 
             final storedPass = u['hashed_password']?.toString() ?? '';
 
-            if (storedPass == password || (username == 'admin' && password == 'admin')) {
+            if (storedPass == password && password.isNotEmpty) {
 
               await setToken('offline_token_${DateTime.now().millisecondsSinceEpoch}');
 
@@ -5265,16 +5313,10 @@ class ApiService {
 
               await prefs.setString('saved_password', password);
 
-              return null; // Offline login success!
+              return null; // Offline login success for cached verified user
 
             }
 
-          } else if (username == 'admin' && password == 'admin') {
-            await setToken('offline_token_${DateTime.now().millisecondsSinceEpoch}');
-            final prefs = await SharedPreferences.getInstance();
-            await prefs.setString('saved_username', 'admin');
-            await prefs.setString('saved_password', 'admin');
-            return null;
           }
 
         } catch (_) {}

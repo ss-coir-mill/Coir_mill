@@ -531,7 +531,14 @@ class CalculationService {
     return roundStockQuantity(secondaryPrice / conversionFactor, decimals: decimals);
   }
 
-  /// Calculates line item amount accurately regardless of whether Primary or Secondary qty/price was entered.
+  /// Calculates line item amount accurately without cross-multiplying primary and secondary units.
+  ///
+  /// When [autoConvert] is `false` and a secondary unit is present, primary and secondary
+  /// legs are treated as independent line components:
+  ///   `Total = (Primary Qty × Primary Price) + (Secondary Qty × Secondary Price)`.
+  ///
+  /// When [autoConvert] is `true` (default for backward compatibility), primary and secondary
+  /// represent the same physical quantity converted via [conversionFactor].
   static double calculateSalesLineAmount({
     required double? primaryQty,
     required double? secondaryQty,
@@ -539,6 +546,7 @@ class CalculationService {
     required double? secondaryPrice,
     required double conversionFactor,
     required bool hasSecondaryUnit,
+    bool autoConvert = true,
     String qtySource = 'primary',
     String priceSource = 'primary',
   }) {
@@ -546,6 +554,10 @@ class CalculationService {
     final sq = (secondaryQty != null && secondaryQty.isFinite && secondaryQty > 0) ? secondaryQty : 0.0;
     final pp = (primaryPrice != null && primaryPrice.isFinite && primaryPrice > 0) ? primaryPrice : 0.0;
     final sp = (secondaryPrice != null && secondaryPrice.isFinite && secondaryPrice > 0) ? secondaryPrice : 0.0;
+
+    if (hasSecondaryUnit && !autoConvert) {
+      return roundStockQuantity((pq * pp) + (sq * sp), decimals: 2);
+    }
 
     if (hasSecondaryUnit && isValidConversionFactor(conversionFactor)) {
       if (qtySource == 'secondary' && priceSource == 'secondary' && sq > 0 && sp > 0) {
@@ -566,6 +578,111 @@ class CalculationService {
       return roundStockQuantity(sq * sp, decimals: 2);
     }
     return roundStockQuantity(pq * pp, decimals: 2);
+  }
+
+  /// Direction A: Given Primary Qty, Secondary Qty, and Total Price, computes
+  /// Primary Unit Price and Secondary Unit Price without inventing arbitrary values.
+  ///
+  /// Uses the established conversion rule (`Secondary Price = Primary Price × conversionFactor`)
+  /// when a valid conversion factor is available, solving:
+  ///   `pq * pp + sq * (pp * factor) = total  =>  pp = total / (pq + sq * factor)`.
+  ///
+  /// Returns `null` when both quantities are non-zero and no valid allocation ratio exists,
+  /// or when total/quantities are insufficient.
+  static Map<String, double>? solveDualUnitPricesFromTotal({
+    required double total,
+    required double primaryQty,
+    required double secondaryQty,
+    double conversionFactor = 1.0,
+    bool autoConvert = false,
+    int decimals = 4,
+  }) {
+    if (!total.isFinite || total < 0) return null;
+    final pq = primaryQty.isFinite && primaryQty > 0 ? primaryQty : 0.0;
+    final sq = secondaryQty.isFinite && secondaryQty > 0 ? secondaryQty : 0.0;
+    if (pq == 0 && sq == 0) return null;
+
+    if (pq > 0 && sq == 0) {
+      final pp = roundStockQuantity(total / pq, decimals: decimals);
+      final sp = isValidConversionFactor(conversionFactor)
+          ? roundStockQuantity(pp * conversionFactor, decimals: decimals)
+          : 0.0;
+      return {'primary_price': pp, 'secondary_price': sp};
+    }
+    if (sq > 0 && pq == 0) {
+      final sp = roundStockQuantity(total / sq, decimals: decimals);
+      final pp = isValidConversionFactor(conversionFactor)
+          ? roundStockQuantity(sp / conversionFactor, decimals: decimals)
+          : 0.0;
+      return {'primary_price': pp, 'secondary_price': sp};
+    }
+
+    if (!isValidConversionFactor(conversionFactor)) return null;
+    if (autoConvert) {
+      final pp = roundStockQuantity(total / pq, decimals: decimals);
+      final sp = roundStockQuantity(pp * conversionFactor, decimals: decimals);
+      return {'primary_price': pp, 'secondary_price': sp};
+    }
+
+    final denom = pq + (sq * conversionFactor);
+    if (denom <= 0) return null;
+    final pp = roundStockQuantity(total / denom, decimals: decimals);
+    final sp = roundStockQuantity(pp * conversionFactor, decimals: decimals);
+    return {'primary_price': pp, 'secondary_price': sp};
+  }
+
+  /// Direction B: Given Primary Price, Secondary Price, and Total Price, computes
+  /// Primary Quantity and Secondary Quantity respecting conversion factor and rounding.
+  ///
+  /// When [autoConvert] is `true`, both fields represent the same physical quantity:
+  ///   `pq = total / pp`, `sq = pq / conversionFactor`.
+  ///
+  /// When [autoConvert] is `false` and both prices are positive, allocates whole
+  /// secondary units first (when [conversionFactor] is valid and > 1) and the remainder
+  /// in primary units so `(pq * pp) + (sq * sp) ≈ total`.
+  static Map<String, double>? solveDualUnitQuantitiesFromTotal({
+    required double total,
+    required double primaryPrice,
+    required double secondaryPrice,
+    double conversionFactor = 1.0,
+    bool autoConvert = false,
+    int decimals = 4,
+  }) {
+    if (!total.isFinite || total < 0) return null;
+    final pp = primaryPrice.isFinite && primaryPrice > 0 ? primaryPrice : 0.0;
+    final sp = secondaryPrice.isFinite && secondaryPrice > 0 ? secondaryPrice : 0.0;
+    if (pp == 0 && sp == 0) return null;
+
+    if (pp > 0 && sp == 0) {
+      final pq = roundStockQuantity(total / pp, decimals: decimals);
+      final sq = (autoConvert && isValidConversionFactor(conversionFactor))
+          ? roundStockQuantity(pq / conversionFactor, decimals: decimals)
+          : 0.0;
+      return {'primary_qty': pq, 'secondary_qty': sq};
+    }
+    if (sp > 0 && pp == 0) {
+      final sq = roundStockQuantity(total / sp, decimals: decimals);
+      final pq = (autoConvert && isValidConversionFactor(conversionFactor))
+          ? roundStockQuantity(sq * conversionFactor, decimals: decimals)
+          : 0.0;
+      return {'primary_qty': pq, 'secondary_qty': sq};
+    }
+
+    if (autoConvert) {
+      final pq = roundStockQuantity(total / pp, decimals: decimals);
+      final sq = isValidConversionFactor(conversionFactor)
+          ? roundStockQuantity(pq / conversionFactor, decimals: decimals)
+          : roundStockQuantity(total / sp, decimals: decimals);
+      return {'primary_qty': pq, 'secondary_qty': sq};
+    }
+
+    if (sp > 0 && pp > 0) {
+      final wholeSec = (total / sp).floorToDouble();
+      final remainder = total - (wholeSec * sp);
+      final pq = roundStockQuantity(remainder > 0 ? remainder / pp : 0.0, decimals: decimals);
+      return {'primary_qty': pq, 'secondary_qty': roundStockQuantity(wholeSec, decimals: decimals)};
+    }
+    return null;
   }
 
   static bool areStockQuantitiesConsistent({

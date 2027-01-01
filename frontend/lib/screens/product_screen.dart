@@ -412,10 +412,10 @@ class _ProductScreenState extends State<ProductScreen> {
     if (validPrimaryUnits.isEmpty) validPrimaryUnits.add('KG');
 
     final rawPrimary = product?['primary_unit']?.toString();
-    String selectedPrimary =
+    String? selectedPrimary =
         (isEdit && rawPrimary != null && validPrimaryUnits.contains(rawPrimary))
         ? rawPrimary
-        : (validPrimaryUnits.contains('KG') ? 'KG' : validPrimaryUnits.first);
+        : null;
     final rawSecondary = product?['secondary_unit']?.toString();
     String selectedSecondary =
         (isEdit && rawSecondary != null && _unitTypes.contains(rawSecondary))
@@ -593,6 +593,7 @@ class _ProductScreenState extends State<ProductScreen> {
                 ContextualLookupDropdown(
                   value: selectedPrimary,
                   labelText: "Primary Unit",
+                  hintText: "Select primary unit",
                   isRequired: true,
                   items: _unitTypes.where((u) => u != 'None').toList(),
                   lookupCategory: "Unit of Measurement",

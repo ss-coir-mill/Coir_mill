@@ -3732,6 +3732,11 @@ class _TransactionDialogState extends State<TransactionDialog> {
   String _partyType = 'none'; // none | employee | vendor | client | other_party
   int? _partyId;
   String? _partyName;
+
+  // Supporting document / attachment for General Transactions
+  String? _existingAttachmentPath;
+  PickedDocumentAttachment? _pendingAttachment;
+  bool _removeExistingAttachment = false;
   
   // Selected relational IDs
   int? _selectedEmployeeId;
@@ -3810,6 +3815,8 @@ class _TransactionDialogState extends State<TransactionDialog> {
       _paidEditedManually = _paidAmountCtrl.text.trim() != _amountCtrl.text.trim();
       _descCtrl.text = txn['description'] ?? '';
       _remarksCtrl.text = txn['remarks']?.toString() ?? '';
+      final rawAttach = txn['attachment_path']?.toString().trim();
+      _existingAttachmentPath = (rawAttach != null && rawAttach.isNotEmpty) ? rawAttach : null;
 
       // Preserve payment mode from transaction or reference
       final mode = txn['payment_mode']?.toString() ?? txn['payment_method']?.toString();
@@ -3958,6 +3965,14 @@ class _TransactionDialogState extends State<TransactionDialog> {
 
     setState(() => _isSaving = true);
     try {
+      String? attachmentPath = _removeExistingAttachment ? null : _existingAttachmentPath;
+      if (_pendingAttachment != null) {
+        final uploaded = await _apiService.uploadLedgerAttachmentBytes(
+          _pendingAttachment!.bytes,
+          _pendingAttachment!.fileName,
+        );
+        attachmentPath = uploaded['attachment_path']?.toString();
+      }
       final dateStr = DateFormat('yyyy-MM-dd').format(_date);
       final payload = <String, dynamic>{
         'txn_date': dateStr,
@@ -3966,6 +3981,8 @@ class _TransactionDialogState extends State<TransactionDialog> {
         'category': _category ?? 'General',
         'description': _descCtrl.text.trim(),
         'remarks': _remarksCtrl.text.trim(),
+        if (attachmentPath != null || _removeExistingAttachment)
+          'attachment_path': attachmentPath ?? '',
         'party_type': _partyType,
         if (_partyType != 'none' && _partyId != null) ...{
           'party_id': _partyId,
@@ -4273,6 +4290,14 @@ class _TransactionDialogState extends State<TransactionDialog> {
     setState(() => _isSaving = true);
     
     try {
+      String? attachmentPath = _removeExistingAttachment ? null : _existingAttachmentPath;
+      if (_pendingAttachment != null) {
+        final uploaded = await _apiService.uploadLedgerAttachmentBytes(
+          _pendingAttachment!.bytes,
+          _pendingAttachment!.fileName,
+        );
+        attachmentPath = uploaded['attachment_path']?.toString();
+      }
       if (widget.editTxn != null) {
         final srcMod = (widget.editTxn!['source_module'] ?? '').toString().toUpperCase();
         if (_module == 'General' && srcMod == 'GENERAL' && _multiSplitSourceRecordId != null) {
@@ -4283,6 +4308,8 @@ class _TransactionDialogState extends State<TransactionDialog> {
             'category': _category ?? 'General',
             'description': _descCtrl.text.trim(),
             'remarks': _remarksCtrl.text.trim(),
+            if (attachmentPath != null || _removeExistingAttachment)
+              'attachment_path': attachmentPath ?? '',
             'party_type': _partyType,
             if (_partyType != 'none' && _partyId != null) ...{
               'party_id': _partyId,
@@ -4322,6 +4349,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
           reference: ref.isNotEmpty ? ref : _selectedPaymentMode,
           description: _descCtrl.text.trim(),
           remarks: _remarksCtrl.text.trim(),
+          attachmentPath: _removeExistingAttachment ? '' : attachmentPath,
           sourceModule: widget.editTxn!['source_module']?.toString(),
           sourceSection: widget.editTxn!['source_section']?.toString(),
           sourceRecordId: widget.editTxn!['source_record_id'] is int
@@ -5244,6 +5272,10 @@ class _TransactionDialogState extends State<TransactionDialog> {
                 ),
                 maxLines: 2,
               ),
+              if (_module == 'General') ...[
+                const SizedBox(height: 12),
+                _buildAttachmentSection(),
+              ],
             ],
           ),
         ),
@@ -5260,6 +5292,198 @@ class _TransactionDialogState extends State<TransactionDialog> {
               : const Text('Save'),
         ),
       ],
+    );
+  }
+
+  Future<void> _pickSupportingFile() async {
+    const allowedExts = {'.pdf', '.jpg', '.jpeg', '.png', '.webp', '.gif'};
+    final picked = await DocumentCaptureHelper.pickFile(context);
+    if (picked == null) return;
+    final ext = p.extension(picked.fileName).toLowerCase();
+    if (!allowedExts.contains(ext) &&
+        !picked.mimeType.startsWith('image/') &&
+        picked.mimeType != 'application/pdf') {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Please select a PDF, JPG, PNG, or WEBP file.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        _pendingAttachment = picked;
+        _removeExistingAttachment = false;
+      });
+    }
+  }
+
+  Widget _buildAttachmentSection() {
+    final hasNew = _pendingAttachment != null;
+    final hasExisting = !_removeExistingAttachment &&
+        _existingAttachmentPath != null &&
+        _existingAttachmentPath!.trim().isNotEmpty;
+    final existingName = hasExisting ? p.basename(_existingAttachmentPath!) : '';
+    final existingLower = existingName.toLowerCase();
+    final existingIsImage = existingLower.endsWith('.jpg') ||
+        existingLower.endsWith('.jpeg') ||
+        existingLower.endsWith('.png') ||
+        existingLower.endsWith('.webp');
+
+    return Container(
+      key: const Key('dl_edit_attachment_section'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.grey.shade50,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.grey.shade300),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.attach_file, size: 17, color: Colors.teal.shade700),
+              const SizedBox(width: 6),
+              const Text(
+                'Supporting Document (Optional)',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (hasNew) ...[
+            if (_pendingAttachment!.isImage) ...[
+              Center(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Image.memory(
+                    _pendingAttachment!.bytes,
+                    height: 120,
+                    fit: BoxFit.contain,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+            ],
+            Row(
+              children: [
+                Icon(
+                  _pendingAttachment!.isImage ? Icons.image_outlined : Icons.picture_as_pdf,
+                  size: 20,
+                  color: Colors.teal.shade700,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '${_pendingAttachment!.fileName} (${DocumentCaptureHelper.formatFileSize(_pendingAttachment!.sizeBytes)})',
+                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Preview',
+                  icon: const Icon(Icons.visibility_outlined, size: 19, color: Colors.teal),
+                  onPressed: () => DocumentCaptureHelper.viewDocumentBytes(
+                    context,
+                    bytes: _pendingAttachment!.bytes,
+                    fileName: _pendingAttachment!.fileName,
+                    mimeType: _pendingAttachment!.mimeType,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Remove',
+                  icon: const Icon(Icons.close, size: 19, color: Colors.red),
+                  onPressed: () => setState(() {
+                    _pendingAttachment = null;
+                    _removeExistingAttachment = true;
+                  }),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+          ] else if (hasExisting) ...[
+            Row(
+              children: [
+                Icon(
+                  existingIsImage ? Icons.image_outlined : Icons.picture_as_pdf,
+                  size: 20,
+                  color: Colors.teal.shade700,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Attached: $existingName',
+                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'View',
+                  icon: const Icon(Icons.visibility_outlined, size: 19, color: Colors.teal),
+                  onPressed: () async {
+                    try {
+                      final bytes = await _apiService.downloadMediaBytes(_existingAttachmentPath!);
+                      if (mounted) {
+                        await DocumentCaptureHelper.viewDocumentBytes(
+                          context,
+                          bytes: bytes,
+                          fileName: existingName,
+                          mimeType: DocumentCaptureHelper.inferMimeType(existingName),
+                        );
+                      }
+                    } catch (e) {
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Failed to open document: $e'), backgroundColor: Colors.red),
+                        );
+                      }
+                    }
+                  },
+                ),
+                IconButton(
+                  tooltip: 'Remove',
+                  icon: const Icon(Icons.close, size: 19, color: Colors.red),
+                  onPressed: () => setState(() => _removeExistingAttachment = true),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+          ],
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                key: const Key('dl_edit_choose_file_btn'),
+                onPressed: _isSaving ? null : _pickSupportingFile,
+                icon: const Icon(Icons.upload_file, size: 16),
+                label: Text((hasNew || hasExisting) ? 'Replace File' : 'Choose File'),
+              ),
+              OutlinedButton.icon(
+                key: const Key('dl_edit_take_photo_btn'),
+                onPressed: _isSaving
+                    ? null
+                    : () async {
+                        final res = await DocumentCaptureHelper.takePhotoWithPreview(context);
+                        if (res != null && mounted) {
+                          setState(() {
+                            _pendingAttachment = res;
+                            _removeExistingAttachment = false;
+                          });
+                        }
+                      },
+                icon: const Icon(Icons.camera_alt_outlined, size: 16),
+                label: const Text('Take Photo'),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

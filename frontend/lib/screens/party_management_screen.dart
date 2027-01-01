@@ -15,13 +15,19 @@ import '../widgets/styled_tab_bar.dart';
 
 class PartyManagementScreen extends StatelessWidget {
   final int initialTabIndex;
-  const PartyManagementScreen({super.key, this.initialTabIndex = 0});
+  final String? initialTabKey; // 'employees' | 'vendors' | 'clients' | 'other_parties'
+  const PartyManagementScreen({
+    super.key,
+    this.initialTabIndex = 0,
+    this.initialTabKey,
+  });
 
   @override
   Widget build(BuildContext context) {
     final cp = Provider.of<CompanyProvider>(context);
     final isSys = cp.isSuperAdmin;
 
+    final tabKeys = <String>[];
     final tabs = <Tab>[];
     final views = <Widget>[];
 
@@ -29,6 +35,7 @@ class PartyManagementScreen extends StatelessWidget {
         cp.hasPermission('hr.employees', 'view') ||
         cp.hasPermission('hr', 'read') ||
         cp.hasPermission('hr', 'manage')) {
+      tabKeys.add('employees');
       tabs.add(const Tab(text: 'Employees', icon: Icon(Icons.badge_outlined)));
       views.add(const EmployeesTab());
     }
@@ -36,6 +43,7 @@ class PartyManagementScreen extends StatelessWidget {
         cp.hasPermission('purchases.vendors', 'view') ||
         cp.hasPermission('purchases', 'read') ||
         cp.hasPermission('purchases', 'manage')) {
+      tabKeys.add('vendors');
       tabs.add(const Tab(text: 'Vendors', icon: Icon(Icons.business_outlined)));
       views.add(const VendorsTab());
     }
@@ -43,6 +51,7 @@ class PartyManagementScreen extends StatelessWidget {
         cp.hasPermission('sales.customers', 'view') ||
         cp.hasPermission('sales', 'read') ||
         cp.hasPermission('sales', 'manage')) {
+      tabKeys.add('clients');
       tabs.add(const Tab(text: 'Clients', icon: Icon(Icons.people_alt_outlined)));
       views.add(const ClientsTab());
     }
@@ -53,6 +62,7 @@ class PartyManagementScreen extends StatelessWidget {
         cp.hasPermission('settings.lookups', 'manage') ||
         cp.hasPermission('ledger.daily', 'view') ||
         cp.hasPermission('ledger.periods', 'view')) {
+      tabKeys.add('other_parties');
       tabs.add(const Tab(text: 'Other Parties', icon: Icon(Icons.handshake_outlined)));
       views.add(const OtherPartiesTab());
     }
@@ -72,7 +82,8 @@ class PartyManagementScreen extends StatelessWidget {
       );
     }
 
-    final safeIdx = initialTabIndex.clamp(0, tabs.length - 1);
+    final keyIdx = initialTabKey != null ? tabKeys.indexOf(initialTabKey!) : -1;
+    final safeIdx = (keyIdx >= 0 ? keyIdx : initialTabIndex).clamp(0, tabs.length - 1);
 
     return DefaultTabController(
       length: tabs.length,

@@ -797,18 +797,21 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
     _autoSyncUnits = rawAc == null ? true : CalculationService.isProductAutoConvert(widget.product);
 
     final bd = widget.stockBreakdown;
-    _openingPrimary = (bd?['opening_stock_primary'] as num?)?.toDouble() ??
-        (widget.product['opening_stock_primary'] as num?)?.toDouble() ??
-        0.0;
+    final rawOpenPri = (bd?['opening_stock_primary'] as num?)?.toDouble() ??
+        (widget.product['opening_stock_primary'] as num?)?.toDouble();
+    final hasExplicitOpeningPri = rawOpenPri != null;
+    _openingPrimary = rawOpenPri ?? 0.0;
     final rawOpenSec = (bd?['opening_stock_secondary'] as num?)?.toDouble() ??
         (widget.product['opening_stock_secondary'] as num?)?.toDouble();
     _openingSecondary = _hasSecondary
         ? (_autoSyncUnits && _hasValidConv
-            ? CalculationService.convertPrimaryToSecondary(_openingPrimary, _convFactor)
+            ? (hasExplicitOpeningPri
+                ? CalculationService.convertPrimaryToSecondary(_openingPrimary, _convFactor)
+                : null)
             : (rawOpenSec ??
-                (_hasValidConv
+                (hasExplicitOpeningPri && _hasValidConv
                     ? CalculationService.convertPrimaryToSecondary(_openingPrimary, _convFactor)
-                    : 0.0)))
+                    : null)))
         : null;
 
     final rawCompPri = (bd?['computed_stock_primary'] as num?)?.toDouble() ??
@@ -838,7 +841,9 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
     _baseCurrentSecondary = curSec;
 
     _openingPrimaryCtrl = TextEditingController(
-      text: CalculationService.formatStockQuantity(_openingPrimary),
+      text: hasExplicitOpeningPri
+          ? CalculationService.formatStockQuantity(_openingPrimary)
+          : '',
     );
     _openingSecondaryCtrl = TextEditingController(
       text: _hasSecondary && _openingSecondary != null
@@ -905,7 +910,7 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
     try {
       final trimmed = rawValue.trim();
       if (trimmed.isEmpty) {
-        _setCtrlText(targetCtrl, '0');
+        _setCtrlText(targetCtrl, '');
         return;
       }
       final parsed = double.tryParse(trimmed);
@@ -1151,7 +1156,8 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
                         enabled: !_isSubmitting && !isEditingExisting,
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                         decoration: InputDecoration(
-                          labelText: '5. Opening ($_primaryUnit)',
+                          labelText: '5. Opening ($_primaryUnit) *',
+                          hintText: 'Enter opening $_primaryUnit',
                           border: const OutlineInputBorder(),
                           isDense: true,
                         ),
@@ -1168,7 +1174,8 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
                           enabled: !_isSubmitting && !isEditingExisting && (!_autoSyncUnits || _hasValidConv),
                           keyboardType: const TextInputType.numberWithOptions(decimal: true),
                           decoration: InputDecoration(
-                            labelText: '5. Opening ($_secondaryUnit)',
+                            labelText: '5. Opening ($_secondaryUnit) *',
+                            hintText: 'Enter opening $_secondaryUnit',
                             border: const OutlineInputBorder(),
                             isDense: true,
                           ),

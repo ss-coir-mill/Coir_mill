@@ -10,6 +10,7 @@ import '../widgets/form_validation_helper.dart';
 import 'dart:convert';
 import 'gst_invoice_screen.dart';
 import 'financial_period_ledger_screen.dart';
+import 'party_management_screen.dart';
 import '../services/invoice_service.dart';
 import '../widgets/invoice_success_dialog.dart';
 import '../services/pdf_invoice_service.dart';
@@ -2449,11 +2450,11 @@ class _SalesOrderItemDraft {
     this.productId,
     this.subTypeId,
     this.subTypeName,
-    this.primaryUnit = 'KG',
+    this.primaryUnit = '',
     this.secondaryUnit = '',
     this.conversionFactor = 1.0,
     this.autoConvert = false,
-    String initialQty = '1',
+    String initialQty = '',
     String initialSecQty = '',
     String initialPrice = '',
     String initialSecPrice = '',
@@ -2863,6 +2864,7 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
       secondaryPrice: double.tryParse(item.secPriceCtrl.text.trim()),
       conversionFactor: item.conversionFactor,
       hasSecondaryUnit: item.hasSecondaryUnit,
+      autoConvert: item.autoConvert,
       qtySource: item.qtySource,
       priceSource: item.priceSource,
     );
@@ -3050,29 +3052,55 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
                       ),
                     ),
                   const SizedBox(width: 6),
-                  OutlinedButton.icon(
-                    key: const Key('sales_add_client_shortcut'),
-                    onPressed: _isSaving
-                        ? null
-                        : () async {
-                            final created = await showQuickClientFormDialog(context);
-                            if (created != null && mounted) {
-                              final newId = _toIntVal(created['id']);
-                              setState(() {
-                                if (newId != null &&
-                                    !_clientsList.any((c) => _toIntVal(c['id']) == newId)) {
-                                  _clientsList.insert(0, created);
-                                }
-                                if (newId != null) _selectedClientId = newId;
-                              });
-                            }
-                          },
-                    icon: const Icon(Icons.person_add_alt_1_outlined, size: 18),
-                    label: const Text('Add Client'),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                  if (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin ||
+                      Provider.of<CompanyProvider>(context, listen: false)
+                          .hasPermission('sales.customers', 'view') ||
+                      Provider.of<CompanyProvider>(context, listen: false)
+                          .hasPermission('sales', 'read') ||
+                      Provider.of<CompanyProvider>(context, listen: false)
+                          .hasPermission('sales', 'manage'))
+                    OutlinedButton.icon(
+                      key: const Key('sales_add_client_shortcut'),
+                      onPressed: _isSaving
+                          ? null
+                          : () async {
+                              final prevIds = _clientsList
+                                  .map((c) => _toIntVal(c['id']))
+                                  .whereType<int>()
+                                  .toSet();
+                              await Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => const PartyManagementScreen(
+                                    initialTabKey: 'clients',
+                                  ),
+                                ),
+                              );
+                              if (!mounted) return;
+                              try {
+                                final api = Provider.of<ApiService>(context, listen: false);
+                                final refreshed = await api.getClients();
+                                if (!mounted) return;
+                                setState(() {
+                                  _clientsList = refreshed
+                                      .whereType<Map>()
+                                      .map((e) => Map<String, dynamic>.from(e))
+                                      .toList();
+                                  for (final c in _clientsList) {
+                                    final id = _toIntVal(c['id']);
+                                    if (id != null && !prevIds.contains(id)) {
+                                      _selectedClientId = id;
+                                      break;
+                                    }
+                                  }
+                                });
+                              } catch (_) {}
+                            },
+                      icon: const Icon(Icons.person_add_alt_1_outlined, size: 18),
+                      label: const Text('Add Client'),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                      ),
                     ),
-                  ),
                 ],
               ),
               ListTile(

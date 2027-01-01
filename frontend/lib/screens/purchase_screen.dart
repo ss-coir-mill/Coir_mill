@@ -15,6 +15,7 @@ import '../widgets/remark_display.dart';
 import '../widgets/styled_tab_bar.dart';
 import 'purchase_invoice_screen.dart';
 import 'financial_period_ledger_screen.dart';
+import 'party_management_screen.dart';
 
 import 'dart:convert';
 import '../services/calculation_service.dart';
@@ -2639,6 +2640,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
       secondaryPrice: double.tryParse(item.secPriceCtrl.text.replaceAll(',', '').trim()),
       conversionFactor: item.conversionFactor,
       hasSecondaryUnit: item.hasSecondaryUnit,
+      autoConvert: item.autoConvert,
       qtySource: item.qtySource,
       priceSource: item.priceSource,
     );
@@ -2862,29 +2864,55 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                         ),
                       ),
                       const SizedBox(width: 6),
-                      OutlinedButton.icon(
-                        key: const Key('purchase_add_vendor_shortcut'),
-                        onPressed: _saving
-                            ? null
-                            : () async {
-                                final created = await showQuickVendorFormDialog(context);
-                                if (created != null && mounted) {
-                                  final newId = _toInt(created['id']);
-                                  setState(() {
-                                    if (newId != null &&
-                                        !_vendorsList.any((v) => _toInt(v['id']) == newId)) {
-                                      _vendorsList.insert(0, created);
-                                    }
-                                    if (newId != null) _selectedVendorId = newId;
-                                  });
-                                }
-                              },
-                        icon: const Icon(Icons.add_business_outlined, size: 18),
-                        label: const Text('Add Vendor'),
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                      if (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin ||
+                          Provider.of<CompanyProvider>(context, listen: false)
+                              .hasPermission('purchases.vendors', 'view') ||
+                          Provider.of<CompanyProvider>(context, listen: false)
+                              .hasPermission('purchases', 'read') ||
+                          Provider.of<CompanyProvider>(context, listen: false)
+                              .hasPermission('purchases', 'manage'))
+                        OutlinedButton.icon(
+                          key: const Key('purchase_add_vendor_shortcut'),
+                          onPressed: _saving
+                              ? null
+                              : () async {
+                                  final prevIds = _vendorsList
+                                      .map((v) => _toInt(v['id']))
+                                      .whereType<int>()
+                                      .toSet();
+                                  await Navigator.of(context).push(
+                                    MaterialPageRoute(
+                                      builder: (_) => const PartyManagementScreen(
+                                        initialTabKey: 'vendors',
+                                      ),
+                                    ),
+                                  );
+                                  if (!mounted) return;
+                                  try {
+                                    final api = Provider.of<ApiService>(context, listen: false);
+                                    final refreshed = await api.getVendors();
+                                    if (!mounted) return;
+                                    setState(() {
+                                      _vendorsList = refreshed
+                                          .whereType<Map>()
+                                          .map((e) => Map<String, dynamic>.from(e))
+                                          .toList();
+                                      for (final v in _vendorsList) {
+                                        final id = _toInt(v['id']);
+                                        if (id != null && !prevIds.contains(id)) {
+                                          _selectedVendorId = id;
+                                          break;
+                                        }
+                                      }
+                                    });
+                                  } catch (_) {}
+                                },
+                          icon: const Icon(Icons.add_business_outlined, size: 18),
+                          label: const Text('Add Vendor'),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                          ),
                         ),
-                      ),
                     ],
                   ),
                   const SizedBox(height: 10),

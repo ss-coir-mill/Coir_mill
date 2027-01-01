@@ -4,6 +4,7 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import 'package:provider/provider.dart';
 
+import 'daily_ledger_screen.dart';
 import '../providers/company_provider.dart';
 import '../services/api_service.dart';
 import '../services/format_service.dart';
@@ -1258,6 +1259,25 @@ class _FinancialPeriodLedgerScreenState
                       label: const Text('Close & Carry Forward', style: TextStyle(color: Colors.white)),
                       onPressed: _closeCurrentPeriod,
                     ),
+                  if (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin ||
+                      Provider.of<CompanyProvider>(context, listen: false)
+                          .hasPermission('ledger.daily', 'view') ||
+                      Provider.of<CompanyProvider>(context, listen: false)
+                          .hasPermission('ledger', 'read') ||
+                      Provider.of<CompanyProvider>(context, listen: false)
+                          .hasPermission('ledger', 'manage'))
+                    OutlinedButton.icon(
+                      key: const Key('fp_open_daily_ledger_btn'),
+                      icon: const Icon(Icons.menu_book_outlined, size: 16),
+                      label: const Text('Daily Ledger'),
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const DailyLedgerScreen(),
+                          ),
+                        );
+                      },
+                    ),
                   if (isClosed && canReopen)
                     OutlinedButton.icon(
                       icon: const Icon(Icons.lock_open, size: 16),
@@ -1396,8 +1416,12 @@ class _FinancialPeriodLedgerScreenState
                                                       onPressed: () => _showOpeningBalanceDialog(r),
                                                     ),
                                                   ElevatedButton.icon(
+                                                    key: Key('fp_entity_ledger_btn_${r['entity_type']}_${r['entity_id']}'),
                                                     icon: const Icon(Icons.receipt_long, size: 16),
-                                                    label: const Text('Ledger', style: TextStyle(fontSize: 12)),
+                                                    label: Text(
+                                                      'Ledger • ${FormatService.formatCurrency(closeAmt)}',
+                                                      style: const TextStyle(fontSize: 12),
+                                                    ),
                                                     onPressed: () => _showEntityLedgerDialog(r),
                                                   ),
                                                 ],
