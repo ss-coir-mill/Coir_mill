@@ -226,4 +226,45 @@ void main() {
       expect(api.token, equals(valid));
     });
   });
+
+  group('Monthly Employee Conversion Rate & Days Basis', () {
+    test('M.C.Muthu (16500, 8.5 hrs) calculates ₹65/hr under default 30_days', () {
+      final jan2027 = DateTime(2027, 1, 1);
+      final rate30 = CalculationService.computeAutoConversionRate(
+        wageType: 'Monthly',
+        wageRate: 16500,
+        dailyWorkingHours: 8.5,
+        referenceDate: jan2027,
+        monthlyDaysBasis: '30_days',
+        roundOffMode: 'normal',
+      );
+      expect(rate30, 65.0);
+
+      final rate30Raw = CalculationService.computeAutoConversionRate(
+        wageType: 'Monthly',
+        wageRate: 16500,
+        dailyWorkingHours: 8.5,
+        referenceDate: jan2027,
+        monthlyDaysBasis: '30_days',
+        roundOffMode: 'none',
+      );
+      expect(rate30Raw, 64.71);
+    });
+
+    test('getMonthlySalaryDivisorDays handles all 6 options and falls back to 30_31_days (Feb=30)', () {
+      expect(CalculationService.getMonthlySalaryDivisorDays(2027, 1, basis: '30_days'), 30);
+      expect(CalculationService.getMonthlySalaryDivisorDays(2027, 2, basis: '30_days'), 30);
+      expect(CalculationService.getMonthlySalaryDivisorDays(2027, 1, basis: '31_days'), 31);
+      expect(CalculationService.getMonthlySalaryDivisorDays(2027, 1, basis: '29_days'), 29);
+      expect(CalculationService.getMonthlySalaryDivisorDays(2027, 1, basis: '28_days'), 28);
+      expect(CalculationService.getMonthlySalaryDivisorDays(2027, 1, basis: '30_31_days'), 31);
+      expect(CalculationService.getMonthlySalaryDivisorDays(2027, 2, basis: '30_31_days'), 30);
+      expect(CalculationService.getMonthlySalaryDivisorDays(2028, 2, basis: '30_31_days'), 30);
+      expect(CalculationService.getMonthlySalaryDivisorDays(2027, 4, basis: '30_31_days'), 30);
+      expect(CalculationService.getMonthlySalaryDivisorDays(2027, 2, basis: 'calendar_days'), 28);
+      expect(CalculationService.getMonthlySalaryDivisorDays(2028, 2, basis: 'calendar_days'), 29);
+      expect(CalculationService.getMonthlySalaryDivisorDays(2027, 1, basis: 'attendance_based'), 31);
+      expect(CalculationService.getMonthlySalaryDivisorDays(2027, 2, basis: 'attendance_based'), 30);
+    });
+  });
 }

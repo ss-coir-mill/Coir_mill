@@ -43,7 +43,12 @@ from services.hr_calculation_service import (
     resolve_employee_daily_hours,
     resolve_payroll_payment_settlement,
 )
-from services.rounding_service import apply_round_off, get_company_round_off_settings, is_round_off_editable
+from services.rounding_service import (
+    apply_round_off,
+    get_company_monthly_salary_days_basis,
+    get_company_round_off_settings,
+    is_round_off_editable,
+)
 
 router = APIRouter(prefix="/hr", tags=["hr"])
 
@@ -229,6 +234,7 @@ def preview_conversion_rate(
         reference_date=ref,
         off_weekdays=settings.off_weekdays,
         round_off_mode=round_cfg["round_off_conversion_rate"],
+        monthly_salary_days_basis=get_company_monthly_salary_days_basis(reg_db, company_id),
     )
     return {"conversion_rate": rate, **meta}
 
@@ -376,6 +382,7 @@ def create_employee(
         reference_date=date.today(),
         off_weekdays=settings.off_weekdays,
         round_off_mode=round_cfg["round_off_conversion_rate"],
+        monthly_salary_days_basis=get_company_monthly_salary_days_basis(reg_db, company_id),
     )
 
     payload = emp.model_dump()
@@ -435,6 +442,7 @@ def _apply_live_conversion_rate(db: Session, reg_db: Session, company_id: int, r
     settings = load_hr_schedule_settings(db, company_id)
     round_cfg = get_company_round_off_settings(reg_db, company_id)
     conv_rule = round_cfg["round_off_conversion_rate"]
+    days_basis = get_company_monthly_salary_days_basis(reg_db, company_id)
     today = date.today()
     for e in rows:
         if e.is_active is None:
@@ -451,6 +459,7 @@ def _apply_live_conversion_rate(db: Session, reg_db: Session, company_id: int, r
             reference_date=today,
             off_weekdays=settings.off_weekdays,
             round_off_mode=conv_rule,
+            monthly_salary_days_basis=days_basis,
         )
         e.calculated_permission_rate = auto_rate
         mode_l = (getattr(e, "permission_rate_mode", None) or "auto").strip().lower()
@@ -725,6 +734,7 @@ def get_employee_full_report(
         display_perm_hrs = round(min(raw_perm_total, elig_cap) if (is_perm_rejected and elig_cap > 0) else (rejected_perm_total if is_perm_rejected else eff_approved_perm), 2)
 
         round_cfg_rep = get_company_round_off_settings(reg_db, company_id)
+        days_basis_rep = get_company_monthly_salary_days_basis(reg_db, company_id)
         resolved = resolve_attendance_day_financials(
             emp=emp,
             att_date=att_d,
@@ -737,6 +747,7 @@ def get_employee_full_report(
             settings=settings,
             is_permission_rejected=is_perm_rejected,
             conversion_round_mode=round_cfg_rep["round_off_conversion_rate"],
+            monthly_salary_days_basis=days_basis_rep,
         )
 
         gross_daily_sal = round(float(resolved["calculated_daily_salary"]), 2)
@@ -1149,6 +1160,7 @@ def update_employee(
         reference_date=date.today(),
         off_weekdays=settings.off_weekdays,
         round_off_mode=round_cfg["round_off_conversion_rate"],
+        monthly_salary_days_basis=get_company_monthly_salary_days_basis(reg_db, company_id),
     )
 
     old_mode = (emp.permission_rate_mode or "auto").strip().lower()
@@ -1681,6 +1693,7 @@ def get_daily_attendance_summary(
             is_holiday=is_hol,
             settings=settings,
             conversion_round_mode=round_cfg_att["round_off_conversion_rate"],
+            monthly_salary_days_basis=get_company_monthly_salary_days_basis(reg_db, company.id),
         )
         results.append({
             "attendance_id": att.id if att else None,
@@ -1814,6 +1827,7 @@ def create_attendance(
         is_holiday=is_hol,
         settings=settings,
         conversion_round_mode=round_cfg_rec["round_off_conversion_rate"],
+        monthly_salary_days_basis=get_company_monthly_salary_days_basis(reg_db, company_id),
     )
 
     if existing:
@@ -2230,6 +2244,7 @@ def _build_company_payroll_previews(
             payment_rows=payment_rows,
             rejected_attendance_ids=rejected_att_ids,
             round_settings=round_cfg,
+            monthly_salary_days_basis=get_company_monthly_salary_days_basis(reg_db, company_id),
         )
         if carried_source_payrolls and isinstance(calc.get("breakdown_obj"), dict):
             calc["breakdown_obj"]["carried_from_payrolls"] = carried_source_payrolls

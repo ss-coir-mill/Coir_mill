@@ -201,6 +201,17 @@ class CalculationService {
     return out == 0.0 ? 0.0 : out;
   }
 
+  /// Fixed 30-day divisor for all Monthly salary daily/hourly conversion rate calculations.
+  static int getMonthlySalaryDivisorDays(
+    int year,
+    int month, {
+    double workingDaysPerWeek = 6.0,
+    String? weeklyOffDaysStr,
+    String? basis,
+  }) {
+    return 30;
+  }
+
   /// Auto-calculates hourly Conversion Rate (Permission Rate) matching backend HR rules.
   static double computeAutoConversionRate({
     required String wageType,
@@ -210,6 +221,7 @@ class CalculationService {
     DateTime? referenceDate,
     String? weeklyOffDaysStr,
     dynamic roundOffMode,
+    String? monthlyDaysBasis,
   }) {
     final wt = wageType.trim().toLowerCase();
     final dh = dailyWorkingHours >= 0 ? dailyWorkingHours : 8.0;
@@ -225,11 +237,12 @@ class CalculationService {
     } else if (wt == 'weekly') {
       raw = wageRate / (wDays * dh);
     } else if (wt == 'monthly') {
-      final mDays = getApplicableMonthWorkingDays(
+      final mDays = getMonthlySalaryDivisorDays(
         ref.year,
         ref.month,
         workingDaysPerWeek: wDays,
         weeklyOffDaysStr: weeklyOffDaysStr,
+        basis: monthlyDaysBasis,
       );
       raw = wageRate / (mDays * dh);
     } else {
@@ -321,7 +334,7 @@ class CalculationService {
             (storedConversionRate - autoRate).abs() > 0.05);
     final effRate = (isManual && storedConversionRate >= 0) ? storedConversionRate : autoRate;
 
-    final mDays = getApplicableMonthWorkingDays(
+    final mDays = getMonthlySalaryDivisorDays(
       attDate.year,
       attDate.month,
       workingDaysPerWeek: workingDaysPerWeek,

@@ -2316,20 +2316,6 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
               required: true,
               readOnly: true,
             ),
-            Builder(
-              builder: (_) {
-                final summary = _currentCustomerPeriodSummary();
-                if (summary == null) return const SizedBox.shrink();
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: PartyBalanceSummaryCard(
-                    key: const Key('gst_client_period_balance_banner'),
-                    isPurchase: false,
-                    summary: summary,
-                  ),
-                );
-              },
-            ),
             Row(
               children: [
                 Expanded(
@@ -3981,14 +3967,6 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                           ),
                         ),
                       ],
-                    ),
-                  ],
-                  if (inv['period_balance'] is Map) ...[
-                    const SizedBox(height: 10),
-                    PartyBalanceSummaryCard(
-                      isPurchase: false,
-                      summary: Map<String, dynamic>.from(inv['period_balance'] as Map),
-                      dense: true,
                     ),
                   ],
                 ],

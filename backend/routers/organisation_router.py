@@ -91,6 +91,7 @@ DEFAULT_FORMAT_PREFERENCES: Dict[str, Any] = {
     "round_off_final_net_salary": "editable",
     "round_off_purchase_total": "normal",
     "round_off_sales_total": "normal",
+    "monthly_salary_days_basis": "30_31_days",
     "round_off_rules": {
         "round_off_conversion_rate": {"mode": "round_off", "precision": "1", "method": "normal"},
         "round_off_permission_deduction": {"mode": "none", "precision": "5_10", "method": "down"},
@@ -146,6 +147,7 @@ def _merge_incoming_round_off_prefs(existing: Dict[str, Any], incoming: Dict[str
     from services.rounding_service import (
         ROUND_OFF_KEYS,
         ROUND_OFF_RULE_DEFAULTS,
+        normalize_monthly_salary_days_basis,
         normalize_round_off_rule,
         rule_to_legacy_mode,
     )
@@ -165,6 +167,9 @@ def _merge_incoming_round_off_prefs(existing: Dict[str, Any], incoming: Dict[str
         new_rules[rk] = rule
         merged[rk] = rule_to_legacy_mode(rule)
     merged["round_off_rules"] = new_rules
+    merged["monthly_salary_days_basis"] = normalize_monthly_salary_days_basis(
+        merged.get("monthly_salary_days_basis")
+    )
     return merged
 
 
@@ -220,6 +225,7 @@ def _normalize_format_preferences(
     merged["reduced_motion"] = _as_bool(merged.get("reduced_motion"), False)
     merged["larger_text_mode"] = _as_bool(merged.get("larger_text_mode"), False)
     from services.rounding_service import (
+        normalize_monthly_salary_days_basis,
         ROUND_OFF_DEFAULTS,
         ROUND_OFF_KEYS,
         ROUND_OFF_RULE_DEFAULTS,
@@ -238,6 +244,9 @@ def _normalize_format_preferences(
         normalized_rules[rk] = rule
         merged[rk] = rule_to_legacy_mode(rule)
     merged["round_off_rules"] = normalized_rules
+    merged["monthly_salary_days_basis"] = normalize_monthly_salary_days_basis(
+        merged.get("monthly_salary_days_basis")
+    )
     return merged
 
 

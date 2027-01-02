@@ -174,9 +174,11 @@ class _AttendanceTabState extends State<AttendanceTab> {
     );
   }
 
-  Future<void> _loadData() async {
+  Future<void> _loadData({bool silent = false}) async {
     if (!mounted) return;
-    setState(() => _isLoading = true);
+    if (!silent) {
+      setState(() => _isLoading = true);
+    }
     final api = Provider.of<ApiService>(context, listen: false);
     final dateStr = _selectedDate.toIso8601String().split('T').first;
     final results = await Future.wait<dynamic>([
@@ -2527,9 +2529,11 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     });
   }
 
-  Future<void> _loadData() async {
+  Future<void> _loadData({bool silent = false}) async {
     if (!mounted) return;
-    setState(() => _isLoading = true);
+    if (!silent) {
+      setState(() => _isLoading = true);
+    }
     final api = Provider.of<ApiService>(context, listen: false);
     final rawEmps = await api.getEmployees();
     final activeEmpTypes = await api.getActiveEmployeeTypes().catchError((_) => EmployeeTypeHelper.options);
@@ -3876,7 +3880,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                         Navigator.of(dialogCtx).pop();
                       }
                       if (mounted) {
-                        await _loadData();
+                        await _loadData(silent: true);
                       }
                     } catch (e) {
                       _suppressViewDataChangeReload = false;
@@ -3914,7 +3918,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     });
   }
 
-  Widget _buildCell(DateTime date, Map<String, dynamic> emp, {double rowHeight = 34.0}) {
+  Widget _buildCell(DateTime date, Map<String, dynamic> emp, {double rowHeight = 34.0, double colWidth = 56.0}) {
     final int empId = emp['id'];
     final rawDh = emp['daily_working_hours'];
     final double empDailyHours = (rawDh != null && ((rawDh as num?)?.toDouble() ?? -1) > 0)
@@ -4001,49 +4005,52 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     final cell = InkWell(
       onTap: () => _showEditAttendanceDialog(date, emp),
       child: Container(
-        width: 56,
+        width: colWidth,
         height: rowHeight,
         padding: const EdgeInsets.symmetric(horizontal: 2),
         alignment: Alignment.center,
         decoration: BoxDecoration(color: color, border: Border.all(color: borderColor, width: borderWidth)),
         child: permSubText == null
-            ? Text(
-                text,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: text.length > 2 ? 10 : 12.5,
-                  fontWeight: FontWeight.bold,
-                  color: textColor,
+            ? FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  text,
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: text.length > 2 ? 10 : 12.5,
+                    fontWeight: FontWeight.bold,
+                    color: textColor,
+                  ),
                 ),
               )
-            : Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    text,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 9.5,
-                      fontWeight: FontWeight.bold,
-                      color: textColor,
-                      height: 1.05,
+            : FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      text,
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.bold,
+                        color: textColor,
+                        height: 1.05,
+                      ),
                     ),
-                  ),
-                  Text(
-                    permSubText,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 8.0,
-                      fontWeight: FontWeight.w600,
-                      color: isClosed ? Colors.grey.shade500 : Colors.deepOrange.shade800,
-                      height: 1.05,
+                    Text(
+                      permSubText,
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontSize: 8.0,
+                        fontWeight: FontWeight.w600,
+                        color: isClosed ? Colors.grey.shade500 : Colors.deepOrange.shade800,
+                        height: 1.05,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
       ),
     );
@@ -4088,7 +4095,12 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     final double textScale = MediaQuery.textScalerOf(context).scale(1.0);
     final double rowH = (34.0 * textScale.clamp(1.0, 1.32));
     final double headerRowH = (38.0 * textScale.clamp(1.0, 1.30));
-    final double empColW = MediaQuery.sizeOf(context).width < 400 ? 112.0 : 124.0;
+    final double screenW = MediaQuery.sizeOf(context).width;
+    final double empColW = screenW < 420 ? 96.0 : (screenW < 600 ? 112.0 : 124.0);
+    final double availDatesW = (screenW - 16.0 - empColW).clamp(0.0, double.infinity);
+    final double dayColW = (_viewType == 'Weekly' && dates.isNotEmpty)
+        ? (availDatesW / dates.length).floorToDouble().clamp(34.0, 96.0)
+        : 56.0;
 
     Widget buildMatrixRowsForGroup({
       required List<dynamic> groupEmployees,
@@ -4161,7 +4173,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                   final bool showSub = empType != EmployeeTypeHelper.companyEmployee || isInactiveGroup;
                   final double cellH = showSub ? (rowH + 6.0) : rowH;
                   return Row(
-                    children: dates.map((d) => _buildCell(d, emp, rowHeight: cellH)).toList(),
+                    children: dates.map((d) => _buildCell(d, emp, rowHeight: cellH, colWidth: dayColW)).toList(),
                   );
                 }).toList(),
               ),
@@ -4898,7 +4910,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                         onTap: () => _jumpToDate(d),
                         child: Container(
                           key: Key('att_date_header_${d.day}'),
-                          width: 56,
+                          width: dayColW,
                           height: headerRowH,
                           alignment: Alignment.center,
                           decoration: BoxDecoration(
@@ -5729,9 +5741,11 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
     super.dispose();
   }
 
-  Future<void> _loadData() async {
+  Future<void> _loadData({bool silent = false}) async {
     if (!mounted) return;
-    setState(() => _isLoading = true);
+    if (!silent) {
+      setState(() => _isLoading = true);
+    }
     final api = Provider.of<ApiService>(context, listen: false);
     final fromDate = widget.batch['from_date']?.toString() ?? '';
     final toDate = widget.batch['to_date']?.toString() ?? '';
@@ -6269,9 +6283,11 @@ class _PayslipScreenState extends State<PayslipScreen> {
     return details.isNotEmpty ? '$name ($details)' : name;
   }
 
-  Future<void> _loadData() async {
+  Future<void> _loadData({bool silent = false}) async {
     if (!mounted) return;
-    setState(() => _isLoading = true);
+    if (!silent) {
+      setState(() => _isLoading = true);
+    }
     final api = Provider.of<ApiService>(context, listen: false);
     final payrollId = widget.payroll['id'] as int;
     final empId = widget.payroll['employee_id'] as int;

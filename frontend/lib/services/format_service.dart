@@ -234,6 +234,7 @@ class FormatService extends ChangeNotifier {
         'round_off_final_net_salary': 'editable',
         'round_off_purchase_total': 'normal',
         'round_off_sales_total': 'normal',
+        'monthly_salary_days_basis': '30_31_days',
         'round_off_rules': defaultRoundOffRules(),
       };
 
@@ -426,6 +427,28 @@ class FormatService extends ChangeNotifier {
   static String get finalNetSalaryRoundOff => instance.roundOffFinalNetSalary;
   static String get purchaseTotalRoundOff => instance.roundOffPurchaseTotal;
   static String get salesTotalRoundOff => instance.roundOffSalesTotal;
+
+  static const List<Map<String, String>> monthlySalaryDaysBasisOptions = [
+    {'value': '30_31_days', 'label': '30 & 31 Days Salary (Actual; Feb = 30)'},
+    {'value': '30_days', 'label': '30 Days Salary (Fixed)'},
+    {'value': '31_days', 'label': '31 Days Salary (Fixed)'},
+    {'value': '29_days', 'label': '29 Days Salary (Fixed)'},
+    {'value': '28_days', 'label': '28 Days Salary (Fixed)'},
+    {'value': 'calendar_days', 'label': '28 / 29 / 30 / 31 Days (Calendar Days)'},
+  ];
+
+  static String normalizeMonthlySalaryDaysBasis(dynamic raw) {
+    final v = (raw ?? '').toString().trim().toLowerCase();
+    for (final opt in monthlySalaryDaysBasisOptions) {
+      if (opt['value'] == v) return v;
+    }
+    return '30_31_days';
+  }
+
+  String get monthlySalaryDaysBasis =>
+      normalizeMonthlySalaryDaysBasis(_prefs['monthly_salary_days_basis']);
+
+  static String get monthlyDaysBasis => instance.monthlySalaryDaysBasis;
 
   static bool get isConversionRateEditable => isRoundOffEditableRule(conversionRateRoundOffRule);
   static bool get isPermissionDeductionEditable => isRoundOffEditableRule(permissionDeductionRoundOffRule);

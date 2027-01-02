@@ -9,6 +9,7 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:open_file/open_file.dart';
 import 'package:printing/printing.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'api_service.dart';
 import 'invoice_service.dart';
 import 'calculation_service.dart';
 import 'format_service.dart';
@@ -16,6 +17,38 @@ import 'format_service.dart';
 class PdfInvoiceService {
   static final PdfInvoiceService _instance = PdfInvoiceService._internal();
   factory PdfInvoiceService() => _instance;
+  static DateTime? _parsePaymentSortDate(dynamic raw) {
+    final s = (raw ?? '').toString().trim();
+    if (s.isEmpty) return null;
+    final iso = DateTime.tryParse(s);
+    if (iso != null) return iso;
+    final m = RegExp(r'^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$').firstMatch(s);
+    if (m != null) {
+      final d = int.tryParse(m.group(1)!);
+      final mo = int.tryParse(m.group(2)!);
+      final y = int.tryParse(m.group(3)!);
+      if (d != null && mo != null && y != null) return DateTime(y, mo, d);
+    }
+    return null;
+  }
+
+  static int _comparePaymentsAsc(Map<String, dynamic> a, Map<String, dynamic> b) {
+    final da = _parsePaymentSortDate(a['payment_date'] ?? a['created_at']);
+    final db = _parsePaymentSortDate(b['payment_date'] ?? b['created_at']);
+    if (da != null && db != null) {
+      final cmp = da.compareTo(db);
+      if (cmp != 0) return cmp;
+    } else {
+      final sa = (a['payment_date'] ?? a['created_at'] ?? '').toString();
+      final sb = (b['payment_date'] ?? b['created_at'] ?? '').toString();
+      final cmp = sa.compareTo(sb);
+      if (cmp != 0) return cmp;
+    }
+    final ia = (a['id'] is num) ? (a['id'] as num).toInt() : (int.tryParse(a['id']?.toString() ?? '') ?? 0);
+    final ib = (b['id'] is num) ? (b['id'] as num).toInt() : (int.tryParse(b['id']?.toString() ?? '') ?? 0);
+    return ia.compareTo(ib);
+  }
+
   PdfInvoiceService._internal();
 
   final InvoiceService _invSvc = InvoiceService();
@@ -371,9 +404,9 @@ class PdfInvoiceService {
                           '${_fmtQty(q)} ${unitType.isNotEmpty ? unitType : ''}${secStr.isNotEmpty ? ' $secStr' : ''}'.trim(),
                           align: pw.TextAlign.right,
                         ),
-                        _td('${FormatService.pdfCurrencySymbol} \${_fmt(p)}', align: pw.TextAlign.right),
+                        _td('${FormatService.pdfCurrencySymbol} ${_fmt(p)}', align: pw.TextAlign.right),
                         _td(
-                          '${FormatService.pdfCurrencySymbol} \${_fmt(a)}',
+                          '${FormatService.pdfCurrencySymbol} ${_fmt(a)}',
                           align: pw.TextAlign.right,
                           isBold: true,
                         ),
@@ -387,11 +420,11 @@ class PdfInvoiceService {
                         _td('Sale Goods / Services'),
                         _td('1', align: pw.TextAlign.right),
                         _td(
-                          '${FormatService.pdfCurrencySymbol} \${_fmt(totalAmount)}',
+                          '${FormatService.pdfCurrencySymbol} ${_fmt(totalAmount)}',
                           align: pw.TextAlign.right,
                         ),
                         _td(
-                          '${FormatService.pdfCurrencySymbol} \${_fmt(totalAmount)}',
+                          '${FormatService.pdfCurrencySymbol} ${_fmt(totalAmount)}',
                           align: pw.TextAlign.right,
                           isBold: true,
                         ),
@@ -481,12 +514,12 @@ class PdfInvoiceService {
                       children: [
                         _summaryRow(
                           'Subtotal',
-                          '${FormatService.pdfCurrencySymbol} \${_fmt(calculatedSubtotal)}',
+                          '${FormatService.pdfCurrencySymbol} ${_fmt(calculatedSubtotal)}',
                         ),
                         if (discount > 0)
                           _summaryRow(
                             'Discount (-)',
-                            '${FormatService.pdfCurrencySymbol} \${_fmt(discount)}',
+                            '${FormatService.pdfCurrencySymbol} ${_fmt(discount)}',
                             color: PdfColors.red800,
                           ),
                         pw.Divider(color: PdfColors.grey400, thickness: 0.5),
@@ -516,7 +549,7 @@ class PdfInvoiceService {
                                 ),
                               ),
                               pw.Text(
-                                '${FormatService.pdfCurrencySymbol} \${_fmt(totalAmount)}',
+                                '${FormatService.pdfCurrencySymbol} ${_fmt(totalAmount)}',
                                 style: pw.TextStyle(
                                   fontSize: 12,
                                   fontWeight: pw.FontWeight.bold,
@@ -530,13 +563,13 @@ class PdfInvoiceService {
                         if (paidAmount > 0)
                           _summaryRow(
                             'Paid Amount',
-                            '${FormatService.pdfCurrencySymbol} \${_fmt(paidAmount)}',
+                            '${FormatService.pdfCurrencySymbol} ${_fmt(paidAmount)}',
                             color: PdfColors.green800,
                           ),
                         if (balance > 0)
                           _summaryRow(
                             'Balance Due',
-                            '${FormatService.pdfCurrencySymbol} \${_fmt(balance)}',
+                            '${FormatService.pdfCurrencySymbol} ${_fmt(balance)}',
                             color: PdfColors.red800,
                             isBold: true,
                           ),
@@ -775,26 +808,42 @@ class PdfInvoiceService {
     final lrNo = (invoice['lr_no'] ?? '').toString();
     final transporter = (invoice['transporter'] ?? '').toString();
 
-    // Fetch all active payment records for this sale (if linked) so every payment with date is listed
-    List<Map<String, dynamic>> paymentHistory = [invoice];
-    final saleIdVal = invoice['sale_id'];
-    if (saleIdVal != null) {
+    // Fetch invoice-wise payment allocations (normal + Bulk Payments) directly from backend
+    List<Map<String, dynamic>> paymentHistory = [];
+    final invIdRaw = invoice['id'];
+    final int? invId = (invIdRaw is int) ? invIdRaw : (invIdRaw is num ? invIdRaw.toInt() : int.tryParse(invIdRaw?.toString() ?? ''));
+    if (invId != null && invId > 0) {
       try {
-        final db = await DatabaseHelper().database;
-        final rows = await db.query(
-          'gst_invoices',
-          where: 'sale_id = ?',
-          whereArgs: [saleIdVal],
-          orderBy: 'id ASC',
-        );
-        final activeRows = rows.where((r) {
-          final st = (r['status'] ?? '').toString().trim().toLowerCase();
-          return st != 'cancelled' && st != 'void' && st != 'reversed' && st != 'deleted';
-        }).toList();
-        if (activeRows.isNotEmpty) {
-          paymentHistory = activeRows;
-        }
+        final rows = await ApiService().getGstInvoicePayments(invId);
+        paymentHistory = rows.where((p) {
+          final target = (p['target'] ?? 'invoice').toString().toLowerCase();
+          final invType = (p['invoice_type'] ?? '').toString().toLowerCase();
+          if (target == 'opening_balance' || invType == 'opening_balance') return false;
+          final amt = (p['amount'] as num?)?.toDouble() ?? 0.0;
+          final disc = (p['discount_amount'] as num?)?.toDouble() ?? 0.0;
+          return amt > 0 || disc > 0;
+        }).toList()
+          ..sort(_comparePaymentsAsc);
       } catch (_) {}
+    }
+    // Include legacy payment amount for older sales invoices if missing from invoice_payments
+    final double salesKnownPaid = ((invoice['previous_paid'] as num?)?.toDouble() ?? 0.0) +
+        ((invoice['paid_amount'] as num?)?.toDouble() ?? 0.0);
+    double salesAllocPaid = 0.0;
+    for (final p in paymentHistory) {
+      salesAllocPaid += ((p['amount'] ?? p['paid_amount']) as num?)?.toDouble() ?? 0.0;
+    }
+    if (salesKnownPaid - salesAllocPaid > 0.01) {
+      paymentHistory.insert(0, {
+        'id': 0,
+        'payment_date': invoice['payment_date'] ?? invoice['date'],
+        'amount': salesKnownPaid - salesAllocPaid,
+        'discount_amount': paymentHistory.isEmpty ? ((invoice['discount'] as num?)?.toDouble() ?? 0.0) : 0.0,
+        'payment_account': invoice['payment_account'],
+        'payment_mode': paymentHistory.isEmpty ? invoice['payment_mode'] : 'Previous Payment',
+        'reference_no': paymentHistory.isEmpty ? invoice['reference_no'] : null,
+      });
+      paymentHistory.sort(_comparePaymentsAsc);
     }
 
     // Customer
@@ -1190,9 +1239,9 @@ class PdfInvoiceService {
                           '${_fmtQty(q)} ${unitType.isNotEmpty ? unitType : ''}${secStr.isNotEmpty ? ' $secStr' : ''}'.trim(),
                           align: pw.TextAlign.right,
                         ),
-                        _td('${FormatService.pdfCurrencySymbol} \${_fmt(r)}', align: pw.TextAlign.right),
+                        _td('${FormatService.pdfCurrencySymbol} ${_fmt(r)}', align: pw.TextAlign.right),
                         _td(
-                          '${FormatService.pdfCurrencySymbol} \${_fmt(a)}',
+                          '${FormatService.pdfCurrencySymbol} ${_fmt(a)}',
                           align: pw.TextAlign.right,
                           isBold: true,
                         ),
@@ -1206,9 +1255,9 @@ class PdfInvoiceService {
                         _td('Taxable Supplies / Goods'),
                         _td('-', align: pw.TextAlign.center),
                         _td('1', align: pw.TextAlign.right),
-                        _td('${FormatService.pdfCurrencySymbol} \${_fmt(subtotal)}', align: pw.TextAlign.right),
+                        _td('${FormatService.pdfCurrencySymbol} ${_fmt(subtotal)}', align: pw.TextAlign.right),
                         _td(
-                          '${FormatService.pdfCurrencySymbol} \${_fmt(subtotal)}',
+                          '${FormatService.pdfCurrencySymbol} ${_fmt(subtotal)}',
                           align: pw.TextAlign.right,
                           isBold: true,
                         ),
@@ -1300,7 +1349,7 @@ class PdfInvoiceService {
                     flex: 4,
                     child: pw.Column(
                       children: [
-                        _summaryRow('Subtotal', '${FormatService.pdfCurrencySymbol} \${_fmt(subtotal)}'),
+                        _summaryRow('Subtotal', '${FormatService.pdfCurrencySymbol} ${_fmt(subtotal)}'),
                         if (freightPaidBy != 'None' && loadingCharges > 0)
                           _summaryRow(
                             freightAdded
@@ -1309,8 +1358,8 @@ class PdfInvoiceService {
                                     ? 'Less: Loading (Buyer)'
                                     : 'Loading Charges'),
                             freightDeducted
-                                ? '- ${FormatService.pdfCurrencySymbol} \${_fmt(loadingCharges)}'
-                                : '${FormatService.pdfCurrencySymbol} \${_fmt(loadingCharges)}',
+                                ? '- ${FormatService.pdfCurrencySymbol} ${_fmt(loadingCharges)}'
+                                : '${FormatService.pdfCurrencySymbol} ${_fmt(loadingCharges)}',
                           ),
                         if (freightPaidBy != 'None' && freightCharges > 0)
                           _summaryRow(
@@ -1320,32 +1369,32 @@ class PdfInvoiceService {
                                     ? 'Less: Freight (Buyer)'
                                     : 'Freight Charges'),
                             freightDeducted
-                                ? '- ${FormatService.pdfCurrencySymbol} \${_fmt(freightCharges)}'
-                                : '${FormatService.pdfCurrencySymbol} \${_fmt(freightCharges)}',
+                                ? '- ${FormatService.pdfCurrencySymbol} ${_fmt(freightCharges)}'
+                                : '${FormatService.pdfCurrencySymbol} ${_fmt(freightCharges)}',
                           ),
                         _summaryRow(
                           'Taxable Amount',
-                          '${FormatService.pdfCurrencySymbol} \${_fmt(taxableAmount)}',
+                          '${FormatService.pdfCurrencySymbol} ${_fmt(taxableAmount)}',
                           isBold: true,
                         ),
                         pw.Divider(color: PdfColors.grey300, thickness: 0.5),
                         if (isInterState)
                           _summaryRow(
                             'IGST @ ${gstRate.toInt()}%',
-                            '${FormatService.pdfCurrencySymbol} \${_fmt(igst)}',
+                            '${FormatService.pdfCurrencySymbol} ${_fmt(igst)}',
                           )
                         else ...[
                           _summaryRow(
                             'CGST @ ${(gstRate / 2).toStringAsFixed(1)}%',
-                            '${FormatService.pdfCurrencySymbol} \${_fmt(cgst)}',
+                            '${FormatService.pdfCurrencySymbol} ${_fmt(cgst)}',
                           ),
                           _summaryRow(
                             'SGST @ ${(gstRate / 2).toStringAsFixed(1)}%',
-                            '${FormatService.pdfCurrencySymbol} \${_fmt(sgst)}',
+                            '${FormatService.pdfCurrencySymbol} ${_fmt(sgst)}',
                           ),
                         ],
                         if (roundOff != 0)
-                          _summaryRow('Round Off', '${FormatService.pdfCurrencySymbol} \${_fmt(roundOff)}'),
+                          _summaryRow('Round Off', '${FormatService.pdfCurrencySymbol} ${_fmt(roundOff)}'),
                         pw.Divider(color: PdfColors.grey400, thickness: 0.5),
                         pw.Container(
                           padding: const pw.EdgeInsets.symmetric(
@@ -1373,7 +1422,7 @@ class PdfInvoiceService {
                                 ),
                               ),
                               pw.Text(
-                                '${FormatService.pdfCurrencySymbol} \${_fmt(grandTotal)}',
+                                '${FormatService.pdfCurrencySymbol} ${_fmt(grandTotal)}',
                                 style: pw.TextStyle(
                                   fontSize: 12,
                                   fontWeight: pw.FontWeight.bold,
@@ -1383,44 +1432,70 @@ class PdfInvoiceService {
                             ],
                           ),
                         ),
-                        if (paymentHistory.any((p) => ((p['paid_amount'] as num?)?.toDouble() ?? 0.0) > 0) ||
-                            ((invoice['discount'] as num?)?.toDouble() ?? 0.0) > 0 ||
-                            ((invoice['balance_amount'] as num?)?.toDouble() ?? 0.0) > 0) ...[
-                          pw.SizedBox(height: 4),
-                          ...paymentHistory
-                              .where((p) => ((p['paid_amount'] as num?)?.toDouble() ?? 0.0) > 0)
-                              .map((p) {
-                            final pDate = FormatService.formatDate(p['date']);
-                            final pAmt = (p['paid_amount'] as num?)?.toDouble() ?? 0.0;
-                            return _summaryRow(
-                              pDate.isNotEmpty ? 'Paid ($pDate)' : 'Paid Amount',
-                              '${FormatService.pdfCurrencySymbol} \${_fmt(pAmt)}',
-                            );
-                          }),
-                          ...() {
-                            double sumPaid = 0.0;
-                            double fixedDisc = (invoice['discount'] as num?)?.toDouble() ?? 0.0;
-                            for (final p in paymentHistory) {
-                              final pa = (p['paid_amount'] as num?)?.toDouble() ?? 0.0;
-                              if (pa > 0) sumPaid += pa;
-                              final d = (p['discount'] as num?)?.toDouble() ?? 0.0;
-                              if (d > 0) fixedDisc = d;
-                            }
-                            final remBal = (grandTotal - sumPaid - fixedDisc).clamp(0.0, double.infinity);
-                            return <pw.Widget>[
-                              if (fixedDisc > 0)
-                                _summaryRow('Discount', '${FormatService.pdfCurrencySymbol} \${_fmt(fixedDisc)}'),
-                              _summaryRow('Balance', '${FormatService.pdfCurrencySymbol} \${_fmt(remBal)}'),
-                            ];
-                          }(),
-                        ],
-                        if ((periodBalance ?? invoice['period_balance']) is Map)
-                          _buildPartyPeriodBalancePdfBox(
-                            isPurchase: false,
-                            periodBalance: Map<String, dynamic>.from(
-                              (periodBalance ?? invoice['period_balance']) as Map,
-                            ),
-                          ),
+                        ...() {
+                          final activePays = paymentHistory.where((p) => ((p['amount'] ?? p['paid_amount']) as num?)?.toDouble() != null && (((p['amount'] ?? p['paid_amount']) as num?)!.toDouble() > 0)).toList();
+                          double sumPaid = 0.0;
+                          double sumDisc = 0.0;
+                          for (final p in paymentHistory) {
+                            sumPaid += ((p['amount'] ?? p['paid_amount']) as num?)?.toDouble() ?? 0.0;
+                            sumDisc += ((p['discount_amount'] ?? p['discount']) as num?)?.toDouble() ?? 0.0;
+                          }
+                          final invDisc = (invoice['discount'] as num?)?.toDouble() ?? 0.0;
+                          final effDisc = sumDisc > 0 ? sumDisc : invDisc;
+                          final remBal = (grandTotal - sumPaid - effDisc).clamp(0.0, double.infinity);
+
+                          return <pw.Widget>[
+                            if (activePays.isNotEmpty) ...[
+                              pw.SizedBox(height: 5),
+                              pw.Text('Payment History', style: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold, color: PdfColors.green900)),
+                              pw.SizedBox(height: 2),
+                              pw.Table(
+                                border: pw.TableBorder.all(color: PdfColors.grey400, width: 0.4),
+                                columnWidths: const {
+                                  0: pw.FlexColumnWidth(2.4),
+                                  1: pw.FlexColumnWidth(4.0),
+                                  2: pw.FlexColumnWidth(2.2),
+                                },
+                                children: [
+                                  pw.TableRow(
+                                    decoration: const pw.BoxDecoration(color: PdfColors.green50),
+                                    children: [
+                                      pw.Padding(padding: const pw.EdgeInsets.all(3), child: pw.Text('Date', style: pw.TextStyle(fontSize: 7.5, fontWeight: pw.FontWeight.bold))),
+                                      pw.Padding(padding: const pw.EdgeInsets.all(3), child: pw.Text('Payment Details', style: pw.TextStyle(fontSize: 7.5, fontWeight: pw.FontWeight.bold))),
+                                      pw.Padding(padding: const pw.EdgeInsets.all(3), child: pw.Text('Amount', textAlign: pw.TextAlign.right, style: pw.TextStyle(fontSize: 7.5, fontWeight: pw.FontWeight.bold))),
+                                    ],
+                                  ),
+                                  ...activePays.map((p) {
+                                    final pDate = FormatService.formatDate(p['payment_date'] ?? p['date'] ?? p['created_at']);
+                                    final pAmt = ((p['amount'] ?? p['paid_amount']) as num?)?.toDouble() ?? 0.0;
+                                    final bulkRef = (p['bulk_payment_ref'] ?? '').toString().trim();
+                                    final refNo = (p['reference_no'] ?? '').toString().trim();
+                                    final acct = (p['payment_account'] ?? '').toString().trim();
+                                    final mode = (p['payment_mode'] ?? '').toString().trim();
+                                    final details = [
+                                      if (bulkRef.isNotEmpty) 'Bulk: $bulkRef' else if (refNo.isNotEmpty) 'Ref: $refNo',
+                                      if (acct.isNotEmpty) acct,
+                                      if (mode.isNotEmpty && mode.toLowerCase() != acct.toLowerCase()) mode,
+                                    ].join(' - ');
+                                    return pw.TableRow(
+                                      children: [
+                                        pw.Padding(padding: const pw.EdgeInsets.all(3), child: pw.Text(pDate, style: const pw.TextStyle(fontSize: 7.5))),
+                                        pw.Padding(padding: const pw.EdgeInsets.all(3), child: pw.Text(details.isNotEmpty ? details : 'Payment', style: const pw.TextStyle(fontSize: 7.5))),
+                                        pw.Padding(padding: const pw.EdgeInsets.all(3), child: pw.Text('${FormatService.pdfCurrencySymbol} ${_fmt(pAmt)}', textAlign: pw.TextAlign.right, style: pw.TextStyle(fontSize: 7.5, fontWeight: pw.FontWeight.bold))),
+                                      ],
+                                    );
+                                  }),
+                                ],
+                              ),
+                              pw.SizedBox(height: 3),
+                              _summaryRow('Total Paid', '${FormatService.pdfCurrencySymbol} ${_fmt(sumPaid)}'),
+                            ],
+                            if (effDisc > 0)
+                              _summaryRow('Discount', '${FormatService.pdfCurrencySymbol} ${_fmt(effDisc)}'),
+                            if (activePays.isNotEmpty || effDisc > 0 || remBal > 0.005)
+                              _summaryRow('Balance Due', '${FormatService.pdfCurrencySymbol} ${_fmt(remBal)}', isBold: true),
+                          ];
+                        }(),
                       ],
                     ),
                   ),
@@ -1983,13 +2058,13 @@ class PdfInvoiceService {
                       ),
                       child: pw.Column(
                         children: [
-                          _summaryRow('Spare Parts Cost:', '${FormatService.pdfCurrencySymbol} \${_fmt(partsCost)}'),
-                          _summaryRow('Labour & Service Charges:', '${FormatService.pdfCurrencySymbol} \${_fmt(labourCost)}'),
+                          _summaryRow('Spare Parts Cost:', '${FormatService.pdfCurrencySymbol} ${_fmt(partsCost)}'),
+                          _summaryRow('Labour & Service Charges:', '${FormatService.pdfCurrencySymbol} ${_fmt(labourCost)}'),
                           pw.Divider(color: PdfColors.grey300),
-                          _summaryRow('Total Expense:', '${FormatService.pdfCurrencySymbol} \${_fmt(totalCost)}', isBold: true),
-                          _summaryRow('Amount Paid:', '${FormatService.pdfCurrencySymbol} \${_fmt(paidAmount)}', color: PdfColors.green800, isBold: true),
+                          _summaryRow('Total Expense:', '${FormatService.pdfCurrencySymbol} ${_fmt(totalCost)}', isBold: true),
+                          _summaryRow('Amount Paid:', '${FormatService.pdfCurrencySymbol} ${_fmt(paidAmount)}', color: PdfColors.green800, isBold: true),
                           if (unpaidAmount > 0)
-                            _summaryRow('Outstanding Balance:', '${FormatService.pdfCurrencySymbol} \${_fmt(unpaidAmount)}', color: PdfColors.red800, isBold: true),
+                            _summaryRow('Outstanding Balance:', '${FormatService.pdfCurrencySymbol} ${_fmt(unpaidAmount)}', color: PdfColors.red800, isBold: true),
                         ],
                       ),
                     ),
@@ -2071,25 +2146,42 @@ class PdfInvoiceService {
     final lrNo = (invoice['lr_no'] ?? '').toString().trim();
     final transporter = (invoice['transporter'] ?? '').toString().trim();
 
-    // Split payment history linked to the same purchase_id (if present)
-    List<Map<String, dynamic>> paymentHistory = [invoice];
-    if (purchaseId != null) {
+    // Fetch invoice-wise payment allocations (normal + Bulk Payments) directly from backend
+    List<Map<String, dynamic>> paymentHistory = [];
+    final invIdRaw = invoice['id'];
+    final int? invId = (invIdRaw is int) ? invIdRaw : (invIdRaw is num ? invIdRaw.toInt() : int.tryParse(invIdRaw?.toString() ?? ''));
+    if (invId != null && invId > 0) {
       try {
-        final db = await DatabaseHelper().database;
-        final rows = await db.query(
-          'purchase_invoices',
-          where: 'purchase_id = ?',
-          whereArgs: [purchaseId],
-          orderBy: 'id ASC',
-        );
-        final activeRows = rows.where((r) {
-          final st = (r['status'] ?? '').toString().trim().toLowerCase();
-          return st != 'cancelled' && st != 'void' && st != 'reversed' && st != 'deleted';
-        }).toList();
-        if (activeRows.isNotEmpty) {
-          paymentHistory = activeRows;
-        }
+        final rows = await ApiService().getPurchaseInvoicePayments(invId);
+        paymentHistory = rows.where((p) {
+          final target = (p['target'] ?? 'invoice').toString().toLowerCase();
+          final invType = (p['invoice_type'] ?? '').toString().toLowerCase();
+          if (target == 'opening_balance' || invType == 'opening_balance') return false;
+          final amt = (p['amount'] as num?)?.toDouble() ?? 0.0;
+          final disc = (p['discount_amount'] as num?)?.toDouble() ?? 0.0;
+          return amt > 0 || disc > 0;
+        }).toList()
+          ..sort(_comparePaymentsAsc);
       } catch (_) {}
+    }
+    // Include legacy payment amount for older purchase invoices if missing from invoice_payments
+    final double purKnownPaid = ((invoice['previous_paid'] as num?)?.toDouble() ?? 0.0) +
+        ((invoice['paid_amount'] as num?)?.toDouble() ?? 0.0);
+    double purAllocPaid = 0.0;
+    for (final p in paymentHistory) {
+      purAllocPaid += ((p['amount'] ?? p['paid_amount']) as num?)?.toDouble() ?? 0.0;
+    }
+    if (purKnownPaid - purAllocPaid > 0.01) {
+      paymentHistory.insert(0, {
+        'id': 0,
+        'payment_date': invoice['payment_date'] ?? invoice['invoice_date'] ?? invoice['date'],
+        'amount': purKnownPaid - purAllocPaid,
+        'discount_amount': paymentHistory.isEmpty ? ((invoice['discount'] as num?)?.toDouble() ?? 0.0) : 0.0,
+        'payment_account': invoice['payment_account'],
+        'payment_mode': paymentHistory.isEmpty ? invoice['payment_mode'] : 'Previous Payment',
+        'reference_no': paymentHistory.isEmpty ? invoice['reference_no'] : null,
+      });
+      paymentHistory.sort(_comparePaymentsAsc);
     }
 
     // Vendor Snapshot
@@ -2349,8 +2441,8 @@ class PdfInvoiceService {
                         ? '${_fmtQty(pq)} $pu\n(${_fmtQty(sq)} $su)'
                         : '${_fmtQty(pq)} $pu';
                     final rateText = (sp != null && su.isNotEmpty)
-                        ? '${FormatService.pdfCurrencySymbol}\${_fmt(pp)}/$pu\n(${FormatService.pdfCurrencySymbol}\${_fmt(sp)}/$su)'
-                        : '${FormatService.pdfCurrencySymbol}\${_fmt(pp)}/$pu';
+                        ? '${FormatService.pdfCurrencySymbol}${_fmt(pp)}/$pu\n(${FormatService.pdfCurrencySymbol}${_fmt(sp)}/$su)'
+                        : '${FormatService.pdfCurrencySymbol}${_fmt(pp)}/$pu';
 
                     return pw.TableRow(
                       children: [
@@ -2360,7 +2452,7 @@ class PdfInvoiceService {
                         _td(qtyText.trim(), align: pw.TextAlign.right),
                         _td(rateText.trim(), align: pw.TextAlign.right),
                         _td('${_fmtQty(gRate)}%', align: pw.TextAlign.right),
-                        _td('${FormatService.pdfCurrencySymbol} \${_fmt(amt)}', align: pw.TextAlign.right, isBold: true),
+                        _td('${FormatService.pdfCurrencySymbol} ${_fmt(amt)}', align: pw.TextAlign.right, isBold: true),
                       ],
                     );
                   }),
@@ -2452,15 +2544,15 @@ class PdfInvoiceService {
                     flex: 4,
                     child: pw.Column(
                       children: [
-                        _summaryRow('Item Subtotal', '${FormatService.pdfCurrencySymbol} \${_fmt(subtotal)}'),
+                        _summaryRow('Item Subtotal', '${FormatService.pdfCurrencySymbol} ${_fmt(subtotal)}'),
                         if (freightPaidBy != 'None' && loadingCharges > 0)
                           _summaryRow(
                             freightBilled
                                 ? 'Loading Charges (Buyer)'
                                 : (freightDeducted ? 'Less: Loading (Seller)' : 'Loading Charges'),
                             freightDeducted
-                                ? '- ${FormatService.pdfCurrencySymbol} \${_fmt(loadingCharges)}'
-                                : '${FormatService.pdfCurrencySymbol} \${_fmt(loadingCharges)}',
+                                ? '- ${FormatService.pdfCurrencySymbol} ${_fmt(loadingCharges)}'
+                                : '${FormatService.pdfCurrencySymbol} ${_fmt(loadingCharges)}',
                           ),
                         if (freightPaidBy != 'None' && freightCharges > 0)
                           _summaryRow(
@@ -2468,18 +2560,18 @@ class PdfInvoiceService {
                                 ? 'Freight Charges (Buyer)'
                                 : (freightDeducted ? 'Less: Freight (Seller)' : 'Freight Charges'),
                             freightDeducted
-                                ? '- ${FormatService.pdfCurrencySymbol} \${_fmt(freightCharges)}'
-                                : '${FormatService.pdfCurrencySymbol} \${_fmt(freightCharges)}',
+                                ? '- ${FormatService.pdfCurrencySymbol} ${_fmt(freightCharges)}'
+                                : '${FormatService.pdfCurrencySymbol} ${_fmt(freightCharges)}',
                           ),
-                        _summaryRow('Taxable Amount', '${FormatService.pdfCurrencySymbol} \${_fmt(taxableAmount)}', isBold: true),
+                        _summaryRow('Taxable Amount', '${FormatService.pdfCurrencySymbol} ${_fmt(taxableAmount)}', isBold: true),
                         pw.Divider(color: PdfColors.grey300, thickness: 0.5),
                         if (isInterState)
-                          _summaryRow('IGST', '${FormatService.pdfCurrencySymbol} \${_fmt(igst)}')
+                          _summaryRow('IGST', '${FormatService.pdfCurrencySymbol} ${_fmt(igst)}')
                         else ...[
-                          _summaryRow('CGST', '${FormatService.pdfCurrencySymbol} \${_fmt(cgst)}'),
-                          _summaryRow('SGST', '${FormatService.pdfCurrencySymbol} \${_fmt(sgst)}'),
+                          _summaryRow('CGST', '${FormatService.pdfCurrencySymbol} ${_fmt(cgst)}'),
+                          _summaryRow('SGST', '${FormatService.pdfCurrencySymbol} ${_fmt(sgst)}'),
                         ],
-                        if (roundOff.abs() > 0.001) _summaryRow('Round Off', '${FormatService.pdfCurrencySymbol} \${_fmt(roundOff)}'),
+                        if (roundOff.abs() > 0.001) _summaryRow('Round Off', '${FormatService.pdfCurrencySymbol} ${_fmt(roundOff)}'),
                         pw.Divider(color: PdfColors.grey400, thickness: 0.5),
                         pw.Container(
                           padding: const pw.EdgeInsets.symmetric(vertical: 4, horizontal: 6),
@@ -2492,46 +2584,77 @@ class PdfInvoiceService {
                             mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                             children: [
                               pw.Text('Grand Total', style: pw.TextStyle(fontSize: 10.5, fontWeight: pw.FontWeight.bold, color: PdfColors.teal900)),
-                              pw.Text('${FormatService.pdfCurrencySymbol} \${_fmt(grandTotal)}', style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold, color: PdfColors.teal900)),
+                              pw.Text('${FormatService.pdfCurrencySymbol} ${_fmt(grandTotal)}', style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold, color: PdfColors.teal900)),
                             ],
                           ),
                         ),
-                        pw.SizedBox(height: 4),
-                        ...paymentHistory
-                            .where((p) => ((p['paid_amount'] as num?)?.toDouble() ?? 0.0) > 0)
-                            .map((p) {
-                          final pDate = FormatService.formatDate(p['payment_date'] ?? p['invoice_date']);
-                          final pAmt = (p['paid_amount'] as num?)?.toDouble() ?? 0.0;
-                          return _summaryRow(pDate.isNotEmpty ? 'Paid ($pDate)' : 'Paid Amount', '${FormatService.pdfCurrencySymbol} \${_fmt(pAmt)}');
-                        }),
                         ...() {
+                          final activePays = paymentHistory.where((p) => ((p['amount'] ?? p['paid_amount']) as num?)?.toDouble() != null && (((p['amount'] ?? p['paid_amount']) as num?)!.toDouble() > 0)).toList();
                           double sumPaid = 0.0;
-                          double fixedDisc = (invoice['discount'] as num?)?.toDouble() ?? 0.0;
+                          double sumDisc = 0.0;
                           for (final p in paymentHistory) {
-                            final pa = (p['paid_amount'] as num?)?.toDouble() ?? 0.0;
-                            if (pa > 0) sumPaid += pa;
-                            final d = (p['discount'] as num?)?.toDouble() ?? 0.0;
-                            if (d > 0) fixedDisc = d;
+                            sumPaid += ((p['amount'] ?? p['paid_amount']) as num?)?.toDouble() ?? 0.0;
+                            sumDisc += ((p['discount_amount'] ?? p['discount']) as num?)?.toDouble() ?? 0.0;
                           }
+                          final invDisc = (invoice['discount'] as num?)?.toDouble() ?? 0.0;
+                          final effDisc = sumDisc > 0 ? sumDisc : invDisc;
                           final remBal = CalculationService.calculatePurchaseInvoiceBalance(
                             grandTotal: grandTotal,
                             previousPaid: 0.0,
                             currentPaid: sumPaid,
-                            discount: fixedDisc,
+                            discount: effDisc,
                           );
+
                           return <pw.Widget>[
-                            if (fixedDisc > 0) _summaryRow('Discount', '${FormatService.pdfCurrencySymbol} \${_fmt(fixedDisc)}'),
-                            _summaryRow('Cumulative Paid', '${FormatService.pdfCurrencySymbol} \${_fmt(sumPaid)}'),
-                            _summaryRow('Balance Payable', '${FormatService.pdfCurrencySymbol} \${_fmt(remBal)}', isBold: true),
+                            if (activePays.isNotEmpty) ...[
+                              pw.SizedBox(height: 5),
+                              pw.Text('Payment History', style: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold, color: PdfColors.teal900)),
+                              pw.SizedBox(height: 2),
+                              pw.Table(
+                                border: pw.TableBorder.all(color: PdfColors.grey400, width: 0.4),
+                                columnWidths: const {
+                                  0: pw.FlexColumnWidth(2.4),
+                                  1: pw.FlexColumnWidth(4.0),
+                                  2: pw.FlexColumnWidth(2.2),
+                                },
+                                children: [
+                                  pw.TableRow(
+                                    decoration: const pw.BoxDecoration(color: PdfColors.teal50),
+                                    children: [
+                                      pw.Padding(padding: const pw.EdgeInsets.all(3), child: pw.Text('Date', style: pw.TextStyle(fontSize: 7.5, fontWeight: pw.FontWeight.bold))),
+                                      pw.Padding(padding: const pw.EdgeInsets.all(3), child: pw.Text('Payment Details', style: pw.TextStyle(fontSize: 7.5, fontWeight: pw.FontWeight.bold))),
+                                      pw.Padding(padding: const pw.EdgeInsets.all(3), child: pw.Text('Amount', textAlign: pw.TextAlign.right, style: pw.TextStyle(fontSize: 7.5, fontWeight: pw.FontWeight.bold))),
+                                    ],
+                                  ),
+                                  ...activePays.map((p) {
+                                    final pDate = FormatService.formatDate(p['payment_date'] ?? p['invoice_date'] ?? p['created_at']);
+                                    final pAmt = ((p['amount'] ?? p['paid_amount']) as num?)?.toDouble() ?? 0.0;
+                                    final bulkRef = (p['bulk_payment_ref'] ?? '').toString().trim();
+                                    final refNo = (p['reference_no'] ?? '').toString().trim();
+                                    final acct = (p['payment_account'] ?? '').toString().trim();
+                                    final mode = (p['payment_mode'] ?? '').toString().trim();
+                                    final details = [
+                                      if (bulkRef.isNotEmpty) 'Bulk: $bulkRef' else if (refNo.isNotEmpty) 'Ref: $refNo',
+                                      if (acct.isNotEmpty) acct,
+                                      if (mode.isNotEmpty && mode.toLowerCase() != acct.toLowerCase()) mode,
+                                    ].join(' - ');
+                                    return pw.TableRow(
+                                      children: [
+                                        pw.Padding(padding: const pw.EdgeInsets.all(3), child: pw.Text(pDate, style: const pw.TextStyle(fontSize: 7.5))),
+                                        pw.Padding(padding: const pw.EdgeInsets.all(3), child: pw.Text(details.isNotEmpty ? details : 'Payment', style: const pw.TextStyle(fontSize: 7.5))),
+                                        pw.Padding(padding: const pw.EdgeInsets.all(3), child: pw.Text('${FormatService.pdfCurrencySymbol} ${_fmt(pAmt)}', textAlign: pw.TextAlign.right, style: pw.TextStyle(fontSize: 7.5, fontWeight: pw.FontWeight.bold))),
+                                      ],
+                                    );
+                                  }),
+                                ],
+                              ),
+                              pw.SizedBox(height: 3),
+                              _summaryRow('Total Paid', '${FormatService.pdfCurrencySymbol} ${_fmt(sumPaid)}'),
+                            ],
+                            if (effDisc > 0) _summaryRow('Discount', '${FormatService.pdfCurrencySymbol} ${_fmt(effDisc)}'),
+                            _summaryRow('Balance Due', '${FormatService.pdfCurrencySymbol} ${_fmt(remBal)}', isBold: true),
                           ];
                         }(),
-                        if ((periodBalance ?? invoice['period_balance']) is Map)
-                          _buildPartyPeriodBalancePdfBox(
-                            isPurchase: true,
-                            periodBalance: Map<String, dynamic>.from(
-                              (periodBalance ?? invoice['period_balance']) as Map,
-                            ),
-                          ),
                       ],
                     ),
                   ),

@@ -1678,14 +1678,6 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
           _sumRow('Grand Total', grand, bold: true),
           _sumRow('Current Paid', paid),
           _sumRow('Balance Payable', bal, bold: true),
-          if (inv['period_balance'] is Map) ...[
-            const SizedBox(height: 10),
-            PartyBalanceSummaryCard(
-              isPurchase: true,
-              summary: Map<String, dynamic>.from(inv['period_balance'] as Map),
-              dense: true,
-            ),
-          ],
           if (_pdfStatusMessage != null) ...[
             const SizedBox(height: 8),
             Text(_pdfStatusMessage!, style: TextStyle(fontSize: 12, color: Colors.teal.shade800)),
@@ -2083,20 +2075,6 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                         ),
                       ],
                     ],
-                  ),
-                  Builder(
-                    builder: (_) {
-                      final summary = _currentVendorPeriodSummary();
-                      if (summary == null) return const SizedBox.shrink();
-                      return Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: PartyBalanceSummaryCard(
-                          key: const Key('pinv_vendor_period_balance_banner'),
-                          isPurchase: true,
-                          summary: summary,
-                        ),
-                      );
-                    },
                   ),
                   const SizedBox(height: 8),
                   Row(

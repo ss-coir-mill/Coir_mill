@@ -1875,32 +1875,21 @@ def process_individual_payment(
     inv_pay_p = pay_p
     inv_disc_p = disc_p
 
-    if include_opening and active_period_id is not None and open_rem_p > 0:
-        combined_avail_p = inv_avail_p + open_rem_p
-        if combined_avail_p <= 1:
-            raise HTTPException(
-                status_code=400,
-                detail="Both invoice and previous opening balance are already settled.",
-            )
-        if pay_p + disc_p > combined_avail_p:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"Allocation Rs.{from_paise(pay_p + disc_p):.2f} exceeds combined balance "
-                    f"Rs.{from_paise(combined_avail_p):.2f} (Opening Rs.{from_paise(open_rem_p):.2f} + "
-                    f"Invoice Rs.{from_paise(inv_avail_p):.2f})."
-                ),
-            )
-        if alloc_order == "invoice_first":
-            inv_pay_p = min(pay_p, inv_avail_p)
-            inv_disc_p = min(disc_p, max(0, inv_avail_p - inv_pay_p))
-            open_pay_p = pay_p - inv_pay_p
-            open_disc_p = disc_p - inv_disc_p
-        else:
-            open_pay_p = min(pay_p, open_rem_p)
-            open_disc_p = min(disc_p, max(0, open_rem_p - open_pay_p))
-            inv_pay_p = pay_p - open_pay_p
-            inv_disc_p = disc_p - open_disc_p
+    # Disallow overpaying a single invoice in Add Payment; previous invoice balances
+    # must be settled via Bulk Payment.
+    if inv_avail_p <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail="This invoice is already fully paid. To pay previous invoice balances, use Bulk Payment.",
+        )
+    if pay_p + disc_p > inv_avail_p + 1:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Payment + Discount (Rs.{from_paise(pay_p + disc_p):.2f}) cannot exceed the current "
+                f"invoice balance (Rs.{from_paise(inv_avail_p):.2f}). To pay previous invoice balances, use Bulk Payment."
+            ),
+        )
 
     inv_no = getattr(inv, "invoice_no", None) or (f"PINV-{inv.id}" if is_purchase else f"INV-{inv.id}")
     ref_no = str(payload.get("reference_no") or "").strip() or None
@@ -2334,7 +2323,7 @@ def list_invoice_payments(
             ),
             (models.InvoicePayment.company_id == company_id) | (models.InvoicePayment.company_id.is_(None)),
         )
-        .order_by(models.InvoicePayment.id.desc())
+        .order_by(models.InvoicePayment.payment_date.asc(), models.InvoicePayment.id.asc())
         .all()
     )
     return [serialize_invoice_payment(r) for r in rows]

@@ -62,7 +62,7 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
   List<Map<String, String>> _savedUpis = [];
   List<Map<String, dynamic>> _paymentHistory = [];
   Map<String, dynamic>? _periodBalance;
-  bool _includeOpeningBalance = true;
+  bool _includeOpeningBalance = false;
   final String _allocationOrder = 'opening_first';
   bool _useMultiSplits = false;
   final List<PaymentSplitEntry> _splitEntries = [];
@@ -100,12 +100,7 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
     return ((pb['opening_remaining'] ?? pb['opening_balance']) as num?)?.toDouble().clamp(0.0, double.infinity) ?? 0.0;
   }
 
-  double get _maxPayable {
-    if (_includeOpeningBalance && _openingRemaining > 0.005) {
-      return CalculationService.roundStockQuantity(_outstanding + _openingRemaining, decimals: 2);
-    }
-    return _outstanding;
-  }
+  double get _maxPayable => _outstanding;
 
   @override
   void initState() {
@@ -397,7 +392,7 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
     }
     if (amt + disc > _maxPayable + 0.01) {
       setState(() => _errorMessage =
-          'Payment + Discount (${FormatService.currencySymbol}${(amt + disc).toStringAsFixed(2)}) cannot exceed ${_includeOpeningBalance && _openingRemaining > 0.005 ? 'Combined Balance' : 'Outstanding Balance'} (${FormatService.currencySymbol}${_maxPayable.toStringAsFixed(2)}).');
+          'Payment + Discount (${FormatService.currencySymbol}${(amt + disc).toStringAsFixed(2)}) cannot exceed the current invoice balance (${FormatService.currencySymbol}${_maxPayable.toStringAsFixed(2)}). To pay previous invoice balances, use Bulk Payment.');
       return;
     }
     if (amt > 0 && !_useMultiSplits && (_selectedPaymentAccount == null || _selectedPaymentAccount!.trim().isEmpty)) {
@@ -459,7 +454,7 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
         'cheque_date': modeClass == 'cheque' ? _chequeDateCtrl.text.trim() : null,
         'bank_details': _composeModeBankSummary(modeClass),
         'remarks': _remarksCtrl.text.trim(),
-        'include_opening_balance': _includeOpeningBalance && _openingRemaining > 0.005,
+        'include_opening_balance': false,
         'allocation_order': _allocationOrder,
         'idempotency_key': _idempotencyKey,
       };
@@ -527,7 +522,7 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
     final modeClass = CalculationService.classifyPaymentMode(_selectedPaymentMode);
     final double curAmt = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
     final double curDisc = double.tryParse(_discountCtrl.text.trim()) ?? 0.0;
-    final bool openingActive = _openingRemaining > 0.005;
+    const bool openingActive = false;
     final allocPreview = CalculationService.allocatePaymentAcrossOpeningAndInvoice(
       paymentAmount: curAmt,
       discountAmount: curDisc,
@@ -619,9 +614,38 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                                   _kvRow(
                                     'Current Invoice Balance',
                                     '${FormatService.currencySymbol}${_outstanding.toStringAsFixed(2)}',
-                                    bold: !openingActive,
-                                    color: !openingActive ? Colors.red.shade800 : null,
+                                    bold: true,
+                                    color: Colors.red.shade800,
                                   ),
+                                  const SizedBox(height: 4),
+                                  if (_openingRemaining > 0.005)
+                                    Container(
+                                      margin: const EdgeInsets.only(top: 4),
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                      decoration: BoxDecoration(
+                                        color: Colors.indigo.shade50,
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(color: Colors.indigo.shade200),
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Icon(Icons.info_outline, size: 16, color: Colors.indigo.shade800),
+                                          const SizedBox(width: 6),
+                                          Expanded(
+                                            child: Text(
+                                              'Previous balance due: ${FormatService.currencySymbol}${_openingRemaining.toStringAsFixed(2)}. '
+                                              'Overpayment is disabled here — use Bulk Payment to pay previous invoice balances.',
+                                              style: TextStyle(fontSize: 11, color: Colors.indigo.shade900, fontWeight: FontWeight.w500),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    )
+                                  else
+                                    Text(
+                                      'Overpayment is disabled here. To pay previous invoice balances, use Bulk Payment.',
+                                      style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+                                    ),
                                   if (openingActive) ...[
                                     const Divider(height: 12),
                                     _kvRow(

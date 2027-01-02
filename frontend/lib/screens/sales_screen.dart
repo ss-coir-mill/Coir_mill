@@ -10,6 +10,7 @@ import '../widgets/form_validation_helper.dart';
 import 'dart:convert';
 import 'gst_invoice_screen.dart';
 import 'financial_period_ledger_screen.dart';
+import 'party_detail_screen.dart';
 import 'party_management_screen.dart';
 import '../services/invoice_service.dart';
 import '../widgets/invoice_success_dialog.dart';
@@ -19,6 +20,7 @@ import '../services/format_service.dart';
 import '../services/sync_service.dart';
 import '../services/transaction_service.dart';
 import '../widgets/invoice_payment_dialog.dart';
+import '../widgets/invoice_payment_history_card.dart';
 import '../widgets/styled_tab_bar.dart';
 import '../widgets/dual_unit_item_total_control.dart';
 
@@ -38,7 +40,7 @@ class _SalesTabState extends State<SalesTab> with SingleTickerProviderStateMixin
   @override
   void initState() {
     super.initState();
-    _nestedController = TabController(length: 2, vsync: this);
+    _nestedController = TabController(length: 3, vsync: this);
     widget.refreshTrigger?.addListener(_onParentRefresh);
   }
 
@@ -54,8 +56,10 @@ class _SalesTabState extends State<SalesTab> with SingleTickerProviderStateMixin
   void _onParentRefresh() {
     if (_nestedController.index == 0) {
       _ordersRefresh.value++;
-    } else {
+    } else if (_nestedController.index == 1) {
       _invoicesRefresh.value++;
+    } else {
+      InvoiceService.gstInvoiceUpdateNotifier.value++;
     }
   }
 
@@ -100,6 +104,18 @@ class _SalesTabState extends State<SalesTab> with SingleTickerProviderStateMixin
                 ],
               ),
             ),
+            Tab(
+              height: 40,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.people_alt_outlined, size: 17),
+                  SizedBox(width: 6),
+                  Flexible(child: Text('Clients', maxLines: 1, overflow: TextOverflow.ellipsis)),
+                ],
+              ),
+            ),
           ],
         ),
         Expanded(
@@ -108,6 +124,7 @@ class _SalesTabState extends State<SalesTab> with SingleTickerProviderStateMixin
             children: [
               SalesListTab(refreshTrigger: _ordersRefresh),
               InvoicesTab(refreshTrigger: _invoicesRefresh),
+              const ClientsTab(),
             ],
           ),
         ),
@@ -419,32 +436,53 @@ class _SalesListTabState extends State<SalesListTab> {
                 const SizedBox(height: 8),
                 if (invoice['items'] != null)
                   ...List<dynamic>.from(invoice['items']).map((item) {
-                    final p = item['product'] ?? {'name': 'Unknown'};
+                    final rawProd = item['product'] is Map
+                        ? Map<String, dynamic>.from(item['product'] as Map)
+                        : <String, dynamic>{};
+                    final prodId = item['product_id'] ?? rawProd['id'];
+                    final matchedProd = _products.cast<Map<String, dynamic>?>().firstWhere(
+                      (pr) => pr != null && pr['id']?.toString() == prodId?.toString(),
+                      orElse: () => null,
+                    );
+                    final p = (rawProd['name'] != null && rawProd['name'].toString().trim().isNotEmpty)
+                        ? rawProd
+                        : (matchedProd ?? rawProd);
+                    final itemName = (p['name'] ?? item['product_name'] ?? 'Item #$prodId').toString();
                     final secQty = item['secondary_quantity'];
                     final secUnit = (item['secondary_unit'] ?? '').toString().trim();
-                    final secStr = (secQty != null && secQty.toString().trim().isNotEmpty)
-                        ? ' ($secQty ${secUnit.isNotEmpty ? secUnit : ''})'.trim()
+                    final secStr = (secQty != null && secQty.toString().trim().isNotEmpty && secQty.toString() != '0')
+                        ? ' ($secQty${secUnit.isNotEmpty ? ' $secUnit' : ''})'
                         : '';
                     return Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 4.0),
-                      child: Row(
+                      padding: const EdgeInsets.symmetric(vertical: 6.0),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Expanded(
-                            child: Text(
-                              CalculationService.formatProductDisplayName(
-                                p['name'],
-                                product: p,
-                                item: item,
-                              ),
+                          Text(
+                            CalculationService.formatProductDisplayName(
+                              itemName,
+                              product: p,
+                              item: item,
                             ),
+                            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
                           ),
-                          Text(
-                            "${item['quantity']} ${item['unit_type'] ?? ''}${secStr.isNotEmpty ? ' $secStr' : ''} x ${FormatService.currencySymbol}${item['price_per_unit']} = ",
+                          const SizedBox(height: 2),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  "${item['quantity'] ?? 0} ${item['unit_type'] ?? ''}$secStr × ${FormatService.currencySymbol}${item['price_per_unit'] ?? 0}",
+                                  style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                                ),
+                              ),
+                              Text(
+                                "${FormatService.currencySymbol}${item['amount'] ?? 0}",
+                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                              ),
+                            ],
                           ),
-                          Text(
-                            "${FormatService.currencySymbol}${item['amount']}",
-                            style: const TextStyle(fontWeight: FontWeight.bold),
-                          ),
+                          const Divider(height: 10),
                         ],
                       ),
                     );
@@ -1036,28 +1074,6 @@ class _SalesListTabState extends State<SalesListTab> {
                   ),
                 ),
               const Spacer(),
-              if (company.isSuperAdmin ||
-                  company.hasPermission('sales.customers', 'view') ||
-                  company.hasPermission('sales', 'read') ||
-                  company.hasPermission('sales', 'manage'))
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: OutlinedButton.icon(
-                    key: const Key('sales_main_add_client_btn'),
-                    onPressed: () async {
-                      await Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => const PartyManagementScreen(
-                            initialTabKey: 'clients',
-                          ),
-                        ),
-                      );
-                      if (mounted) _loadData();
-                    },
-                    icon: const Icon(Icons.person_add_alt_1_outlined, size: 18),
-                    label: const Text('Add Client'),
-                  ),
-                ),
               if (company.isSuperAdmin || company.hasPermission('sales', 'create'))
                 ElevatedButton.icon(
                   onPressed: () => _showAddEditDialog(),
@@ -1244,11 +1260,31 @@ class _SalesListTabState extends State<SalesListTab> {
                       ),
                       Expanded(
                         flex: 3,
-                        child: Text(
-                          client['company_name'] ?? 'Unknown',
-                          style: const TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 12,
+                        child: InkWell(
+                          onTap: () {
+                            final cId = inv['client_id'] ?? client['id'];
+                            if (cId == null) return;
+                            final cMap = client.isNotEmpty
+                                ? Map<String, dynamic>.from(client)
+                                : <String, dynamic>{'id': cId, 'company_name': client['company_name'] ?? 'Client'};
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => PartyDetailScreen(
+                                  partyType: 'client',
+                                  party: cMap,
+                                  onUpdated: _loadData,
+                                ),
+                              ),
+                            );
+                          },
+                          child: Text(
+                            client['company_name'] ?? 'Unknown',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12,
+                              color: Colors.indigo.shade700,
+                            ),
                           ),
                         ),
                       ),
@@ -1654,7 +1690,49 @@ class _SalesInvoicesTabState extends State<SalesInvoicesTab> {
                 // â”€â”€â”€ Customer Details â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
                 const SizedBox(height: 8),
                 _sectionLabel('Customer Details'),
-                _detailRow('Name', custName),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SizedBox(
+                        width: 120,
+                        child: Text('Name',
+                            style: TextStyle(
+                                fontWeight: FontWeight.w500, fontSize: 13)),
+                      ),
+                      Expanded(
+                        child: InkWell(
+                          onTap: () {
+                            final cId = inv['client_id'] ?? gstInv?['client_id'] ?? gstInv?['customer_id'];
+                            if (cId == null) return;
+                            final cMap = inv['client'] is Map
+                                ? Map<String, dynamic>.from(inv['client'] as Map)
+                                : <String, dynamic>{'id': cId, 'company_name': custName};
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => PartyDetailScreen(
+                                  partyType: 'client',
+                                  party: cMap,
+                                  onUpdated: _loadData,
+                                ),
+                              ),
+                            );
+                          },
+                          child: Text(
+                            custName,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.indigo.shade700,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
                 if (custGstin.isNotEmpty) _detailRow('GSTIN', custGstin),
                 if (custState.isNotEmpty) _detailRow('State', custState),
                 if (custAddress.isNotEmpty)
@@ -1845,6 +1923,16 @@ class _SalesInvoicesTabState extends State<SalesInvoicesTab> {
                           ),
                         ],
                       ),
+                      if (gstInv != null && gstInv['id'] != null)
+                        InvoicePaymentHistoryCard(
+                          invoiceId: (gstInv['id'] is num) ? (gstInv['id'] as num).toInt() : int.tryParse(gstInv['id'].toString()) ?? 0,
+                          isPurchase: false,
+                          grandTotal: origGrandTotal,
+                          dense: true,
+                          knownTotalPaid: tabPaid,
+                          fallbackDate: gstInv['date'] ?? inv['date'],
+                          fallbackAccount: gstInv['payment_account']?.toString(),
+                        ),
                     ],
                   ),
                 ),
@@ -2140,8 +2228,8 @@ class _ClientsTabState extends State<ClientsTab> {
         actions: [
           if (cid != null)
             TextButton.icon(
-              icon: const Icon(Icons.account_balance, size: 16),
-              label: const Text('Period Ledger'),
+              icon: const Icon(Icons.receipt_long, size: 16),
+              label: const Text('Transactions & Ledger'),
               onPressed: () {
                 Navigator.pop(context);
                 Navigator.push(
@@ -2352,7 +2440,19 @@ class _ClientsTabState extends State<ClientsTab> {
                         child: PopupMenuButton<String>(
                           icon: const Icon(Icons.more_vert, size: 20),
                           onSelected: (val) {
-                            if (val == 'details') _showDetails(c);
+                            if (val == 'details') {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => PartyDetailScreen(
+                                    partyType: 'client',
+                                    party: Map<String, dynamic>.from(c as Map),
+                                    onUpdated: _loadClients,
+                                    onEdit: canEdit ? () => _showAddEditDialog(c) : null,
+                                  ),
+                                ),
+                              );
+                            }
                             if (val == 'edit') _showAddEditDialog(c);
                             if (val == 'delete') {
                               final cid = c['id'] is int ? c['id'] as int : int.tryParse(c['id'].toString());
@@ -2398,19 +2498,37 @@ class _ClientsTabState extends State<ClientsTab> {
                       ),
                       Expanded(
                         flex: 3,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              c['company_name'] ?? 'Unknown',
-                              style: const TextStyle(fontWeight: FontWeight.bold),
-                            ),
-                            if (_clientPeriodBalances[(c['id'] is num) ? (c['id'] as num).toInt() : int.tryParse(c['id']?.toString() ?? '')] case final pBal?)
-                              Text(
-                                'Op: ${FormatService.formatCurrency(((pBal['opening_balance'] ?? pBal['opening_amount']) as num? ?? 0).toDouble())} ${pBal['opening_direction'] == 'credit' ? 'Cr' : 'Dr'} • Cl: ${FormatService.formatCurrency(((pBal['closing_balance'] ?? pBal['closing_amount']) as num? ?? 0).toDouble())} ${pBal['closing_direction'] == 'credit' ? 'Cr' : 'Dr'}',
-                                style: TextStyle(fontSize: 10.5, color: Colors.indigo.shade700, fontWeight: FontWeight.w600),
+                        child: InkWell(
+                          onTap: () {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => PartyDetailScreen(
+                                  partyType: 'client',
+                                  party: Map<String, dynamic>.from(c as Map),
+                                  onUpdated: _loadClients,
+                                  onEdit: canEdit ? () => _showAddEditDialog(c) : null,
+                                ),
                               ),
-                          ],
+                            );
+                          },
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                c['company_name'] ?? 'Unknown',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.indigo.shade800,
+                                ),
+                              ),
+                              if (_clientPeriodBalances[(c['id'] is num) ? (c['id'] as num).toInt() : int.tryParse(c['id']?.toString() ?? '')] case final pBal?)
+                                Text(
+                                  'Op: ${FormatService.formatCurrency(((pBal['opening_balance'] ?? pBal['opening_amount']) as num? ?? 0).toDouble())} ${pBal['opening_direction'] == 'credit' ? 'Cr' : 'Dr'} • Cl: ${FormatService.formatCurrency(((pBal['closing_balance'] ?? pBal['closing_amount']) as num? ?? 0).toDouble())} ${pBal['closing_direction'] == 'credit' ? 'Cr' : 'Dr'}',
+                                  style: TextStyle(fontSize: 10.5, color: Colors.indigo.shade700, fontWeight: FontWeight.w600),
+                                ),
+                            ],
+                          ),
                         ),
                       ),
                       Expanded(

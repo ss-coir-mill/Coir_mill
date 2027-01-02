@@ -10,12 +10,14 @@ import '../services/purchase_invoice_service.dart';
 import '../services/pdf_invoice_service.dart';
 import '../widgets/bulk_payment_dialog.dart';
 import '../widgets/invoice_payment_dialog.dart';
+import '../widgets/invoice_payment_history_card.dart';
 import '../widgets/party_balance_summary_card.dart';
 import '../widgets/remark_display.dart';
 import '../widgets/styled_tab_bar.dart';
 import '../widgets/dual_unit_item_total_control.dart';
 import 'purchase_invoice_screen.dart';
 import 'financial_period_ledger_screen.dart';
+import 'party_detail_screen.dart';
 import 'party_management_screen.dart';
 
 import 'dart:convert';
@@ -41,7 +43,7 @@ class _PurchaseTabState extends State<PurchaseTab> with SingleTickerProviderStat
   @override
   void initState() {
     super.initState();
-    _nestedController = TabController(length: 2, vsync: this);
+    _nestedController = TabController(length: 3, vsync: this);
     widget.refreshTrigger?.addListener(_onParentRefresh);
   }
 
@@ -57,8 +59,10 @@ class _PurchaseTabState extends State<PurchaseTab> with SingleTickerProviderStat
   void _onParentRefresh() {
     if (_nestedController.index == 0) {
       _ordersRefresh.value++;
-    } else {
+    } else if (_nestedController.index == 1) {
       _invoicesRefresh.value++;
+    } else {
+      PurchaseTab.purchaseUpdateNotifier.value++;
     }
   }
 
@@ -103,6 +107,18 @@ class _PurchaseTabState extends State<PurchaseTab> with SingleTickerProviderStat
                 ],
               ),
             ),
+            Tab(
+              height: 40,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.business_outlined, size: 17),
+                  SizedBox(width: 6),
+                  Flexible(child: Text('Vendors', maxLines: 1, overflow: TextOverflow.ellipsis)),
+                ],
+              ),
+            ),
           ],
         ),
         Expanded(
@@ -111,6 +127,7 @@ class _PurchaseTabState extends State<PurchaseTab> with SingleTickerProviderStat
             children: [
               PurchaseListTab(refreshTrigger: _ordersRefresh),
               PurchaseInvoicesTab(refreshTrigger: _invoicesRefresh),
+              const VendorsTab(),
             ],
           ),
         ),
@@ -672,28 +689,6 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                       ),
                   ],
                 ),
-                if (company.isSuperAdmin ||
-                    company.hasPermission('purchases.vendors', 'view') ||
-                    company.hasPermission('purchases', 'read') ||
-                    company.hasPermission('purchases', 'manage'))
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: OutlinedButton.icon(
-                      key: const Key('pur_main_add_vendor_btn'),
-                      onPressed: () async {
-                        await Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => const PartyManagementScreen(
-                              initialTabKey: 'vendors',
-                            ),
-                          ),
-                        );
-                        if (mounted) _loadData();
-                      },
-                      icon: const Icon(Icons.add_business_outlined, size: 18),
-                      label: const Text('Add Vendor'),
-                    ),
-                  ),
                 if (company.isSuperAdmin || company.hasPermission('purchases', 'create'))
                   ElevatedButton.icon(
                     onPressed: () => _showAddEditDialog(),
@@ -907,10 +902,33 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                               ),
                             ),
                             if (vendorName.isNotEmpty)
-                              Text(
-                                "Vendor: $vendorName",
-                                style: TextStyle(fontSize: 10, color: Theme.of(context).colorScheme.onSurface),
-                                overflow: TextOverflow.ellipsis,
+                              InkWell(
+                                onTap: () {
+                                  final vId = item['vendor_id'] ?? vendor['id'];
+                                  if (vId == null) return;
+                                  final vMap = vendor.isNotEmpty
+                                      ? Map<String, dynamic>.from(vendor)
+                                      : <String, dynamic>{'id': vId, 'name': vendorName};
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => PartyDetailScreen(
+                                        partyType: 'vendor',
+                                        party: vMap,
+                                        onUpdated: _loadData,
+                                      ),
+                                    ),
+                                  );
+                                },
+                                child: Text(
+                                  "Vendor: $vendorName",
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    color: Colors.teal.shade700,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ),
                             Text(
                               "By: ${emp['name']}",
@@ -1396,6 +1414,15 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
                     ],
                   ),
                 ),
+                InvoicePaymentHistoryCard(
+                  invoiceId: id,
+                  isPurchase: true,
+                  grandTotal: grandTot,
+                  knownTotalPaid: prevPaid + paid,
+                  knownDiscount: discount,
+                  fallbackDate: inv['invoice_date'] ?? inv['purchase_date'],
+                  fallbackAccount: inv['payment_account']?.toString(),
+                ),
                 if (inv['period_balance'] is Map) ...[
                   const SizedBox(height: 8),
                   PartyBalanceSummaryCard(
@@ -1560,7 +1587,40 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
                           backgroundColor: Colors.teal.shade700,
                           child: const Icon(Icons.receipt_long, color: Colors.white, size: 20),
                         ),
-                        title: Text('$invNo • $vendorName', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                        title: Wrap(
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 4,
+                          children: [
+                            Text('$invNo • ', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                            InkWell(
+                              onTap: () {
+                                final vId = inv['vendor_id'] ?? inv['vendor']?['id'];
+                                if (vId == null) return;
+                                final vMap = inv['vendor'] is Map
+                                    ? Map<String, dynamic>.from(inv['vendor'] as Map)
+                                    : <String, dynamic>{'id': vId, 'name': vendorName};
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => PartyDetailScreen(
+                                      partyType: 'vendor',
+                                      party: vMap,
+                                      onUpdated: _loadInvoices,
+                                    ),
+                                  ),
+                                );
+                              },
+                              child: Text(
+                                vendorName,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 14,
+                                  color: Colors.teal.shade700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                         subtitle: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           mainAxisSize: MainAxisSize.min,
@@ -1900,8 +1960,8 @@ class _VendorsTabState extends State<VendorsTab> {
         actions: [
           if (vid != null)
             TextButton.icon(
-              icon: const Icon(Icons.account_balance, size: 16),
-              label: const Text('Period Ledger'),
+              icon: const Icon(Icons.receipt_long, size: 16),
+              label: const Text('Transactions & Ledger'),
               onPressed: () {
                 Navigator.pop(context);
                 Navigator.push(
@@ -2112,7 +2172,19 @@ class _VendorsTabState extends State<VendorsTab> {
                         child: PopupMenuButton<String>(
                           icon: const Icon(Icons.more_vert, size: 20),
                           onSelected: (val) {
-                            if (val == 'details') _showDetails(v);
+                            if (val == 'details') {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => PartyDetailScreen(
+                                    partyType: 'vendor',
+                                    party: Map<String, dynamic>.from(v as Map),
+                                    onUpdated: _loadVendors,
+                                    onEdit: canEdit ? () => _showAddEditDialog(v) : null,
+                                  ),
+                                ),
+                              );
+                            }
                             if (val == 'edit') _showAddEditDialog(v);
                             if (val == 'delete') _deleteVendor(v['id']);
                           },
@@ -2155,19 +2227,37 @@ class _VendorsTabState extends State<VendorsTab> {
                       ),
                       Expanded(
                         flex: 3,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              v['name'],
-                              style: const TextStyle(fontWeight: FontWeight.bold),
-                            ),
-                            if (_vendorPeriodBalances[(v['id'] is num) ? (v['id'] as num).toInt() : int.tryParse(v['id']?.toString() ?? '')] case final pBal?)
-                              Text(
-                                'Op: ${FormatService.formatCurrency(((pBal['opening_balance'] ?? pBal['opening_amount']) as num? ?? 0).toDouble())} ${pBal['opening_direction'] == 'debit' ? 'Dr' : 'Cr'} • Cl: ${FormatService.formatCurrency(((pBal['closing_balance'] ?? pBal['closing_amount']) as num? ?? 0).toDouble())} ${pBal['closing_direction'] == 'debit' ? 'Dr' : 'Cr'}',
-                                style: TextStyle(fontSize: 10.5, color: Colors.teal.shade700, fontWeight: FontWeight.w600),
+                        child: InkWell(
+                          onTap: () {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => PartyDetailScreen(
+                                  partyType: 'vendor',
+                                  party: Map<String, dynamic>.from(v as Map),
+                                  onUpdated: _loadVendors,
+                                  onEdit: canEdit ? () => _showAddEditDialog(v) : null,
+                                ),
                               ),
-                          ],
+                            );
+                          },
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                v['name'],
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.teal.shade800,
+                                ),
+                              ),
+                              if (_vendorPeriodBalances[(v['id'] is num) ? (v['id'] as num).toInt() : int.tryParse(v['id']?.toString() ?? '')] case final pBal?)
+                                Text(
+                                  'Op: ${FormatService.formatCurrency(((pBal['opening_balance'] ?? pBal['opening_amount']) as num? ?? 0).toDouble())} ${pBal['opening_direction'] == 'debit' ? 'Dr' : 'Cr'} • Cl: ${FormatService.formatCurrency(((pBal['closing_balance'] ?? pBal['closing_amount']) as num? ?? 0).toDouble())} ${pBal['closing_direction'] == 'debit' ? 'Dr' : 'Cr'}',
+                                  style: TextStyle(fontSize: 10.5, color: Colors.teal.shade700, fontWeight: FontWeight.w600),
+                                ),
+                            ],
+                          ),
                         ),
                       ),
                       Expanded(

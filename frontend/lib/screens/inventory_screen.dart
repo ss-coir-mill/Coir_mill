@@ -844,11 +844,13 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
     _openingPrimaryCtrl = TextEditingController(
       text: hasExplicitOpeningPri
           ? CalculationService.formatStockQuantity(_openingPrimary)
-          : '',
+          : '0',
     );
     _openingSecondaryCtrl = TextEditingController(
-      text: _hasSecondary && _openingSecondary != null
-          ? CalculationService.formatStockQuantity(_openingSecondary!)
+      text: _hasSecondary
+          ? (_openingSecondary != null && _openingSecondary! > 0
+              ? CalculationService.formatStockQuantity(_openingSecondary!)
+              : '0')
           : '',
     );
     _adjPrimaryCtrl = TextEditingController(
@@ -927,7 +929,7 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
 
   String? _validateOpeningQuantity(String? value, String unitLabel) {
     final trimmed = value?.trim() ?? '';
-    if (trimmed.isEmpty) return 'Enter Opening $unitLabel';
+    if (trimmed.isEmpty) return null; // treated as 0 default
     final parsed = double.tryParse(trimmed);
     if (parsed == null || !parsed.isFinite) return 'Enter a valid number for Opening $unitLabel';
     if (parsed < 0) return 'Opening quantity cannot be negative';
@@ -1157,11 +1159,16 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
                         enabled: !_isSubmitting && !isEditingExisting,
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                         decoration: InputDecoration(
-                          labelText: '5. Opening ($_primaryUnit) *',
-                          hintText: 'Enter opening $_primaryUnit',
+                          labelText: '5. Opening ($_primaryUnit)',
+                          hintText: '0',
                           border: const OutlineInputBorder(),
                           isDense: true,
                         ),
+                        onTap: () {
+                          if (_openingPrimaryCtrl.text.trim() == '0') {
+                            _openingPrimaryCtrl.clear();
+                          }
+                        },
                         onChanged: (val) => _onOpeningChanged(val, fromPrimary: true),
                         validator: (val) => _validateOpeningQuantity(val, _primaryUnit),
                       ),
@@ -1175,11 +1182,16 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
                           enabled: !_isSubmitting && !isEditingExisting && (!_autoSyncUnits || _hasValidConv),
                           keyboardType: const TextInputType.numberWithOptions(decimal: true),
                           decoration: InputDecoration(
-                            labelText: '5. Opening ($_secondaryUnit) *',
-                            hintText: 'Enter opening $_secondaryUnit',
+                            labelText: '5. Opening ($_secondaryUnit)',
+                            hintText: '0',
                             border: const OutlineInputBorder(),
                             isDense: true,
                           ),
+                          onTap: () {
+                            if (_openingSecondaryCtrl.text.trim() == '0') {
+                              _openingSecondaryCtrl.clear();
+                            }
+                          },
                           onChanged: (val) => _onOpeningChanged(val, fromPrimary: false),
                           validator: (val) => _validateOpeningQuantity(val, _secondaryUnit),
                         ),

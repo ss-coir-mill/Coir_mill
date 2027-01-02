@@ -168,6 +168,17 @@ def get_month_working_days(
     return max(1, working)
 
 
+def get_monthly_salary_divisor_days(
+    year: int,
+    month: int,
+    working_days_per_week: float = 6.0,
+    off_weekdays: Optional[Set[int]] = None,
+    basis: str = "30_days",
+) -> int:
+    """Fixed 30-day divisor for all Monthly salary daily/hourly conversion rate calculations."""
+    return 30
+
+
 def resolve_employee_daily_hours(emp: Any, settings: Optional[HrScheduleSettings] = None) -> float:
     raw = getattr(emp, "daily_working_hours", None) if not isinstance(emp, dict) else emp.get("daily_working_hours")
     if raw is not None and str(raw).strip() != "":
@@ -269,6 +280,7 @@ def compute_auto_conversion_rate(
     reference_date: Optional[dt.date] = None,
     off_weekdays: Optional[Set[int]] = None,
     round_off_mode: Any = "normal",
+    monthly_salary_days_basis: str = "30_31_days",
 ) -> Tuple[float, Dict[str, Any]]:
     """
     Computes standard hourly Conversion Rate (Permission Rate):
@@ -294,7 +306,11 @@ def compute_auto_conversion_rate(
             app_days = w_days
             period_days = 7
         elif wt == "Monthly":
-            app_days = float(get_month_working_days(ref.year, ref.month, w_days, offs))
+            app_days = float(
+                get_monthly_salary_divisor_days(
+                    ref.year, ref.month, w_days, offs, basis=monthly_salary_days_basis
+                )
+            )
             period_days = calendar.monthrange(ref.year, ref.month)[1]
         else:
             app_days = 1.0
@@ -308,7 +324,9 @@ def compute_auto_conversion_rate(
         app_days = w_days
         period_days = 7
     elif wt == "Monthly":
-        m_days = get_month_working_days(ref.year, ref.month, w_days, offs)
+        m_days = get_monthly_salary_divisor_days(
+            ref.year, ref.month, w_days, offs, basis=monthly_salary_days_basis
+        )
         conv = rate / (m_days * hours)
         app_days = float(m_days)
         period_days = calendar.monthrange(ref.year, ref.month)[1]
@@ -325,6 +343,7 @@ def compute_auto_conversion_rate(
         "calendar_days_in_period": period_days,
         "reference_month": f"{ref.year:04d}-{ref.month:02d}",
         "auto_conversion_rate": conv_rounded,
+        "monthly_salary_days_basis": str(monthly_salary_days_basis or "30_31_days"),
         "round_off_mode": normalize_round_off_rule(round_off_mode, key="round_off_conversion_rate"),
     }
 
@@ -334,6 +353,7 @@ def resolve_effective_conversion_rate(
     settings: HrScheduleSettings,
     reference_date: Optional[dt.date] = None,
     round_off_mode: str = "normal",
+    monthly_salary_days_basis: str = "30_31_days",
 ) -> Tuple[float, float, str, Dict[str, Any]]:
     """
     Returns (effective_rate, auto_rate, mode, meta).
@@ -355,6 +375,7 @@ def resolve_effective_conversion_rate(
         reference_date=reference_date,
         off_weekdays=settings.off_weekdays,
         round_off_mode=round_off_mode,
+        monthly_salary_days_basis=monthly_salary_days_basis,
     )
 
     if mode == "manual":
@@ -448,6 +469,7 @@ def calculate_daily_attendance_compensation(
     is_holiday: bool,
     settings: HrScheduleSettings,
     conversion_round_mode: str = "normal",
+    monthly_salary_days_basis: str = "30_31_days",
 ) -> Dict[str, Any]:
     """Calculates authoritative single-day earnings, permission deduction, holiday pay, and final payable salary."""
     wt = normalize_wage_type(emp.get("wage_type") if isinstance(emp, dict) else getattr(emp, "wage_type", "Daily"))
@@ -470,11 +492,21 @@ def calculate_daily_attendance_compensation(
         actual_hours = float(hours_worked or 0.0) if float(hours_worked or 0.0) > 0 else emp_dh
 
     eff_conv_rate, auto_conv_rate, rate_mode, conv_meta = resolve_effective_conversion_rate(
-        emp, settings, att_date, round_off_mode=conversion_round_mode
+        emp,
+        settings,
+        att_date,
+        round_off_mode=conversion_round_mode,
+        monthly_salary_days_basis=monthly_salary_days_basis,
     )
 
     # Daily unit base pay
-    month_working_days = get_month_working_days(att_date.year, att_date.month, settings.working_days_per_week, offs)
+    month_working_days = get_monthly_salary_divisor_days(
+        att_date.year,
+        att_date.month,
+        settings.working_days_per_week,
+        offs,
+        basis=monthly_salary_days_basis,
+    )
     if wt == "Hourly":
         daily_base_unit = wr * emp_dh
     elif wt == "Daily":
@@ -566,6 +598,7 @@ def resolve_attendance_day_financials(
     settings: HrScheduleSettings,
     is_permission_rejected: bool = False,
     conversion_round_mode: str = "normal",
+    monthly_salary_days_basis: str = "30_31_days",
 ) -> Dict[str, Any]:
     """
     Reconciles stored Attendance salary fields with authoritative calculation rules:
@@ -589,6 +622,7 @@ def resolve_attendance_day_financials(
         is_holiday=is_holiday,
         settings=settings,
         conversion_round_mode=conversion_round_mode,
+        monthly_salary_days_basis=monthly_salary_days_basis,
     )
 
     hol_saved = round(float(saved_holiday_additional_pay or 0.0), 2)
@@ -614,6 +648,7 @@ def resolve_attendance_day_financials(
                 is_holiday=is_holiday,
                 settings=settings,
                 conversion_round_mode=conversion_round_mode,
+                monthly_salary_days_basis=monthly_salary_days_basis,
             )
         legacy_net = round(max(0.0, float(comp_with_perm["calculated_daily_salary"]) - float(comp_with_perm["permission_deduction"])), 2)
         if float(comp_with_perm["permission_deduction"]) > 0 and saved_val < float(comp_with_perm["calculated_daily_salary"]) - 0.01 and abs(saved_val - legacy_net) <= 0.05:
@@ -675,6 +710,7 @@ def calculate_employee_period_payroll(
     payment_rows: Sequence[models.WageRecord] = (),
     rejected_attendance_ids: Iterable[int] = (),
     round_settings: Optional[Dict[str, Any]] = None,
+    monthly_salary_days_basis: str = "30_31_days",
 ) -> Dict[str, Any]:
     """
     Calculates transparent, date-range-exact payroll for a single employee over [from_date .. to_date]:
@@ -755,20 +791,35 @@ def calculate_employee_period_payroll(
         before_joining = join_date is not None and cur < join_date
 
         m_key = f"{cur.year:04d}-{cur.month:02d}"
-        m_work_days = get_month_working_days(cur.year, cur.month, settings.working_days_per_week, offs)
+        m_work_days = get_monthly_salary_divisor_days(
+            cur.year,
+            cur.month,
+            settings.working_days_per_week,
+            offs,
+            basis=monthly_salary_days_basis,
+        )
         if m_key not in month_segments:
             month_segments[m_key] = {
                 "month": m_key,
                 "calendar_days": calendar.monthrange(cur.year, cur.month)[1],
                 "month_working_days": m_work_days,
                 "eligible_days": 0.0,
+                "absent_days": 0.0,
+                "days_in_range": 0,
                 "base_wage": 0.0,
+                "holiday_additional_pay": 0.0,
                 "permission_hours": 0.0,
                 "permission_deduction": 0.0,
                 "salary_adjustment": 0.0,
             }
 
-        eff_conv, _, _, _ = resolve_effective_conversion_rate(emp, settings, cur, round_off_mode=conv_round_mode)
+        eff_conv, _, _, _ = resolve_effective_conversion_rate(
+            emp,
+            settings,
+            cur,
+            round_off_mode=conv_round_mode,
+            monthly_salary_days_basis=monthly_salary_days_basis,
+        )
         if wt == "Monthly":
             day_unit = wr / max(1, m_work_days)
         elif wt == "Weekly":
@@ -864,6 +915,7 @@ def calculate_employee_period_payroll(
                     settings=settings,
                     is_permission_rejected=is_day_perm_rejected,
                     conversion_round_mode=conv_round_mode,
+                    monthly_salary_days_basis=monthly_salary_days_basis,
                 )
                 day_perm_hrs = 0.0 if is_day_perm_rejected else float(resolved["permission_hours"])
                 day_perm_ded = float(resolved["permission_deduction"])
@@ -917,13 +969,38 @@ def calculate_employee_period_payroll(
         total_attendance_final_payable += day_final_payable
 
         seg = month_segments[m_key]
+        seg["days_in_range"] = seg.get("days_in_range", 0) + 1
+        if day_label == "Absent":
+            seg["absent_days"] = round(seg["absent_days"] + 1.0, 2)
+        elif day_label.startswith("Half Day"):
+            seg["absent_days"] = round(seg["absent_days"] + 0.5, 2)
         seg["eligible_days"] = round(seg["eligible_days"] + day_elig, 2)
         seg["base_wage"] = round(seg["base_wage"] + day_earned, 2)
+        seg["holiday_additional_pay"] = round(seg["holiday_additional_pay"] + day_hol_add, 2)
         seg["permission_hours"] = round(seg["permission_hours"] + day_perm_hrs, 2)
         seg["permission_deduction"] = round(seg["permission_deduction"] + day_perm_ded, 2)
         seg["salary_adjustment"] = round(seg["salary_adjustment"] + day_adj, 2)
 
         cur += dt.timedelta(days=1)
+
+    # Option A for Monthly salaried employees:
+    # For each full month segment (30-day fixed divisor), base wage = Monthly Salary - (Absent Days * (Monthly Salary / 30)),
+    # capped at Monthly Salary so a 31-day month never overpays beyond the agreed monthly salary.
+    if wt == "Monthly" and wr > 0:
+        recomputed_base = 0.0
+        for seg in month_segments.values():
+            cal_days = int(seg.get("calendar_days") or 30)
+            days_in_rng = int(seg.get("days_in_range") or 0)
+            seg_abs = float(seg.get("absent_days") or 0.0)
+            if days_in_rng >= cal_days:
+                seg_daily_rate = wr / 30.0
+                seg_base = round(max(0.0, wr - (seg_abs * seg_daily_rate)), 2)
+                seg["base_wage"] = seg_base
+            recomputed_base += float(seg.get("base_wage") or 0.0)
+        total_base_wage = round(recomputed_base, 2)
+        total_attendance_final_payable = round(
+            total_base_wage + holiday_add_pay - total_perm_deduction + total_adjustments, 2
+        )
 
     jobwork_salary = sum(float(getattr(w, "amount", 0.0) or 0.0) for w in job_work_rows)
     advance_received = sum(float(getattr(a, "amount", 0.0) or 0.0) for a in advance_rows)
@@ -951,7 +1028,13 @@ def calculate_employee_period_payroll(
     prev_paid_alloc = round(min(max(0.0, prev_bal_val), paid_amount), 2) if prev_bal_val > 0 else 0.0
     rem_prev_bal = round(max(0.0, prev_bal_val - prev_paid_alloc), 2) if prev_bal_val > 0 else prev_bal_val
 
-    eff_conv_ref, auto_conv_ref, conv_mode, _ = resolve_effective_conversion_rate(emp, settings, to_date, round_off_mode=conv_round_mode)
+    eff_conv_ref, auto_conv_ref, conv_mode, _ = resolve_effective_conversion_rate(
+        emp,
+        settings,
+        to_date,
+        round_off_mode=conv_round_mode,
+        monthly_salary_days_basis=monthly_salary_days_basis,
+    )
     payable_hours = round(total_worked_hours, 2) if wt == "Hourly" else round(total_eligible_days * emp_dh, 2)
     hourly_based_salary = round(base_wage_rounded if wt == "Hourly" else 0.0, 2)
 

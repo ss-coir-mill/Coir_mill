@@ -378,6 +378,73 @@ def get_company_round_off_rules(
     return resolved
 
 
+DEFAULT_MONTHLY_SALARY_DAYS_BASIS = "30_31_days"
+ALLOWED_MONTHLY_SALARY_DAYS_BASIS = (
+    "30_31_days",
+    "30_days",
+    "31_days",
+    "29_days",
+    "28_days",
+    "calendar_days",
+)
+
+
+def normalize_monthly_salary_days_basis(raw: Any, fallback: str = DEFAULT_MONTHLY_SALARY_DAYS_BASIS) -> str:
+    val = str(raw or "").strip().lower()
+    if val in ALLOWED_MONTHLY_SALARY_DAYS_BASIS:
+        return val
+    fb = str(fallback or DEFAULT_MONTHLY_SALARY_DAYS_BASIS).strip().lower()
+    return fb if fb in ALLOWED_MONTHLY_SALARY_DAYS_BASIS else DEFAULT_MONTHLY_SALARY_DAYS_BASIS
+
+
+def get_company_monthly_salary_days_basis(
+    reg_db: Optional[Session],
+    company_id: Optional[int] = None,
+    *,
+    organisation_id: Optional[int] = None,
+) -> str:
+    """
+    Resolves Monthly Salary Days Basis following Global Admin > Organisation > Default priority.
+    """
+    if reg_db is None:
+        return DEFAULT_MONTHLY_SALARY_DAYS_BASIS
+    try:
+        global_row = (
+            reg_db.query(models.AppConfiguration)
+            .filter(
+                models.AppConfiguration.scope == "global",
+                models.AppConfiguration.category == GLOBAL_FORMAT_CONFIG_CATEGORY,
+                models.AppConfiguration.name == GLOBAL_FORMAT_CONFIG_NAME,
+                models.AppConfiguration.status == "Active",
+            )
+            .order_by(models.AppConfiguration.id.desc())
+            .first()
+        )
+        if global_row and global_row.extra_data:
+            raw_g = _extract_prefs_dict(global_row.extra_data)
+            if raw_g and raw_g.get("global_enforced") is not False and raw_g.get("monthly_salary_days_basis"):
+                return normalize_monthly_salary_days_basis(raw_g.get("monthly_salary_days_basis"))
+    except Exception:
+        pass
+
+    try:
+        org_id = organisation_id
+        if org_id is None and company_id is not None:
+            comp = reg_db.query(models.Company).filter(models.Company.id == int(company_id)).first()
+            if comp is not None:
+                org_id = getattr(comp, "organization_id", None) or getattr(comp, "organisation_id", None)
+        if org_id is not None:
+            org = reg_db.query(models.Organisation).filter(models.Organisation.id == int(org_id)).first()
+            if org is not None and getattr(org, "format_preferences_json", None):
+                raw_o = _extract_prefs_dict(org.format_preferences_json)
+                if raw_o.get("monthly_salary_days_basis"):
+                    return normalize_monthly_salary_days_basis(raw_o.get("monthly_salary_days_basis"))
+    except Exception:
+        pass
+
+    return DEFAULT_MONTHLY_SALARY_DAYS_BASIS
+
+
 def get_company_round_off_settings(
     reg_db: Optional[Session],
     company_id: Optional[int] = None,

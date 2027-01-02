@@ -261,8 +261,8 @@ class ApkInstallResult {
 
 class AppUpdateService {
   static const MethodChannel _channel = MethodChannel('com.ssms.accountmanager/app_updater');
-  static const String fallbackVersionName = '1.0.29';
-  static const int fallbackBuildNumber = 30;
+  static const String fallbackVersionName = '1.0.30';
+  static const int fallbackBuildNumber = 31;
 
   /// Holds the latest available update (or `null` when up to date / not checked).
   static final ValueNotifier<AppUpdateInfo?> availableUpdate = ValueNotifier<AppUpdateInfo?>(null);
